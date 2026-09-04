@@ -1,0 +1,100 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "BattleRuntimeTypes.generated.h"
+
+class UUnitDefinition;
+
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FStagePartState
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, Category = "Stage Part")
+	FName PartId = NAME_None;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Stage Part")
+	int32 CurrentHP = 0;
+};
+
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FStageUnitState
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadWrite, Category = "Stage Unit")
+	FGuid UnitInstanceId;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Stage Unit")
+	int32 CurrentTotalHP = 0;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Stage Unit")
+	int32 CurrentActionPoints = 0;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Stage Unit")
+	TArray<FStagePartState> Parts;
+};
+
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FPartRuntime
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Part")
+	FName PartId = NAME_None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Part")
+	int32 CurrentHP = 0;
+};
+
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FEquipmentSnapshot
+{
+	GENERATED_BODY()
+
+	// P18이 Snapshot을 채울 때 true로 설정한다.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
+	bool bIsSet = false;
+};
+
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FBattleUnitRuntime
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
+	TObjectPtr<UUnitDefinition> Definition = nullptr;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
+	FGuid UnitInstanceId;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
+	int32 CurrentTotalHP = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Action Points")
+	int32 CurrentActionPoints = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Action Points")
+	int32 MaxActionPoints = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Action Points")
+	int32 StageEntryActionPoints = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
+	float RoundSpeed = 0.0f;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
+	bool bIsGuarding = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
+	bool bActivationComplete = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
+	TArray<FPartRuntime> Parts;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
+	FEquipmentSnapshot EquipmentSnapshot;
+
+	const FPartRuntime* FindPart(FName PartId) const;
+	bool IsDead() const;
+};
