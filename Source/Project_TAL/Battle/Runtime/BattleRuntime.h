@@ -25,6 +25,18 @@ public:
 	bool CanAcceptAction() const;
 
 	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
+	bool CanUnitAct(const FGuid& UnitInstanceId) const;
+
+	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
+	EBattleResult EvaluateBattleResult();
+
+	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
+	bool FinishBattle(FBattleEndResult& OutResult);
+
+	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
+	EBattleResult GetBattleResult() const { return Result; }
+
+	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
 	bool GetUnitRuntime(const FGuid& UnitInstanceId, FBattleUnitRuntime& OutRuntime) const;
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
@@ -58,6 +70,12 @@ public:
 private:
 	UPROPERTY()
 	EBattlePhase Phase = EBattlePhase::NotStarted;
+
+	UPROPERTY()
+	EBattleResult Result = EBattleResult::None;
+
+	UPROPERTY()
+	FBattleEndResult CachedEndResult;
 
 	UPROPERTY()
 	TArray<FBattleUnitRuntime> Allies;

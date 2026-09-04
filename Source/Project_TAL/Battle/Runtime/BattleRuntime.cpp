@@ -136,6 +136,7 @@ bool UBattleRuntime::StartBattle(const TArray<FBattleParticipantInput>& AllyPart
 	}
 
 	Phase = EBattlePhase::InProgress;
+	EvaluateBattleResult();
 	return true;
 }
 
@@ -144,9 +145,102 @@ bool UBattleRuntime::CanAcceptAction() const
 	return Phase == EBattlePhase::InProgress;
 }
 
+bool UBattleRuntime::CanUnitAct(const FGuid& UnitInstanceId) const
+{
+	const FBattleUnitRuntime* Unit = FindUnitRuntime(UnitInstanceId);
+	return CanAcceptAction() && Unit && !Unit->IsDead();
+}
+
+EBattleResult UBattleRuntime::EvaluateBattleResult()
+{
+	if (Phase != EBattlePhase::InProgress)
+	{
+		return Result;
+	}
+
+	const bool bAnyAllyAlive = Allies.ContainsByPredicate([](const FBattleUnitRuntime& Unit)
+	{
+		return !Unit.IsDead();
+	});
+	const bool bAnyEnemyAlive = Enemies.ContainsByPredicate([](const FBattleUnitRuntime& Unit)
+	{
+		return !Unit.IsDead();
+	});
+
+	if (!bAnyAllyAlive && !bAnyEnemyAlive)
+	{
+		Result = EBattleResult::Invalid;
+	}
+	else if (!bAnyEnemyAlive)
+	{
+		Result = EBattleResult::Victory;
+	}
+	else if (!bAnyAllyAlive)
+	{
+		Result = EBattleResult::Defeat;
+	}
+	else
+	{
+		return EBattleResult::None;
+	}
+
+	FBattleEndResult IgnoredResult;
+	FinishBattle(IgnoredResult);
+	return Result;
+}
+
+bool UBattleRuntime::FinishBattle(FBattleEndResult& OutResult)
+{
+	if (Phase == EBattlePhase::Finished)
+	{
+		OutResult = CachedEndResult;
+		return true;
+	}
+
+	if (Phase != EBattlePhase::InProgress || Result == EBattleResult::None)
+	{
+		return false;
+	}
+
+	Phase = EBattlePhase::Finished;
+	CachedEndResult = FBattleEndResult();
+	CachedEndResult.Result = Result;
+
+	for (const FBattleUnitRuntime& Unit : Allies)
+	{
+		FStageUnitState StageState;
+		if (ensure(BuildStageUnitState(Unit.UnitInstanceId, StageState)))
+		{
+			CachedEndResult.AllyStates.Add(MoveTemp(StageState));
+		}
+		else
+		{
+			Result = CachedEndResult.Result = EBattleResult::Invalid;
+		}
+	}
+
+	for (const FBattleUnitRuntime& Unit : Enemies)
+	{
+		FStageUnitState StageState;
+		if (ensure(BuildStageUnitState(Unit.UnitInstanceId, StageState)))
+		{
+			CachedEndResult.EnemyStates.Add(MoveTemp(StageState));
+		}
+		else
+		{
+			Result = CachedEndResult.Result = EBattleResult::Invalid;
+		}
+	}
+
+	OutResult = CachedEndResult;
+	return true;
+}
+
 void UBattleRuntime::Reset()
 {
 	Phase = EBattlePhase::NotStarted;
+	Result = EBattleResult::None;
+	CachedEndResult = FBattleEndResult();
 	Allies.Reset();
 	Enemies.Reset();
 }
@@ -389,19 +483,19 @@ bool UBattleRuntime::BuildStageUnitState(const FGuid& UnitInstanceId, FStageUnit
 		return false;
 	}
 
-	FStageUnitState Result;
-	Result.UnitInstanceId = Unit->UnitInstanceId;
-	Result.CurrentTotalHP = Unit->CurrentTotalHP;
-	Result.CurrentActionPoints = Unit->CurrentActionPoints;
-	Result.Parts.Reserve(Unit->Parts.Num());
+	FStageUnitState StageState;
+	StageState.UnitInstanceId = Unit->UnitInstanceId;
+	StageState.CurrentTotalHP = Unit->CurrentTotalHP;
+	StageState.CurrentActionPoints = Unit->CurrentActionPoints;
+	StageState.Parts.Reserve(Unit->Parts.Num());
 
 	for (const FPartRuntime& RuntimePart : Unit->Parts)
 	{
-		FStagePartState& StagePart = Result.Parts.AddDefaulted_GetRef();
+		FStagePartState& StagePart = StageState.Parts.AddDefaulted_GetRef();
 		StagePart.PartId = RuntimePart.PartId;
 		StagePart.CurrentHP = RuntimePart.CurrentHP;
 	}
 
-	OutStageState = MoveTemp(Result);
+	OutStageState = MoveTemp(StageState);
 	return true;
 }

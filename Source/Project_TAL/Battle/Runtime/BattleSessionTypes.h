@@ -14,6 +14,15 @@ enum class EBattlePhase : uint8
 	Finished
 };
 
+UENUM(BlueprintType)
+enum class EBattleResult : uint8
+{
+	None,
+	Victory,
+	Defeat,
+	Invalid
+};
+
 USTRUCT(BlueprintType)
 struct PROJECT_TAL_API FBattleParticipantInput
 {
@@ -27,4 +36,19 @@ struct PROJECT_TAL_API FBattleParticipantInput
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Battle Participant")
 	FEquipmentSnapshot EquipmentSnapshot;
+};
+
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FBattleEndResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Result")
+	EBattleResult Result = EBattleResult::None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Result")
+	TArray<FStageUnitState> AllyStates;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Result")
+	TArray<FStageUnitState> EnemyStates;
 };
