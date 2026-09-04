@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "BattleRuntimeTypes.h"
+#include "BattleSessionTypes.h"
 #include "UObject/Object.h"
 #include "BattleRuntime.generated.h"
 
@@ -14,15 +15,14 @@ class PROJECT_TAL_API UBattleRuntime : public UObject
 
 public:
 	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
-	void Reset();
+	bool StartBattle(const TArray<FBattleParticipantInput>& AllyParticipants,
+		const TArray<FBattleParticipantInput>& EnemyParticipants);
 
-	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
-	FGuid CreateAllyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
-		const FEquipmentSnapshot& EquipmentSnapshot);
+	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
+	EBattlePhase GetBattlePhase() const { return Phase; }
 
-	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
-	FGuid CreateEnemyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
-		const FEquipmentSnapshot& EquipmentSnapshot);
+	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
+	bool CanAcceptAction() const;
 
 	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
 	bool GetUnitRuntime(const FGuid& UnitInstanceId, FBattleUnitRuntime& OutRuntime) const;
@@ -57,11 +57,19 @@ public:
 
 private:
 	UPROPERTY()
+	EBattlePhase Phase = EBattlePhase::NotStarted;
+
+	UPROPERTY()
 	TArray<FBattleUnitRuntime> Allies;
 
 	UPROPERTY()
 	TArray<FBattleUnitRuntime> Enemies;
 
+	void Reset();
+	FGuid CreateAllyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
+		const FEquipmentSnapshot& EquipmentSnapshot);
+	FGuid CreateEnemyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
+		const FEquipmentSnapshot& EquipmentSnapshot);
 	FGuid CreateUnitRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
 		const FEquipmentSnapshot& EquipmentSnapshot, TArray<FBattleUnitRuntime>& TargetUnits);
 	FBattleUnitRuntime* FindMutableUnitRuntime(const FGuid& UnitInstanceId);

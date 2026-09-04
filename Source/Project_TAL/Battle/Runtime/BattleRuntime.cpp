@@ -108,8 +108,45 @@ namespace
 	}
 }
 
+bool UBattleRuntime::StartBattle(const TArray<FBattleParticipantInput>& AllyParticipants,
+	const TArray<FBattleParticipantInput>& EnemyParticipants)
+{
+	if (Phase != EBattlePhase::NotStarted || AllyParticipants.IsEmpty() || EnemyParticipants.IsEmpty())
+	{
+		return false;
+	}
+
+	Reset();
+	for (const FBattleParticipantInput& Participant : AllyParticipants)
+	{
+		if (!CreateAllyRuntime(Participant.Definition, Participant.StageState, Participant.EquipmentSnapshot).IsValid())
+		{
+			Reset();
+			return false;
+		}
+	}
+
+	for (const FBattleParticipantInput& Participant : EnemyParticipants)
+	{
+		if (!CreateEnemyRuntime(Participant.Definition, Participant.StageState, Participant.EquipmentSnapshot).IsValid())
+		{
+			Reset();
+			return false;
+		}
+	}
+
+	Phase = EBattlePhase::InProgress;
+	return true;
+}
+
+bool UBattleRuntime::CanAcceptAction() const
+{
+	return Phase == EBattlePhase::InProgress;
+}
+
 void UBattleRuntime::Reset()
 {
+	Phase = EBattlePhase::NotStarted;
 	Allies.Reset();
 	Enemies.Reset();
 }
@@ -228,6 +265,11 @@ bool UBattleRuntime::GetUnitRuntime(const FGuid& UnitInstanceId, FBattleUnitRunt
 
 bool UBattleRuntime::ChangeTotalHP(const FGuid& UnitInstanceId, const int32 Delta)
 {
+	if (!CanAcceptAction())
+	{
+		return false;
+	}
+
 	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
 	if (!Unit || !Unit->Definition)
 	{
@@ -240,6 +282,11 @@ bool UBattleRuntime::ChangeTotalHP(const FGuid& UnitInstanceId, const int32 Delt
 
 bool UBattleRuntime::ChangePartHP(const FGuid& UnitInstanceId, const FName PartId, const int32 Delta)
 {
+	if (!CanAcceptAction())
+	{
+		return false;
+	}
+
 	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
 	if (!Unit || !Unit->Definition)
 	{
@@ -262,6 +309,11 @@ bool UBattleRuntime::ChangePartHP(const FGuid& UnitInstanceId, const FName PartI
 
 bool UBattleRuntime::ChangeActionPoints(const FGuid& UnitInstanceId, const int32 Delta)
 {
+	if (!CanAcceptAction())
+	{
+		return false;
+	}
+
 	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
 	if (!Unit || !Unit->Definition || !Unit->Definition->bUsesActionPoints)
 	{
@@ -274,6 +326,11 @@ bool UBattleRuntime::ChangeActionPoints(const FGuid& UnitInstanceId, const int32
 
 bool UBattleRuntime::SetRoundSpeed(const FGuid& UnitInstanceId, const float RoundSpeed)
 {
+	if (!CanAcceptAction())
+	{
+		return false;
+	}
+
 	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
 	if (!Unit)
 	{
@@ -286,6 +343,11 @@ bool UBattleRuntime::SetRoundSpeed(const FGuid& UnitInstanceId, const float Roun
 
 bool UBattleRuntime::SetGuarding(const FGuid& UnitInstanceId, const bool bIsGuarding)
 {
+	if (!CanAcceptAction())
+	{
+		return false;
+	}
+
 	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
 	if (!Unit)
 	{
@@ -298,6 +360,11 @@ bool UBattleRuntime::SetGuarding(const FGuid& UnitInstanceId, const bool bIsGuar
 
 bool UBattleRuntime::SetActivationComplete(const FGuid& UnitInstanceId, const bool bActivationComplete)
 {
+	if (!CanAcceptAction())
+	{
+		return false;
+	}
+
 	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
 	if (!Unit)
 	{
