@@ -27,6 +27,8 @@ public class Project_TAL : ModuleRules
 
 		PublicIncludePaths.AddRange(new string[] {
 			"Project_TAL",
+			"Project_TAL/Battle",
+			"Project_TAL/Battle/Runtime",
 			"Project_TAL/Variant_Strategy",
 			"Project_TAL/Variant_Strategy/UI",
 			"Project_TAL/Variant_TwinStick",

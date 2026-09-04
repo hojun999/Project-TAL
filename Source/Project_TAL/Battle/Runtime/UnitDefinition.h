@@ -1,0 +1,117 @@
+// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DataAsset.h"
+#include "UnitDefinition.generated.h"
+
+UENUM(BlueprintType)
+enum class EDeathConditionType : uint8
+{
+	TotalHPDepleted,
+	AnyPartDepleted,
+	AllPartsDepleted
+};
+
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FDeathConditionDefinition
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Death")
+	EDeathConditionType Type = EDeathConditionType::TotalHPDepleted;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Death")
+	TArray<FName> PartIds;
+};
+
+// 전투 중 변하지 않는 한 개의 부위 정의
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FPartDefinition
+{
+	GENERATED_BODY()
+
+	// 부위를 식별하는 고유 ID
+	// 예: Head, Body, RightLeg, Tentacle_01
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part")
+	FName PartId = NAME_None;
+
+	// UI에 표시할 이름
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part")
+	FText DisplayName;
+
+	// 해당 부위의 최대 HP
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part", meta = (ClampMin = "1"))
+	int32 MaxHP = 1;
+
+	// 부모 부위 ID, 루트는 NAME_None
+	// 사람형 유닛에서는 일반적으로 Body가 루트
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Parts Hierarchy")
+	FName ParentPartId = NAME_None;
+
+	// 가로·전체 공격의 행 구분
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Parts Hierarchy", meta = (ClampMin = "0"))
+	int32 HorizontalLayer = 0;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part")
+	bool bCorePart = false;
+
+	// 해당 부위에 피해가 발생했을 때
+	// 연결 피해를 받을 수 있는 직접 연결 부위들
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Connection Part")
+	TArray<FName> ConnectedPartIds;
+
+	// 해당 부위가 받은 최종 직접 피해 중
+	// 연결 부위 대미지 분산 전 총 피해 결정 계수
+	// if) damage 100, ConnectionCoefficient = 0.3, 부위 개수 = 5
+	// -> 100 * 0.3 = 30, 한 부위당 연결 피해 = 30 / 5 = 6
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Connection", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float ConnectionCoefficient = 0.0f;
+};
+
+UCLASS(BlueprintType)
+class PROJECT_TAL_API UUnitDefinition : public UDataAsset
+{
+	GENERATED_BODY()
+	
+	// - 최대 전체 HP, 속도, 명중률, 회피율, 방어력, 행동력 사용 여부와 최대값 저장
+	// - 유닛별 부위 Definition과 사망 조건 저장
+	// - 김돌쇠, 박무사, 장산범은 동일 클래스의 서로 다른 DataAsset 인스턴스로 정의
+
+public:
+	// 유닛 표시 이름
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unit")
+	FText DisplayName;
+
+	// 유닛의 최대 전체 HP
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unit", meta = (ClampMin = "1"))
+	int32 MaxTotalHP = 1;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unit", meta = (ClampMin = "0.0"))
+	float Speed = 0.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unit", meta = (ClampMin = "0.0"))
+	float Accuracy = 0.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unit", meta = (ClampMin = "0.0"))
+	float EvasionRate = 0.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unit", meta = (ClampMin = "0.0"))
+	float Defense = 0.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Action Points")
+	bool bUsesActionPoints = true;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Action Points", meta = (ClampMin = "0"))
+	int32 MaxActionPoints = 0;
+
+	// 해당 유닛을 구성하는 모든 부위
+	// TitleProperty를 지정하면 에디터 배열 항목에 PartId 표시됨 -> 수정 쉬워짐
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Parts", meta = (TitleProperty = "PartId"))
+	TArray<FPartDefinition> Parts;
+
+	// 빈 배열이면 기본으로 전체 HP가 0일 때 사망한다.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Death")
+	TArray<FDeathConditionDefinition> DeathConditions;
+};
