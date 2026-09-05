@@ -39,6 +39,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
 	bool GetUnitRuntime(const FGuid& UnitInstanceId, FBattleUnitRuntime& OutRuntime) const;
 
+	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
+	bool GetSlotId(const FGuid& UnitInstanceId, FBattleSlotId& OutSlotId) const;
+
 	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
 	bool ChangeTotalHP(const FGuid& UnitInstanceId, int32 Delta);
 
@@ -89,6 +92,6 @@ private:
 	FGuid CreateEnemyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
 		const FEquipmentSnapshot& EquipmentSnapshot);
 	FGuid CreateUnitRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
-		const FEquipmentSnapshot& EquipmentSnapshot, TArray<FBattleUnitRuntime>& TargetUnits);
+		const FEquipmentSnapshot& EquipmentSnapshot, EBattleSide Side, TArray<FBattleUnitRuntime>& TargetUnits);
 	FBattleUnitRuntime* FindMutableUnitRuntime(const FGuid& UnitInstanceId);
 };
