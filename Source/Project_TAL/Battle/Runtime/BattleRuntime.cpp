@@ -1,73 +1,21 @@
 #include "BattleRuntime.h"
 
 #include "UnitDefinition.h"
+#include "Project_TAL.h"
 
 namespace
 {
-	const FPartDefinition* FindPartDefinition(const UUnitDefinition& Definition, const FName PartId)
+	bool IsValidAttackType(const EAttackType AttackType)
 	{
-		return Definition.Parts.FindByPredicate([PartId](const FPartDefinition& Part)
-		{
-			return Part.PartId == PartId;
-		});
+		return AttackType == EAttackType::Blunt || AttackType == EAttackType::Slash;
 	}
 
-	bool ValidateDefinition(const UUnitDefinition& Definition)
+	bool IsValidPartState(const EPartState State)
 	{
-		if (Definition.MaxTotalHP < 1 || Definition.MaxActionPoints < 0)
-		{
-			return false;
-		}
-
-		TSet<FName> PartIds;
-		for (const FPartDefinition& Part : Definition.Parts)
-		{
-			if (Part.PartId.IsNone() || Part.MaxHP < 1 || PartIds.Contains(Part.PartId))
-			{
-				return false;
-			}
-			PartIds.Add(Part.PartId);
-		}
-
-		for (const FPartDefinition& Part : Definition.Parts)
-		{
-			if (!Part.ParentPartId.IsNone() && !PartIds.Contains(Part.ParentPartId))
-			{
-				return false;
-			}
-
-			for (const FName ConnectedPartId : Part.ConnectedPartIds)
-			{
-				if (ConnectedPartId == Part.PartId || !PartIds.Contains(ConnectedPartId))
-				{
-					return false;
-				}
-			}
-		}
-
-		for (const FDeathConditionDefinition& Condition : Definition.DeathConditions)
-		{
-			if (Condition.Type == EDeathConditionType::TotalHPDepleted)
-			{
-				continue;
-			}
-
-			if (Condition.PartIds.IsEmpty())
-			{
-				return false;
-			}
-
-			for (const FName PartId : Condition.PartIds)
-			{
-				const FPartDefinition* Part = FindPartDefinition(Definition, PartId);
-				if (!Part || !Part->bCorePart)
-				{
-					return false;
-				}
-			}
-		}
-
-		return true;
+		return State == EPartState::Normal
+			|| State == EPartState::Disabled
+			|| State == EPartState::Damaged
+			|| State == EPartState::Severed;
 	}
 
 	bool ValidateStageState(const UUnitDefinition& Definition, const FStageUnitState& StageState)
@@ -93,13 +41,24 @@ namespace
 		TSet<FName> StagePartIds;
 		for (const FStagePartState& StagePart : StageState.Parts)
 		{
-			const FPartDefinition* DefinitionPart = FindPartDefinition(Definition, StagePart.PartId);
+			const FPartDefinition* DefinitionPart = Definition.FindPartDefinition(StagePart.PartId);
 			if (!DefinitionPart
 				|| StagePartIds.Contains(StagePart.PartId)
 				|| StagePart.CurrentHP < 0
-				|| StagePart.CurrentHP > DefinitionPart->MaxHP)
+				|| StagePart.CurrentHP > DefinitionPart->MaxHP
+				|| !IsValidPartState(StagePart.State)
+				|| StagePart.TypeAccumulations.Num() != DefinitionPart->AttackTypes.Num())
 			{
 				return false;
+			}
+
+			for (const TPair<EAttackType, FPartTypeDefinition>& TypeDefinition : DefinitionPart->AttackTypes)
+			{
+				const int32* Accumulation = StagePart.TypeAccumulations.Find(TypeDefinition.Key);
+				if (!Accumulation || *Accumulation < 0 || (*Accumulation > 0 && !TypeDefinition.Value.bCanDestroy))
+				{
+					return false;
+				}
 			}
 			StagePartIds.Add(StagePart.PartId);
 		}
@@ -260,8 +219,15 @@ FGuid UBattleRuntime::CreateEnemyRuntime(UUnitDefinition* Definition, const FSta
 FGuid UBattleRuntime::CreateUnitRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
 	const FEquipmentSnapshot& EquipmentSnapshot, const EBattleSide Side, TArray<FBattleUnitRuntime>& TargetUnits)
 {
-	if (!Definition || !ValidateDefinition(*Definition))
+	if (!Definition)
 	{
+		return FGuid();
+	}
+
+	FString DefinitionError;
+	if (!Definition->ValidateDefinition(DefinitionError))
+	{
+		UE_LOG(LogProject_TAL, Error, TEXT("%s"), *DefinitionError);
 		return FGuid();
 	}
 
@@ -304,6 +270,8 @@ FGuid UBattleRuntime::CreateUnitRuntime(UUnitDefinition* Definition, const FStag
 				return Part.PartId == DefinitionPart.PartId;
 			});
 			RuntimePart.CurrentHP = StagePart->CurrentHP;
+			RuntimePart.State = StagePart->State;
+			RuntimePart.TypeAccumulations = StagePart->TypeAccumulations;
 		}
 		else
 		{
@@ -359,6 +327,20 @@ bool UBattleRuntime::GetUnitRuntime(const FGuid& UnitInstanceId, FBattleUnitRunt
 	return true;
 }
 
+bool UBattleRuntime::GetPartRuntime(const FGuid& UnitInstanceId, const FName PartId, FPartRuntime& OutPart) const
+{
+	OutPart = FPartRuntime();
+	const FBattleUnitRuntime* Unit = FindUnitRuntime(UnitInstanceId);
+	const FPartRuntime* Part = Unit ? Unit->FindPart(PartId) : nullptr;
+	if (!Part)
+	{
+		return false;
+	}
+
+	OutPart = *Part;
+	return true;
+}
+
 bool UBattleRuntime::GetSlotId(const FGuid& UnitInstanceId, FBattleSlotId& OutSlotId) const
 {
 	OutSlotId = FBattleSlotId();
@@ -385,7 +367,8 @@ bool UBattleRuntime::ChangeTotalHP(const FGuid& UnitInstanceId, const int32 Delt
 		return false;
 	}
 
-	Unit->CurrentTotalHP = FMath::Clamp(Unit->CurrentTotalHP + Delta, 0, Unit->Definition->MaxTotalHP);
+	Unit->CurrentTotalHP = static_cast<int32>(FMath::Clamp<int64>(
+		static_cast<int64>(Unit->CurrentTotalHP) + Delta, 0, Unit->Definition->MaxTotalHP));
 	return true;
 }
 
@@ -406,13 +389,64 @@ bool UBattleRuntime::ChangePartHP(const FGuid& UnitInstanceId, const FName PartI
 	{
 		return Candidate.PartId == PartId;
 	});
-	const FPartDefinition* DefinitionPart = FindPartDefinition(*Unit->Definition, PartId);
+	const FPartDefinition* DefinitionPart = Unit->Definition->FindPartDefinition(PartId);
 	if (!Part || !DefinitionPart)
 	{
 		return false;
 	}
 
-	Part->CurrentHP = FMath::Clamp(Part->CurrentHP + Delta, 0, DefinitionPart->MaxHP);
+	Part->CurrentHP = static_cast<int32>(FMath::Clamp<int64>(
+		static_cast<int64>(Part->CurrentHP) + Delta, 0, DefinitionPart->MaxHP));
+	return true;
+}
+
+bool UBattleRuntime::SetPartTypeAccumulation(const FGuid& UnitInstanceId, const FName PartId,
+	const EAttackType AttackType, const int32 Value)
+{
+	if (!CanAcceptAction() || !IsValidAttackType(AttackType) || Value < 0)
+	{
+		return false;
+	}
+
+	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
+	FPartRuntime* Part = Unit ? Unit->Parts.FindByPredicate([PartId](const FPartRuntime& Candidate)
+	{
+		return Candidate.PartId == PartId;
+	}) : nullptr;
+	const FPartDefinition* DefinitionPart = Unit && Unit->Definition
+		? Unit->Definition->FindPartDefinition(PartId)
+		: nullptr;
+	const FPartTypeDefinition* TypeDefinition = DefinitionPart
+		? DefinitionPart->AttackTypes.Find(AttackType)
+		: nullptr;
+	int32* Accumulation = Part ? Part->TypeAccumulations.Find(AttackType) : nullptr;
+	if (!Accumulation || !TypeDefinition || (Value > 0 && !TypeDefinition->bCanDestroy))
+	{
+		return false;
+	}
+
+	*Accumulation = Value;
+	return true;
+}
+
+bool UBattleRuntime::SetPartState(const FGuid& UnitInstanceId, const FName PartId, const EPartState State)
+{
+	if (!CanAcceptAction() || !IsValidPartState(State))
+	{
+		return false;
+	}
+
+	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
+	FPartRuntime* Part = Unit ? Unit->Parts.FindByPredicate([PartId](const FPartRuntime& Candidate)
+	{
+		return Candidate.PartId == PartId;
+	}) : nullptr;
+	if (!Part)
+	{
+		return false;
+	}
+
+	Part->State = State;
 	return true;
 }
 
@@ -429,7 +463,8 @@ bool UBattleRuntime::ChangeActionPoints(const FGuid& UnitInstanceId, const int32
 		return false;
 	}
 
-	Unit->CurrentActionPoints = FMath::Clamp(Unit->CurrentActionPoints + Delta, 0, Unit->MaxActionPoints);
+	Unit->CurrentActionPoints = static_cast<int32>(FMath::Clamp<int64>(
+		static_cast<int64>(Unit->CurrentActionPoints) + Delta, 0, Unit->MaxActionPoints));
 	return true;
 }
 
@@ -509,6 +544,8 @@ bool UBattleRuntime::BuildStageUnitState(const FGuid& UnitInstanceId, FStageUnit
 		FStagePartState& StagePart = StageState.Parts.AddDefaulted_GetRef();
 		StagePart.PartId = RuntimePart.PartId;
 		StagePart.CurrentHP = RuntimePart.CurrentHP;
+		StagePart.State = RuntimePart.State;
+		StagePart.TypeAccumulations = RuntimePart.TypeAccumulations;
 	}
 
 	OutStageState = MoveTemp(StageState);

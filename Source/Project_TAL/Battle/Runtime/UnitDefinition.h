@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Battle/Parts/PartRuntimeTypes.h"
 #include "Engine/DataAsset.h"
 #include "UnitDefinition.generated.h"
 
@@ -45,6 +46,18 @@ struct PROJECT_TAL_API FPartDefinition
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part", meta = (ClampMin = "1"))
 	int32 MaxHP = 1;
 
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part Defense")
+	bool bOverrideDefense = false;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part Defense", meta = (ClampMin = "0.0", EditCondition = "bOverrideDefense"))
+	float DefenseOverride = 0.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part Attack Types")
+	TMap<EAttackType, FPartTypeDefinition> AttackTypes = {
+		{EAttackType::Blunt, FPartTypeDefinition()},
+		{EAttackType::Slash, FPartTypeDefinition()}
+	};
+
 	// 부모 부위 ID, 루트는 NAME_None
 	// 사람형 유닛에서는 일반적으로 Body가 루트
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Parts Hierarchy")
@@ -61,6 +74,14 @@ struct PROJECT_TAL_API FPartDefinition
 	// 연결 피해를 받을 수 있는 직접 연결 부위들
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Connection Part")
 	TArray<FName> ConnectedPartIds;
+
+	// 함께 절단할 전체 목록. 직접 연결이나 ParentPartId에서 추론하지 않는다.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Severing")
+	TArray<FName> SeveredDependentPartIds;
+
+	// 한 게임플레이 부위에 대응하는 복수 시각 파츠의 매핑 키.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Visual Parts")
+	TArray<FName> VisualPartIds;
 
 	// 해당 부위가 받은 최종 직접 피해 중
 	// 연결 부위 대미지 분산 전 총 피해 결정 계수
@@ -100,6 +121,12 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unit", meta = (ClampMin = "0.0"))
 	float Defense = 0.0f;
 
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Attack Types", meta = (ClampMin = "0.0"))
+	TMap<EAttackType, float> AttackTypeMultipliers = {
+		{EAttackType::Blunt, 1.0f},
+		{EAttackType::Slash, 1.0f}
+	};
+
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Action Points")
 	bool bUsesActionPoints = true;
 
@@ -111,7 +138,34 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Parts", meta = (TitleProperty = "PartId"))
 	TArray<FPartDefinition> Parts;
 
+	// 등록된 부위 중 작업자가 직접 선택한다. 자동 할당하지 않는다.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Parts", meta = (GetOptions = "GetPartIdOptions"))
+	FName InitialTargetPartId = NAME_None;
+
 	// 빈 배열이면 기본으로 전체 HP가 0일 때 사망한다.
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Death")
 	TArray<FDeathConditionDefinition> DeathConditions;
+
+	const FPartDefinition* FindPartDefinition(FName PartId) const;
+	bool ValidateDefinition(FString& OutError) const;
+
+	UFUNCTION(BlueprintPure, Category = "Parts")
+	bool GetPartDefinition(FName PartId, FPartDefinition& OutDefinition) const;
+
+	// 장비 보정을 제외한 기본 방어력.
+	UFUNCTION(BlueprintPure, Category = "Parts")
+	bool GetPartBaseDefense(FName PartId, float& OutDefense) const;
+
+	UFUNCTION(BlueprintPure, Category = "Parts")
+	bool GetPartDamageMultiplier(FName PartId, EAttackType AttackType, float& OutMultiplier) const;
+
+	UFUNCTION(BlueprintPure, Category = "Parts")
+	bool GetInitialTargetPartId(FName& OutPartId) const;
+
+	UFUNCTION()
+	TArray<FString> GetPartIdOptions() const;
+
+#if WITH_EDITOR
+	virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+#endif
 };

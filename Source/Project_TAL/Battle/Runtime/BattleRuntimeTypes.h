@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Battle/Parts/PartRuntimeTypes.h"
 #include "Battle/Placement/BattleSlotTypes.h"
 #include "BattleRuntimeTypes.generated.h"
 
@@ -16,6 +17,15 @@ struct PROJECT_TAL_API FStagePartState
 
 	UPROPERTY(BlueprintReadWrite, Category = "Stage Part")
 	int32 CurrentHP = 0;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Stage Part")
+	EPartState State = EPartState::Normal;
+
+	UPROPERTY(BlueprintReadWrite, Category = "Stage Part")
+	TMap<EAttackType, int32> TypeAccumulations = {
+		{EAttackType::Blunt, 0},
+		{EAttackType::Slash, 0}
+	};
 };
 
 USTRUCT(BlueprintType)
@@ -46,6 +56,15 @@ struct PROJECT_TAL_API FPartRuntime
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Part")
 	int32 CurrentHP = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Part")
+	EPartState State = EPartState::Normal;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Part")
+	TMap<EAttackType, int32> TypeAccumulations = {
+		{EAttackType::Blunt, 0},
+		{EAttackType::Slash, 0}
+	};
 };
 
 USTRUCT(BlueprintType)
