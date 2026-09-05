@@ -40,6 +40,9 @@ public:
 	bool GetUnitRuntime(const FGuid& UnitInstanceId, FBattleUnitRuntime& OutRuntime) const;
 
 	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
+	bool GetPartRuntime(const FGuid& UnitInstanceId, FName PartId, FPartRuntime& OutPart) const;
+
+	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
 	bool GetSlotId(const FGuid& UnitInstanceId, FBattleSlotId& OutSlotId) const;
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
@@ -47,6 +50,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
 	bool ChangePartHP(const FGuid& UnitInstanceId, FName PartId, int32 Delta);
+
+	bool SetPartTypeAccumulation(const FGuid& UnitInstanceId, FName PartId, EAttackType AttackType, int32 Value);
+	bool SetPartState(const FGuid& UnitInstanceId, FName PartId, EPartState State);
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
 	bool ChangeActionPoints(const FGuid& UnitInstanceId, int32 Delta);

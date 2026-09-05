@@ -37,3 +37,18 @@
 - `Content/TAL/Maps/Lvl_TAL_Stage2.umap` contains Ally 0/1 and Enemy 0/1 Anchors.
 - P05 consumes slot order; P20 matches Slot IDs to Anchors and spawns views. These consumers are future work.
 - Slot IDs remain with dead/finished unit runtimes and are not exported to stage-persistent state.
+
+### Parts (TAL-P04 implemented and verified)
+
+- `Battle/Parts/PartRuntimeTypes.h`: attack/state enums and `FPartTypeDefinition`.
+- `UUnitDefinition` owns static parts, unit attack-type multipliers, an explicitly selected `InitialTargetPartId`, and death conditions.
+- `FPartDefinition` owns defense/type overrides, resistance/destructibility, direct connections, severing dependents, horizontal layer, and Visual Part IDs.
+- Direct connections are explicitly reciprocal; severing dependents, display parents, horizontal layers, and visual mapping are separate relations.
+- `UUnitDefinition` supplies shared definition validation, editor selection options, and read-only static queries.
+- `IsDataValid()` and battle initialization call the same `ValidateDefinition()`; invalid references are rejected without automatic repair.
+- `UBattleRuntime` creates and owns independent `FBattleUnitRuntime::Parts` values; all runtime writes go through this owner.
+- `FPartRuntime` and `FStagePartState` store integer HP, `EPartState`, and integer accumulations for exactly Blunt and Slash.
+- New parts start at maximum HP, Normal, and zero accumulations. Stage restore rejects missing or invalid state instead of repairing it.
+- `GetPartRuntime()` returns a copy. Part state and accumulation changes are accepted only through `UBattleRuntime` while battle is in progress.
+- Flow: validated Definition + optional Stage state → per-unit Part runtimes → stage-persistent values on battle end.
+- P09 owns damage calculations; P10 owns state transitions; P19/P22 consume stable IDs and read-only state for presentation/targeting.
