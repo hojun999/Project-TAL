@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Battle/Placement/BattleSlotTypes.h"
 #include "BattleRuntimeTypes.generated.h"
 
 class UUnitDefinition;
@@ -67,6 +68,9 @@ struct PROJECT_TAL_API FBattleUnitRuntime
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
 	FGuid UnitInstanceId;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
+	FBattleSlotId SlotId;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
 	int32 CurrentTotalHP = 0;

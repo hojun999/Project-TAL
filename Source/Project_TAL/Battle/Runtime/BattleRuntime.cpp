@@ -248,17 +248,17 @@ void UBattleRuntime::Reset()
 FGuid UBattleRuntime::CreateAllyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
 	const FEquipmentSnapshot& EquipmentSnapshot)
 {
-	return CreateUnitRuntime(Definition, StageState, EquipmentSnapshot, Allies);
+	return CreateUnitRuntime(Definition, StageState, EquipmentSnapshot, EBattleSide::Ally, Allies);
 }
 
 FGuid UBattleRuntime::CreateEnemyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
 	const FEquipmentSnapshot& EquipmentSnapshot)
 {
-	return CreateUnitRuntime(Definition, StageState, EquipmentSnapshot, Enemies);
+	return CreateUnitRuntime(Definition, StageState, EquipmentSnapshot, EBattleSide::Enemy, Enemies);
 }
 
 FGuid UBattleRuntime::CreateUnitRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
-	const FEquipmentSnapshot& EquipmentSnapshot, TArray<FBattleUnitRuntime>& TargetUnits)
+	const FEquipmentSnapshot& EquipmentSnapshot, const EBattleSide Side, TArray<FBattleUnitRuntime>& TargetUnits)
 {
 	if (!Definition || !ValidateDefinition(*Definition))
 	{
@@ -280,6 +280,8 @@ FGuid UBattleRuntime::CreateUnitRuntime(UUnitDefinition* Definition, const FStag
 	FBattleUnitRuntime Runtime;
 	Runtime.Definition = Definition;
 	Runtime.UnitInstanceId = UnitInstanceId;
+	Runtime.SlotId.Side = Side;
+	Runtime.SlotId.Index = TargetUnits.Num();
 	Runtime.CurrentTotalHP = bRestoreStageState ? StageState.CurrentTotalHP : Definition->MaxTotalHP;
 	Runtime.MaxActionPoints = Definition->bUsesActionPoints ? Definition->MaxActionPoints : 0;
 	Runtime.CurrentActionPoints = bRestoreStageState && Definition->bUsesActionPoints
@@ -354,6 +356,19 @@ bool UBattleRuntime::GetUnitRuntime(const FGuid& UnitInstanceId, FBattleUnitRunt
 	}
 
 	OutRuntime = *Unit;
+	return true;
+}
+
+bool UBattleRuntime::GetSlotId(const FGuid& UnitInstanceId, FBattleSlotId& OutSlotId) const
+{
+	OutSlotId = FBattleSlotId();
+	const FBattleUnitRuntime* Unit = FindUnitRuntime(UnitInstanceId);
+	if (!Unit || !Unit->SlotId.IsValid())
+	{
+		return false;
+	}
+
+	OutSlotId = Unit->SlotId;
 	return true;
 }
 
