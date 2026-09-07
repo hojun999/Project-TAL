@@ -110,9 +110,9 @@ bool UUnitDefinition::ValidateDefinition(FString& OutError) const
 	{
 		return Fail(TEXT("MaxTotalHP must be positive and MaxActionPoints must be non-negative."));
 	}
-	if (!IsNonNegativeFinite(Defense))
+	if (!IsNonNegativeFinite(Speed) || !IsNonNegativeFinite(Defense))
 	{
-		return Fail(TEXT("Defense must be finite and non-negative."));
+		return Fail(TEXT("Speed and Defense must be finite and non-negative."));
 	}
 	if (AttackTypeMultipliers.Num() != 2 || !AttackTypeMultipliers.Contains(EAttackType::Blunt)
 		|| !AttackTypeMultipliers.Contains(EAttackType::Slash))

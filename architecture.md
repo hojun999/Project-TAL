@@ -1,54 +1,66 @@
-# Project TAL Architecture
+# Project TAL 아키텍처
 
-## Battle
+## 전투
 
-- Static definition: `UUnitDefinition`, `FPartDefinition`, `FDeathConditionDefinition`
-- Stage-persistent state: `FStageUnitState`, `FStagePartState`
-- Per-battle state: `UBattleRuntime` owns `FBattleUnitRuntime` arrays for Allies and Enemies
-- Runtime identity: each participant is addressed by `UnitInstanceId`
-- State changes: external systems request changes through `UBattleRuntime`; runtime arrays are not directly writable
+- 정적 정의: `UUnitDefinition`, `FPartDefinition`, `FDeathConditionDefinition`
+- 스테이지 간 유지 상태: `FStageUnitState`, `FStagePartState`
+- 전투별 상태: `UBattleRuntime`이 아군과 적군의 `FBattleUnitRuntime` 배열인 `Allies`, `Enemies`를 소유한다.
+- 실행 중 식별자: 각 참가자는 `UnitInstanceId`로 구분한다.
+- 상태 변경: 외부 시스템은 `UBattleRuntime`을 통해 변경을 요청하며, 실행 중 배열을 직접 수정할 수 없다.
 
-### Session
+### 전투 세션
 
 `FBattleParticipantInput[]`
 → `UBattleRuntime::StartBattle()`
-→ independent Ally/Enemy runtimes
+→ 서로 분리된 `Allies`, `Enemies` 실행 상태
 → `EBattlePhase::InProgress`
-→ guarded runtime state changes
+→ 검증을 거친 실행 상태 변경
 → `UBattleRuntime::EvaluateBattleResult()`
-→ `Victory`, `Defeat`, or `Invalid`
-→ cached `FBattleEndResult`
+→ `Victory`, `Defeat`, `Invalid` 중 하나
+→ 저장된 `FBattleEndResult`
 
-- `UBattleRuntime` is the single owner of participants, battle phase, and result.
-- Failed participant initialization rolls back the whole session.
-- A dead unit stays in the runtime arrays but cannot act.
-- Finishing a battle exports only stage-persistent unit state and blocks further state changes.
-- Round order, AI, presentation, UI, and stage transition remain outside the current boundary.
+- `UBattleRuntime`은 참가자, 전투 단계, 전투 결과를 단독으로 소유한다.
+- 참가자 초기화에 실패하면 전투 세션 전체를 초기 상태로 되돌린다.
+- 사망한 유닛은 실행 상태 배열에 남지만 행동할 수 없다.
+- 전투 종료 시 스테이지 간 유지할 유닛 상태만 내보내고, 이후 상태 변경을 막는다.
+- 라운드 순서, 인공지능, 화면 표현, 사용자 인터페이스, 스테이지 전환은 각각 담당하는 외부 시스템에서 처리한다.
 
-### Placement (TAL-P03)
+### 배치 (TAL-P03)
 
-- `Battle/Placement/BattleSlotTypes.h`: `EBattleSide` and `FBattleSlotId` (Side + Index).
-- `FBattleUnitRuntime::SlotId` is the only stored unit-to-slot mapping; no separate assignment array.
-- `UBattleRuntime` assigns slots in each side's input order and exposes read-only `GetSlotId()` lookup.
-- `Battle/Placement/BattleSlotAnchor.h`: `ABattleSlotAnchor : ATargetPoint` supplies a level-owned Slot ID and Actor Transform.
-- Runtime owns logical slots; levels own world placement. Runtime does not reference World or Anchors.
-- Anchor Map Check rejects invalid and duplicate Slot IDs within the loaded World.
-- `Content/TAL/Maps/Lvl_TAL_Stage1.umap` contains Ally 0/1 and Enemy 0 Anchors.
-- `Content/TAL/Maps/Lvl_TAL_Stage2.umap` contains Ally 0/1 and Enemy 0/1 Anchors.
-- P05 consumes slot order; P20 matches Slot IDs to Anchors and spawns views. These consumers are future work.
-- Slot IDs remain with dead/finished unit runtimes and are not exported to stage-persistent state.
+- `Battle/Placement/BattleSlotTypes.h`: `EBattleSide`와 `FBattleSlotId`(`Side` + `Index`)를 정의한다.
+- `FBattleUnitRuntime::SlotId`만 유닛과 슬롯의 연결을 저장하며, 별도의 배정 배열은 두지 않는다.
+- `UBattleRuntime`은 각 진영의 입력 순서대로 슬롯을 배정하고 읽기 전용 조회 함수 `GetSlotId()`를 제공한다.
+- `Battle/Placement/BattleSlotAnchor.h`: `ABattleSlotAnchor : ATargetPoint`가 레벨에 속한 `SlotId`와 액터 위치·회전·크기를 제공한다.
+- `UBattleRuntime`은 논리적인 슬롯을 소유하고 레벨은 월드 배치를 소유한다. `UBattleRuntime`은 월드나 `ABattleSlotAnchor`를 참조하지 않는다.
+- 앵커 맵 검사는 현재 불러온 월드 안에서 잘못되거나 중복된 `SlotId`를 거부한다.
+- `Content/TAL/Maps/Lvl_TAL_Stage1.umap`에는 `Ally 0`, `Ally 1`, `Enemy 0` 앵커가 있다.
+- `Content/TAL/Maps/Lvl_TAL_Stage2.umap`에는 `Ally 0`, `Ally 1`, `Enemy 0`, `Enemy 1` 앵커가 있다.
+- P05는 슬롯 순서를 사용한다. P20은 `SlotId`와 앵커를 연결하여 화면용 액터를 생성한다.
+- 사망하거나 전투를 마친 유닛의 실행 상태에는 `SlotId`가 남지만, 스테이지 간 유지 상태로 내보내지는 않는다.
 
-### Parts (TAL-P04 implemented and verified)
+### 부위 (TAL-P04 구현 및 검증 완료)
 
-- `Battle/Parts/PartRuntimeTypes.h`: attack/state enums and `FPartTypeDefinition`.
-- `UUnitDefinition` owns static parts, unit attack-type multipliers, an explicitly selected `InitialTargetPartId`, and death conditions.
-- `FPartDefinition` owns defense/type overrides, resistance/destructibility, direct connections, severing dependents, horizontal layer, and Visual Part IDs.
-- Direct connections are explicitly reciprocal; severing dependents, display parents, horizontal layers, and visual mapping are separate relations.
-- `UUnitDefinition` supplies shared definition validation, editor selection options, and read-only static queries.
-- `IsDataValid()` and battle initialization call the same `ValidateDefinition()`; invalid references are rejected without automatic repair.
-- `UBattleRuntime` creates and owns independent `FBattleUnitRuntime::Parts` values; all runtime writes go through this owner.
-- `FPartRuntime` and `FStagePartState` store integer HP, `EPartState`, and integer accumulations for exactly Blunt and Slash.
-- New parts start at maximum HP, Normal, and zero accumulations. Stage restore rejects missing or invalid state instead of repairing it.
-- `GetPartRuntime()` returns a copy. Part state and accumulation changes are accepted only through `UBattleRuntime` while battle is in progress.
-- Flow: validated Definition + optional Stage state → per-unit Part runtimes → stage-persistent values on battle end.
-- P09 owns damage calculations; P10 owns state transitions; P19/P22 consume stable IDs and read-only state for presentation/targeting.
+- `Battle/Parts/PartRuntimeTypes.h`: 공격 종류, 부위 상태 열거형과 `FPartTypeDefinition`을 정의한다.
+- `UUnitDefinition`은 정적 부위 정보, 유닛의 공격 종류별 배율, 명시적으로 선택한 `InitialTargetPartId`, 사망 조건을 소유한다.
+- `FPartDefinition`은 `DefenseOverride`, `AttackTypes`, `ConnectedPartIds`, `SeveredDependentPartIds`, `HorizontalLayer`, `VisualPartIds`를 소유한다.
+- 직접 연결은 양쪽 부위에 각각 명시한다. 절단 영향 관계, 화면 표시 부모, 가로 배치 층, 화면 표현 연결은 서로 다른 관계로 관리한다.
+- `UUnitDefinition`은 공통 정의 검증, 에디터 선택 항목, 읽기 전용 정적 조회 기능을 제공한다.
+- `IsDataValid()`와 전투 초기화는 같은 `ValidateDefinition()`을 호출한다. 잘못된 참조는 자동으로 고치지 않고 거부한다.
+- `UBattleRuntime`은 유닛마다 독립된 `FBattleUnitRuntime::Parts` 값을 만들고 소유한다. 실행 중 부위 값은 모두 이 객체를 통해 변경한다.
+- `FPartRuntime`과 `FStagePartState`는 정수 HP, `EPartState`, `Blunt`와 `Slash`의 정수 누적값을 저장한다.
+- 새 부위는 최대 HP, `Normal`, 누적값 0으로 시작한다. 스테이지 상태를 복원할 때 값이 없거나 잘못되었으면 자동으로 고치지 않고 거부한다.
+- `GetPartRuntime()`은 복사본을 반환한다. 부위 상태와 누적값은 전투 진행 중에만 `UBattleRuntime`을 통해 변경할 수 있다.
+- 흐름: 검증된 `UUnitDefinition` + 선택적인 `FStageUnitState` → 유닛별 `FPartRuntime` → 전투 종료 시 `FStagePartState`
+- P09는 피해 계산, P10은 부위 상태 변경을 담당한다. P19와 P22는 안정적인 ID와 읽기 전용 상태를 사용해 화면 표현과 대상 선택을 처리한다.
+
+### 라운드와 행동 순서 (TAL-P05 구현 및 검증 완료)
+
+- `UBattleRuntime`은 계속해서 단독 소유자이며, `FBattleRoundState`와 전투마다 `RandomSeed`가 지정된 `FRandomStream`을 가진다.
+- `Battle/Turns/BattleTurnTypes.h`는 `FRoundOrderEntry`와 `FBattleRoundState`를 정의한다. 사용자 인터페이스는 상태의 복사본을 읽는다.
+- 각 순서 항목은 `UnitInstanceId`, `SlotId`, `BaseSpeed`, `RandomRoll`, `FinalSpeed`를 저장한다. 라운드 상태는 `RoundNumber`, `OrderedEntries`, `CurrentEntryIndex`, `bActivationInProgress`를 소유한다.
+- 정렬 규칙: `Definition.Speed + Random Int(1..8)`을 계산한 뒤 최종 속도 내림차순, 기본 속도 내림차순, `Ally` 우선, `SlotId.Index` 오름차순으로 정렬한다. 속도 보정값은 사용하지 않는다.
+- `FBattleUnitRuntime`에는 라운드 속도나 행동 완료 상태를 중복 저장하지 않는다.
+- 제어 흐름: 전투 시작 시 1라운드 준비 → 제어 코드가 `BeginCurrentActivation()` 호출 → 행동 피해 처리와 행동력 정산 → 전투 결과 판정 → 필요하면 `CompleteCurrentActivation()` 호출 → 제어 코드가 다시 `BeginCurrentActivation()` 호출하며, 기존 순서를 모두 사용했으면 다음 라운드를 만든다.
+- 사망 가능성이 있는 HP 변경 함수는 사망한 유닛을 행동 순서에서 즉시 제거하고 진행 중인 해당 유닛의 행동도 취소한다. 유닛의 실행 상태 자체는 남긴다. 제거 과정에서 다음 행동이나 다음 라운드를 자동으로 시작하지 않는다.
+- 전투 결과 판정과 스테이지 상태 내보내기는 현재 행동의 피해 처리와 행동력 정산이 끝난 뒤 수행한다. 상태 변경 함수가 전투를 직접 종료하지 않는다.
+- 라운드 상태는 현재 전투 안에서만 사용한다. P06과 P07은 행동 정산, P13은 행동 시작 효과 연결, P21은 읽기 전용 행동 순서 표시를 담당한다.

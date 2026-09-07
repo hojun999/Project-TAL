@@ -104,13 +104,7 @@ struct PROJECT_TAL_API FBattleUnitRuntime
 	int32 StageEntryActionPoints = 0;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
-	float RoundSpeed = 0.0f;
-
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
 	bool bIsGuarding = false;
-
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
-	bool bActivationComplete = false;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
 	TArray<FPartRuntime> Parts;
