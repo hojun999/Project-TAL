@@ -68,7 +68,7 @@ namespace
 }
 
 bool UBattleRuntime::StartBattle(const TArray<FBattleParticipantInput>& AllyParticipants,
-	const TArray<FBattleParticipantInput>& EnemyParticipants)
+	const TArray<FBattleParticipantInput>& EnemyParticipants, const int32 RandomSeed)
 {
 	if (Phase != EBattlePhase::NotStarted || AllyParticipants.IsEmpty() || EnemyParticipants.IsEmpty())
 	{
@@ -76,6 +76,7 @@ bool UBattleRuntime::StartBattle(const TArray<FBattleParticipantInput>& AllyPart
 	}
 
 	Reset();
+	RandomStream.Initialize(RandomSeed);
 	for (const FBattleParticipantInput& Participant : AllyParticipants)
 	{
 		if (!CreateAllyRuntime(Participant.Definition, Participant.StageState, Participant.EquipmentSnapshot).IsValid())
@@ -96,6 +97,136 @@ bool UBattleRuntime::StartBattle(const TArray<FBattleParticipantInput>& AllyPart
 
 	Phase = EBattlePhase::InProgress;
 	EvaluateBattleResult();
+	return Phase == EBattlePhase::Finished || StartNextRound();
+}
+
+bool UBattleRuntime::StartNextRound()
+{
+	if (Phase != EBattlePhase::InProgress || RoundState.bActivationInProgress
+		|| (RoundState.RoundNumber > 0 && RoundState.CurrentEntryIndex < RoundState.OrderedEntries.Num()))
+	{
+		return false;
+	}
+
+	TArray<FRoundOrderEntry> Entries;
+	Entries.Reserve(Allies.Num() + Enemies.Num());
+	const auto AddAliveEntries = [this, &Entries](const TArray<FBattleUnitRuntime>& Units)
+	{
+		for (const FBattleUnitRuntime& Unit : Units)
+		{
+			if (Unit.IsDead())
+			{
+				continue;
+			}
+
+			FRoundOrderEntry& Entry = Entries.AddDefaulted_GetRef();
+			Entry.UnitInstanceId = Unit.UnitInstanceId;
+			Entry.SlotId = Unit.SlotId;
+			Entry.BaseSpeed = Unit.Definition->Speed;
+			Entry.RandomRoll = RandomStream.RandRange(1, 8);
+			Entry.FinalSpeed = Entry.BaseSpeed + Entry.RandomRoll;
+		}
+	};
+	AddAliveEntries(Allies);
+	AddAliveEntries(Enemies);
+	if (Entries.IsEmpty())
+	{
+		return false;
+	}
+
+	Entries.Sort([](const FRoundOrderEntry& A, const FRoundOrderEntry& B)
+	{
+		if (A.FinalSpeed != B.FinalSpeed)
+		{
+			return A.FinalSpeed > B.FinalSpeed;
+		}
+		if (A.BaseSpeed != B.BaseSpeed)
+		{
+			return A.BaseSpeed > B.BaseSpeed;
+		}
+		if (A.SlotId.Side != B.SlotId.Side)
+		{
+			return A.SlotId.Side == EBattleSide::Ally;
+		}
+		return A.SlotId.Index < B.SlotId.Index;
+	});
+
+	++RoundState.RoundNumber;
+	RoundState.OrderedEntries = MoveTemp(Entries);
+	RoundState.CurrentEntryIndex = 0;
+	RoundState.bActivationInProgress = false;
+	return true;
+}
+
+bool UBattleRuntime::BeginCurrentActivation(FGuid& OutUnitInstanceId, int32& OutRoundNumber)
+{
+	OutUnitInstanceId.Invalidate();
+	OutRoundNumber = 0;
+	if (Phase != EBattlePhase::InProgress || RoundState.bActivationInProgress)
+	{
+		return false;
+	}
+
+	if (EvaluateBattleResult() != EBattleResult::None)
+	{
+		return false;
+	}
+	if (RoundState.CurrentEntryIndex >= RoundState.OrderedEntries.Num() && !StartNextRound())
+	{
+		return false;
+	}
+	if (!RoundState.OrderedEntries.IsValidIndex(RoundState.CurrentEntryIndex))
+	{
+		return false;
+	}
+
+	const FRoundOrderEntry& Entry = RoundState.OrderedEntries[RoundState.CurrentEntryIndex];
+	if (!ensureAlwaysMsgf(CanAcceptAction() && !IsUnitDead(Entry.UnitInstanceId),
+		TEXT("Round order points to a dead or unavailable unit.")))
+	{
+		return false;
+	}
+
+	RoundState.bActivationInProgress = true;
+	OutUnitInstanceId = Entry.UnitInstanceId;
+	OutRoundNumber = RoundState.RoundNumber;
+	return true;
+}
+
+bool UBattleRuntime::CompleteCurrentActivation(const FGuid& ExpectedUnitInstanceId, const int32 ExpectedRoundNumber)
+{
+	if (Phase != EBattlePhase::InProgress || !RoundState.bActivationInProgress
+		|| ExpectedRoundNumber != RoundState.RoundNumber
+		|| !RoundState.OrderedEntries.IsValidIndex(RoundState.CurrentEntryIndex)
+		|| RoundState.OrderedEntries[RoundState.CurrentEntryIndex].UnitInstanceId != ExpectedUnitInstanceId)
+	{
+		return false;
+	}
+
+	if (EvaluateBattleResult() != EBattleResult::None)
+	{
+		return true;
+	}
+
+	RoundState.bActivationInProgress = false;
+	++RoundState.CurrentEntryIndex;
+	return true;
+}
+
+bool UBattleRuntime::GetCurrentRoundView(FBattleRoundState& OutView, FGuid& OutCurrentUnitInstanceId) const
+{
+	OutView = FBattleRoundState();
+	OutCurrentUnitInstanceId.Invalidate();
+	if (RoundState.RoundNumber == 0)
+	{
+		return false;
+	}
+
+	OutView = RoundState;
+	if (Phase == EBattlePhase::InProgress && RoundState.OrderedEntries.IsValidIndex(RoundState.CurrentEntryIndex))
+	{
+		OutCurrentUnitInstanceId = RoundState.OrderedEntries[RoundState.CurrentEntryIndex].UnitInstanceId;
+	}
 	return true;
 }
 
@@ -107,7 +238,10 @@ bool UBattleRuntime::CanAcceptAction() const
 bool UBattleRuntime::CanUnitAct(const FGuid& UnitInstanceId) const
 {
 	const FBattleUnitRuntime* Unit = FindUnitRuntime(UnitInstanceId);
-	return CanAcceptAction() && Unit && !Unit->IsDead();
+	return CanAcceptAction() && RoundState.bActivationInProgress
+		&& RoundState.OrderedEntries.IsValidIndex(RoundState.CurrentEntryIndex)
+		&& RoundState.OrderedEntries[RoundState.CurrentEntryIndex].UnitInstanceId == UnitInstanceId
+		&& Unit && !Unit->IsDead();
 }
 
 EBattleResult UBattleRuntime::EvaluateBattleResult()
@@ -162,6 +296,8 @@ bool UBattleRuntime::FinishBattle(FBattleEndResult& OutResult)
 	}
 
 	Phase = EBattlePhase::Finished;
+	RoundState.bActivationInProgress = false;
+	RoundState.CurrentEntryIndex = RoundState.OrderedEntries.Num();
 	CachedEndResult = FBattleEndResult();
 	CachedEndResult.Result = Result;
 
@@ -202,6 +338,8 @@ void UBattleRuntime::Reset()
 	CachedEndResult = FBattleEndResult();
 	Allies.Reset();
 	Enemies.Reset();
+	RoundState = FBattleRoundState();
+	RandomStream.Initialize(0);
 }
 
 FGuid UBattleRuntime::CreateAllyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
@@ -254,7 +392,6 @@ FGuid UBattleRuntime::CreateUnitRuntime(UUnitDefinition* Definition, const FStag
 		? StageState.CurrentActionPoints
 		: Runtime.MaxActionPoints;
 	Runtime.StageEntryActionPoints = Runtime.CurrentActionPoints;
-	Runtime.RoundSpeed = Definition->Speed;
 	Runtime.EquipmentSnapshot = EquipmentSnapshot;
 	Runtime.Parts.Reserve(Definition->Parts.Num());
 
@@ -369,6 +506,7 @@ bool UBattleRuntime::ChangeTotalHP(const FGuid& UnitInstanceId, const int32 Delt
 
 	Unit->CurrentTotalHP = static_cast<int32>(FMath::Clamp<int64>(
 		static_cast<int64>(Unit->CurrentTotalHP) + Delta, 0, Unit->Definition->MaxTotalHP));
+	RemoveDeadUnitsFromRound();
 	return true;
 }
 
@@ -397,7 +535,43 @@ bool UBattleRuntime::ChangePartHP(const FGuid& UnitInstanceId, const FName PartI
 
 	Part->CurrentHP = static_cast<int32>(FMath::Clamp<int64>(
 		static_cast<int64>(Part->CurrentHP) + Delta, 0, DefinitionPart->MaxHP));
+	RemoveDeadUnitsFromRound();
 	return true;
+}
+
+void UBattleRuntime::RemoveDeadUnitsFromRound()
+{
+	if (RoundState.RoundNumber == 0 || RoundState.OrderedEntries.IsEmpty())
+	{
+		return;
+	}
+
+	const int32 OldIndex = RoundState.CurrentEntryIndex;
+	const FGuid ActiveUnitId = RoundState.bActivationInProgress
+		&& RoundState.OrderedEntries.IsValidIndex(OldIndex)
+		? RoundState.OrderedEntries[OldIndex].UnitInstanceId
+		: FGuid();
+	int32 RemovedBeforeCurrent = 0;
+	bool bRemovedActiveUnit = false;
+	for (int32 Index = RoundState.OrderedEntries.Num() - 1; Index >= 0; --Index)
+	{
+		const FGuid UnitId = RoundState.OrderedEntries[Index].UnitInstanceId;
+		if (!IsUnitDead(UnitId))
+		{
+			continue;
+		}
+
+		RemovedBeforeCurrent += Index < OldIndex ? 1 : 0;
+		bRemovedActiveUnit |= UnitId == ActiveUnitId;
+		RoundState.OrderedEntries.RemoveAt(Index);
+	}
+
+	RoundState.CurrentEntryIndex = FMath::Clamp(OldIndex - RemovedBeforeCurrent, 0,
+		RoundState.OrderedEntries.Num());
+	if (bRemovedActiveUnit)
+	{
+		RoundState.bActivationInProgress = false;
+	}
 }
 
 bool UBattleRuntime::SetPartTypeAccumulation(const FGuid& UnitInstanceId, const FName PartId,
@@ -468,23 +642,6 @@ bool UBattleRuntime::ChangeActionPoints(const FGuid& UnitInstanceId, const int32
 	return true;
 }
 
-bool UBattleRuntime::SetRoundSpeed(const FGuid& UnitInstanceId, const float RoundSpeed)
-{
-	if (!CanAcceptAction())
-	{
-		return false;
-	}
-
-	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
-	if (!Unit)
-	{
-		return false;
-	}
-
-	Unit->RoundSpeed = FMath::Max(0.0f, RoundSpeed);
-	return true;
-}
-
 bool UBattleRuntime::SetGuarding(const FGuid& UnitInstanceId, const bool bIsGuarding)
 {
 	if (!CanAcceptAction())
@@ -499,23 +656,6 @@ bool UBattleRuntime::SetGuarding(const FGuid& UnitInstanceId, const bool bIsGuar
 	}
 
 	Unit->bIsGuarding = bIsGuarding;
-	return true;
-}
-
-bool UBattleRuntime::SetActivationComplete(const FGuid& UnitInstanceId, const bool bActivationComplete)
-{
-	if (!CanAcceptAction())
-	{
-		return false;
-	}
-
-	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
-	if (!Unit)
-	{
-		return false;
-	}
-
-	Unit->bActivationComplete = bActivationComplete;
 	return true;
 }
 

@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "BattleRuntimeTypes.h"
 #include "BattleSessionTypes.h"
+#include "Battle/Turns/BattleTurnTypes.h"
 #include "UObject/Object.h"
 #include "BattleRuntime.generated.h"
 
@@ -16,7 +17,16 @@ class PROJECT_TAL_API UBattleRuntime : public UObject
 public:
 	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
 	bool StartBattle(const TArray<FBattleParticipantInput>& AllyParticipants,
-		const TArray<FBattleParticipantInput>& EnemyParticipants);
+		const TArray<FBattleParticipantInput>& EnemyParticipants, int32 RandomSeed);
+
+	UFUNCTION(BlueprintCallable, Category = "Battle Turn")
+	bool BeginCurrentActivation(FGuid& OutUnitInstanceId, int32& OutRoundNumber);
+
+	UFUNCTION(BlueprintCallable, Category = "Battle Turn")
+	bool CompleteCurrentActivation(const FGuid& ExpectedUnitInstanceId, int32 ExpectedRoundNumber);
+
+	UFUNCTION(BlueprintPure, Category = "Battle Turn")
+	bool GetCurrentRoundView(FBattleRoundState& OutView, FGuid& OutCurrentUnitInstanceId) const;
 
 	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
 	EBattlePhase GetBattlePhase() const { return Phase; }
@@ -58,13 +68,7 @@ public:
 	bool ChangeActionPoints(const FGuid& UnitInstanceId, int32 Delta);
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
-	bool SetRoundSpeed(const FGuid& UnitInstanceId, float RoundSpeed);
-
-	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
 	bool SetGuarding(const FGuid& UnitInstanceId, bool bIsGuarding);
-
-	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
-	bool SetActivationComplete(const FGuid& UnitInstanceId, bool bActivationComplete);
 
 	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
 	bool IsUnitDead(const FGuid& UnitInstanceId) const;
@@ -92,6 +96,11 @@ private:
 	UPROPERTY()
 	TArray<FBattleUnitRuntime> Enemies;
 
+	UPROPERTY()
+	FBattleRoundState RoundState;
+
+	FRandomStream RandomStream;
+
 	void Reset();
 	FGuid CreateAllyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
 		const FEquipmentSnapshot& EquipmentSnapshot);
@@ -99,5 +108,7 @@ private:
 		const FEquipmentSnapshot& EquipmentSnapshot);
 	FGuid CreateUnitRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
 		const FEquipmentSnapshot& EquipmentSnapshot, EBattleSide Side, TArray<FBattleUnitRuntime>& TargetUnits);
+	bool StartNextRound();
+	void RemoveDeadUnitsFromRound();
 	FBattleUnitRuntime* FindMutableUnitRuntime(const FGuid& UnitInstanceId);
 };
