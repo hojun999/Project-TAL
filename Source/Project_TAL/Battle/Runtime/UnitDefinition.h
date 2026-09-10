@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Battle/Actions/BattleActionTypes.h"
 #include "Battle/Parts/PartRuntimeTypes.h"
 #include "Engine/DataAsset.h"
 #include "UnitDefinition.generated.h"
@@ -132,6 +133,12 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Action Points", meta = (ClampMin = "0"))
 	int32 MaxActionPoints = 0;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Action Points", meta = (ClampMin = "0"))
+	int32 InitialActionPoints = 0;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Guard")
+	FGuardDefinition Guard;
 
 	// 해당 유닛을 구성하는 모든 부위
 	// TitleProperty를 지정하면 에디터 배열 항목에 PartId 표시됨 -> 수정 쉬워짐

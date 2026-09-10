@@ -110,6 +110,16 @@ bool UUnitDefinition::ValidateDefinition(FString& OutError) const
 	{
 		return Fail(TEXT("MaxTotalHP must be positive and MaxActionPoints must be non-negative."));
 	}
+	if (InitialActionPoints < 0 || InitialActionPoints > MaxActionPoints
+		|| (!bUsesActionPoints && (InitialActionPoints != 0 || MaxActionPoints != 0)))
+	{
+		return Fail(TEXT("InitialActionPoints must be within [0, MaxActionPoints]; unused AP values must be zero."));
+	}
+	if (!IsNonNegativeFinite(Guard.BaseDamageReduction) || Guard.BaseDamageReduction > 1.0f
+		|| (Guard.PartId.IsNone() ? Guard.BaseDamageReduction != 0.0f : !FindPartDefinition(Guard.PartId)))
+	{
+		return Fail(TEXT("Guard requires an existing PartId and finite reduction within [0, 1], or None with zero reduction."));
+	}
 	if (!IsNonNegativeFinite(Speed) || !IsNonNegativeFinite(Defense))
 	{
 		return Fail(TEXT("Speed and Defense must be finite and non-negative."));
