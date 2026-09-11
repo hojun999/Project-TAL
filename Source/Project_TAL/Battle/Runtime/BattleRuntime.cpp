@@ -1,5 +1,6 @@
 #include "BattleRuntime.h"
 
+#include "Battle/Damage/BattleDamageCalculator.h"
 #include "UnitDefinition.h"
 #include "Project_TAL.h"
 
@@ -22,6 +23,9 @@ namespace
 		FGuid TargetUnitInstanceId;
 		FName TargetPartId = NAME_None;
 		FHitCheckInput HitCheckInput;
+		FDirectDamageResult DirectDamageResult;
+		bool bAccumulatesDamageType = false;
+		int32 TypeAccumulationAfterDamage = 0;
 		FBattleActionRequest ActionRequest;
 	};
 
@@ -131,6 +135,47 @@ namespace
 		OutContext.HitCheckInput.Evasion = Target->Definition->EvasionRate;
 		OutContext.HitCheckInput.PartEvasionModifier = TargetPartDefinition->PartEvasionModifier;
 		OutContext.HitCheckInput.bAlwaysHits = Request.Skill->bAlwaysHits;
+
+		float EffectiveDefense;
+		float AttackTypeMultiplier;
+		float GuardReduction;
+		if (!Target->Definition->GetPartBaseDefense(Request.TargetPartId, EffectiveDefense)
+			|| !Target->Definition->GetPartDamageMultiplier(Request.TargetPartId,
+				Request.Skill->AttackType, AttackTypeMultiplier)
+			|| !Runtime.GetGuardReduction(Request.TargetUnitInstanceId, GuardReduction))
+		{
+			return ESkillExecutionFailure::InvalidDefinition;
+		}
+		FDirectDamageInput DamageInput;
+		DamageInput.SkillDamage = Request.Skill->BaseDamage;
+		// ponytail: 현재 수치 공급자가 없는 네 배율은 기본값 1을 그대로 사용한다. P12/P18에서 연결한다.
+		DamageInput.EffectiveDefense = EffectiveDefense;
+		DamageInput.AttackTypeMultiplier = AttackTypeMultiplier;
+		DamageInput.GuardReduction = GuardReduction;
+		DamageInput.TargetUnitInstanceId = Request.TargetUnitInstanceId;
+		DamageInput.TargetPartId = Request.TargetPartId;
+		DamageInput.AttackType = Request.Skill->AttackType;
+		if (!FBattleDamageCalculator::CalculateDirectDamage(DamageInput, OutContext.DirectDamageResult))
+		{
+			return ESkillExecutionFailure::InvalidRequest;
+		}
+		const FPartTypeDefinition* TypeDefinition = TargetPartDefinition->AttackTypes.Find(Request.Skill->AttackType);
+		const int32* CurrentAccumulation = TargetPart->TypeAccumulations.Find(Request.Skill->AttackType);
+		if (!TypeDefinition || !CurrentAccumulation)
+		{
+			return ESkillExecutionFailure::InvalidDefinition;
+		}
+		OutContext.bAccumulatesDamageType = TypeDefinition->bCanDestroy;
+		if (OutContext.bAccumulatesDamageType)
+		{
+			const int64 Accumulation = static_cast<int64>(*CurrentAccumulation)
+				+ OutContext.DirectDamageResult.FinalDamage;
+			if (Accumulation > MAX_int32)
+			{
+				return ESkillExecutionFailure::InvalidRequest;
+			}
+			OutContext.TypeAccumulationAfterDamage = static_cast<int32>(Accumulation);
+		}
 		return ESkillExecutionFailure::None;
 	}
 
@@ -142,9 +187,10 @@ namespace
 		Result.Stages.Add(ESkillExecutionStage::HitCalculated);
 	}
 
-	void ProcessDamageCalculation(const FSkillExecutionContext&, FSkillExecutionResult& Result)
+	void ProcessDamageCalculation(const FSkillExecutionContext& Context, FSkillExecutionResult& Result)
 	{
-		Result.Stages.Add(ESkillExecutionStage::DamageCalculationPending);
+		Result.DirectDamageResult = Context.DirectDamageResult;
+		Result.Stages.Add(ESkillExecutionStage::DamageCalculated);
 	}
 
 	void ProcessPartStateCalculation(const FSkillExecutionContext&, FSkillExecutionResult& Result)
@@ -721,6 +767,62 @@ bool UBattleRuntime::ChangePartHP(const FGuid& UnitInstanceId, const FName PartI
 	return true;
 }
 
+void UBattleRuntime::ApplyDirectDamage(const FDirectDamageResult& Damage, const bool bAccumulatesType,
+	const int32 TypeAccumulationAfterDamage)
+{
+	ChangePartHP(Damage.TargetUnitInstanceId, Damage.TargetPartId, -Damage.FinalDamage);
+	ChangeTotalHP(Damage.TargetUnitInstanceId, -Damage.FinalDamage);
+	if (bAccumulatesType)
+	{
+		SetPartTypeAccumulation(Damage.TargetUnitInstanceId, Damage.TargetPartId,
+			Damage.AttackType, TypeAccumulationAfterDamage);
+	}
+}
+
+bool UBattleRuntime::ApplySecondaryDamage(const FGuid& UnitInstanceId,
+	const TArray<FSecondaryDamageAllocation>& Allocations, TArray<FSecondaryDamageResult>& OutResults)
+{
+	OutResults.Reset();
+	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
+	if (!CanAcceptAction() || !Unit || !Unit->Definition)
+	{
+		return false;
+	}
+
+	TSet<FName> ReceiverIds;
+	for (const FSecondaryDamageAllocation& Allocation : Allocations)
+	{
+		const FPartRuntime* Part = Unit->FindPart(Allocation.ReceiverPartId);
+		if (!Unit->Definition->FindPartDefinition(Allocation.StartingPartId)
+			|| !Part || Part->State == EPartState::Severed
+			|| Allocation.ReceiverPartId.IsNone() || ReceiverIds.Contains(Allocation.ReceiverPartId)
+			|| Allocation.AllocatedDamage < 0
+			|| (Allocation.DamageType != EPartState::Disabled && Allocation.DamageType != EPartState::Damaged))
+		{
+			return false;
+		}
+		ReceiverIds.Add(Allocation.ReceiverPartId);
+	}
+
+	OutResults.Reserve(Allocations.Num());
+	for (const FSecondaryDamageAllocation& Allocation : Allocations)
+	{
+		const FPartRuntime* Part = Unit->FindPart(Allocation.ReceiverPartId);
+		FSecondaryDamageResult& DamageResult = OutResults.AddDefaulted_GetRef();
+		DamageResult.StartingPartId = Allocation.StartingPartId;
+		DamageResult.ReceiverPartId = Allocation.ReceiverPartId;
+		DamageResult.DamageType = Allocation.DamageType;
+		DamageResult.AllocatedDamage = Allocation.AllocatedDamage;
+		DamageResult.AppliedDamage = FMath::Min(Allocation.AllocatedDamage, Part->CurrentHP);
+		if (DamageResult.AppliedDamage > 0)
+		{
+			ChangePartHP(UnitInstanceId, Allocation.ReceiverPartId, -DamageResult.AppliedDamage);
+			ChangeTotalHP(UnitInstanceId, -DamageResult.AppliedDamage);
+		}
+	}
+	return true;
+}
+
 void UBattleRuntime::RemoveDeadUnitsFromRound()
 {
 	if (RoundState.RoundNumber == 0 || RoundState.OrderedEntries.IsEmpty())
@@ -972,6 +1074,8 @@ bool UBattleRuntime::ExecuteSkill(const FSkillExecutionRequest& Request, FSkillE
 	ProcessHitCalculation(Context, RandomStream, OutResult);
 	if (OutResult.HitCheckResult.bHit)
 	{
+		ApplyDirectDamage(Context.DirectDamageResult, Context.bAccumulatesDamageType,
+			Context.TypeAccumulationAfterDamage);
 		ProcessDamageCalculation(Context, OutResult);
 		ProcessPartStateCalculation(Context, OutResult);
 		ProcessStatusEffectCalculation(Context, OutResult);

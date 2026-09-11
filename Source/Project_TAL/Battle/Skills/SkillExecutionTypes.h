@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Battle/Actions/BattleActionTypes.h"
+#include "Battle/Damage/BattleDamageCalculator.h"
 #include "SkillDefinition.h"
 #include "SkillExecutionTypes.generated.h"
 
@@ -24,7 +25,7 @@ enum class ESkillExecutionStage : uint8
 	DefinitionValidated = 0,
 	ActionPrepared = 1,
 	HitCalculated = 2,
-	DamageCalculationPending = 3,
+	DamageCalculated = 3,
 	PartStateCalculationPending = 4,
 	StatusEffectCalculationPending = 5,
 	ActionCommitted = 6
@@ -98,7 +99,10 @@ struct PROJECT_TAL_API FSkillExecutionResult
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
 	FHitCheckResult HitCheckResult;
 
-	// P09/P10/P13 효과 계산 전이므로 false다. 명중 후 Pending 단계도 실제 효과가 계산되지 않았음을 뜻한다.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	FDirectDamageResult DirectDamageResult;
+
+	// P10/P13 효과 계산 전이므로 false다. 직접 피해가 끝나도 모든 효과 계산은 아직 끝나지 않았다.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
 	bool bEffectsCalculated = false;
 
