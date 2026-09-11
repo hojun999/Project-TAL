@@ -5,6 +5,109 @@
 
 namespace
 {
+	struct FSkillExecutionContext
+	{
+		const USkillDefinition* Skill = nullptr;
+		FGuid TargetUnitInstanceId;
+		FName TargetPartId = NAME_None;
+		FBattleActionRequest ActionRequest;
+	};
+
+	ESkillExecutionFailure ValidateSkillRequest(const UBattleRuntime& Runtime,
+		const FSkillExecutionRequest& Request, FSkillExecutionContext& OutContext,
+		FActionCommitResult& OutCommitResult)
+	{
+		OutContext = FSkillExecutionContext();
+		OutCommitResult = FActionCommitResult();
+		FString DefinitionError;
+		if (!Request.Skill || !Request.Skill->ValidateDefinition(DefinitionError))
+		{
+			return ESkillExecutionFailure::InvalidDefinition;
+		}
+		if (!Request.UnitInstanceId.IsValid() || Request.ExpectedRoundNumber <= 0
+			|| !Request.TargetUnitInstanceId.IsValid() || Request.TargetPartId.IsNone())
+		{
+			return ESkillExecutionFailure::InvalidRequest;
+		}
+		if (Request.Skill->TargetMode != ESkillTargetMode::Single)
+		{
+			return ESkillExecutionFailure::UnsupportedTargetMode;
+		}
+
+		OutContext.Skill = Request.Skill;
+		OutContext.TargetUnitInstanceId = Request.TargetUnitInstanceId;
+		OutContext.TargetPartId = Request.TargetPartId;
+		OutContext.ActionRequest.UnitInstanceId = Request.UnitInstanceId;
+		OutContext.ActionRequest.ExpectedRoundNumber = Request.ExpectedRoundNumber;
+		OutContext.ActionRequest.Type = Request.Skill->ActionType;
+		OutContext.ActionRequest.ActionPointCost = Request.Skill->ActionPointCost;
+		OutContext.ActionRequest.bEndsActivation = Request.Skill->bEndsActivation;
+		OutCommitResult.Failure = Runtime.CanExecuteAction(OutContext.ActionRequest);
+		if (OutCommitResult.Failure != EBattleActionFailure::None)
+		{
+			return ESkillExecutionFailure::ActionRejected;
+		}
+
+		const FBattleUnitRuntime* Unit = Runtime.FindUnitRuntime(Request.UnitInstanceId);
+		int32 RemainingPartCount = 0;
+		for (const FName PartId : Request.Skill->UsageParts.PartIds)
+		{
+			const FPartRuntime* Part = Unit->FindPart(PartId);
+			if (!Part)
+			{
+				return ESkillExecutionFailure::UsagePartsUnavailable;
+			}
+			if (Part->State != EPartState::Severed)
+			{
+				++RemainingPartCount;
+			}
+			else if (!Request.Skill->UsageParts.bAllowPartialUsage)
+			{
+				return ESkillExecutionFailure::UsagePartsUnavailable;
+			}
+		}
+		if (Request.Skill->UsageParts.bAllowPartialUsage
+			&& RemainingPartCount < Request.Skill->UsageParts.MinimumRemainingCount)
+		{
+			return ESkillExecutionFailure::UsagePartsUnavailable;
+		}
+
+		const FBattleUnitRuntime* Target = Runtime.FindUnitRuntime(Request.TargetUnitInstanceId);
+		if (!Target || !Target->Definition || Target->IsDead() || Target->SlotId.Side == Unit->SlotId.Side)
+		{
+			return ESkillExecutionFailure::InvalidTarget;
+		}
+		const FPartRuntime* TargetPart = Target->FindPart(Request.TargetPartId);
+		if (!TargetPart || TargetPart->State == EPartState::Severed)
+		{
+			return ESkillExecutionFailure::TargetPartUnavailable;
+		}
+		return ESkillExecutionFailure::None;
+	}
+
+	void ProcessHitCalculation(const FSkillExecutionContext&, FSkillExecutionResult& Result)
+	{
+		Result.Stages.Add(ESkillExecutionStage::HitCalculationPending);
+	}
+
+	void ProcessDamageCalculation(const FSkillExecutionContext&, FSkillExecutionResult& Result)
+	{
+		Result.Stages.Add(ESkillExecutionStage::DamageCalculationPending);
+	}
+
+	void ProcessPartStateCalculation(const FSkillExecutionContext&, FSkillExecutionResult& Result)
+	{
+		Result.Stages.Add(ESkillExecutionStage::PartStateCalculationPending);
+	}
+
+	void ProcessStatusEffectCalculation(const FSkillExecutionContext&, FSkillExecutionResult& Result)
+	{
+		Result.Stages.Add(ESkillExecutionStage::StatusEffectCalculationPending);
+	}
+}
+
+namespace
+{
 	void ApplyActionPointDelta(FBattleUnitRuntime& Unit, const int32 Delta)
 	{
 		Unit.CurrentActionPoints = static_cast<int32>(FMath::Clamp<int64>(
@@ -782,6 +885,49 @@ bool UBattleRuntime::ExecuteBasicAction(const FBattleActionRequest& Request, FAc
 	FGuid ActionId;
 	OutResult.Failure = PrepareValidatedAction(Request, ActionId);
 	return OutResult.Failure == EBattleActionFailure::None && CommitPreparedAction(ActionId, OutResult);
+}
+
+ESkillExecutionFailure UBattleRuntime::CanExecuteSkill(const FSkillExecutionRequest& Request) const
+{
+	FSkillExecutionContext Context;
+	FActionCommitResult CommitResult;
+	return ValidateSkillRequest(*this, Request, Context, CommitResult);
+}
+
+bool UBattleRuntime::ExecuteSkill(const FSkillExecutionRequest& Request, FSkillExecutionResult& OutResult)
+{
+	OutResult = FSkillExecutionResult();
+	FSkillExecutionContext Context;
+	OutResult.Failure = ValidateSkillRequest(*this, Request, Context, OutResult.CommitResult);
+	if (OutResult.Failure != ESkillExecutionFailure::None)
+	{
+		return false;
+	}
+	OutResult.Skill = Request.Skill;
+	OutResult.SkillId = Context.Skill->SkillId;
+	OutResult.TargetUnitInstanceId = Context.TargetUnitInstanceId;
+	OutResult.TargetPartId = Context.TargetPartId;
+	OutResult.Stages.Add(ESkillExecutionStage::DefinitionValidated);
+
+	FGuid ActionId;
+	OutResult.CommitResult.Failure = PrepareAction(Context.ActionRequest, ActionId);
+	if (OutResult.CommitResult.Failure != EBattleActionFailure::None)
+	{
+		OutResult.Failure = ESkillExecutionFailure::ActionRejected;
+		return false;
+	}
+	OutResult.Stages.Add(ESkillExecutionStage::ActionPrepared);
+	ProcessHitCalculation(Context, OutResult);
+	ProcessDamageCalculation(Context, OutResult);
+	ProcessPartStateCalculation(Context, OutResult);
+	ProcessStatusEffectCalculation(Context, OutResult);
+	if (!CommitPreparedAction(ActionId, OutResult.CommitResult))
+	{
+		OutResult.Failure = ESkillExecutionFailure::ActionRejected;
+		return false;
+	}
+	OutResult.Stages.Add(ESkillExecutionStage::ActionCommitted);
+	return true;
 }
 
 bool UBattleRuntime::CommitPreparedAction(const FGuid& ActionId, FActionCommitResult& OutResult)
