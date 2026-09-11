@@ -10,6 +10,7 @@
 #include "BattleRuntime.generated.h"
 
 class UUnitDefinition;
+struct FPartStateTransitionResult;
 
 UCLASS(BlueprintType)
 class PROJECT_TAL_API UBattleRuntime : public UObject
@@ -125,7 +126,10 @@ private:
 	EBattleActionFailure PrepareValidatedAction(const FBattleActionRequest& Request, FGuid& OutActionId);
 	bool CompleteCurrentActivation(const FGuid& ExpectedUnitInstanceId, int32 ExpectedRoundNumber);
 	void ApplyDirectDamage(const FDirectDamageResult& Damage, bool bAccumulatesType,
-		int32 TypeAccumulationAfterDamage);
+		int32 TypeAccumulationAfterDamage, FPartStateTransitionResult& OutTransition);
+	void EvaluatePartStateAfterDirectDamage(const FGuid& UnitInstanceId, FName PartId,
+		int32 PartHPBeforeDirectDamage, FPartStateTransitionResult& OutTransition);
+	int32 ApplySevering(const FGuid& UnitInstanceId, FName PartId);
 
 	void Reset();
 	FGuid CreateAllyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,

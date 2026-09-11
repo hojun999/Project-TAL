@@ -85,8 +85,8 @@
 - `Battle/Skills/SkillExecutionTypes.h`: 요청은 스킬·행동자·예상 라운드·대상 부위, 결과는 스킬 참조·ID·대상·진행 단계·효과 미계산 표시와 기존 `FActionCommitResult`를 전달한다. 호출 내부 `FSkillExecutionContext`는 `BattleRuntime.cpp` 안에서만 사용한다.
 - `CanExecuteSkill()`과 `ExecuteSkill()`은 하나의 검증 흐름을 공유한다. P06 행동 검증, 사용 부위 존재·절단 조건, 살아 있는 상대 진영의 비절단 단일 부위를 검사한다. HP 0 비절단 부위는 허용하며 Single 이외의 방식은 상태 변경 전에 거부한다.
 - 기본 공격도 같은 진입점을 사용한다. 정의에서 비용 0·강제 종료 false만 허용하고 P06의 AP +2·최대치·차례당 1회 제한을 그대로 적용한다.
-- 흐름: 공통 검증과 P09 피해 수치 준비 → P06 준비 → P08 단일 명중 판정 → 적중할 때 P09 직접 HP·누적 적용 → 부위 상태·상태이상의 미계산 단계 → P06 AP 정산·승패 확정·필요 시 차례 종료 → 결과 반환. 준비와 정산 사이에 외부 입력을 기다리지 않는다.
-- 명중은 전투 난수를 한 번 사용한다. 직접 피해는 실제 HP·누적을 바꾸며 부위 상태와 상태이상 단계는 진행 순서만 기록한다. 실행 성공은 흐름과 정산 성공이고, 전체 효과는 `bEffectsCalculated=false`다. 전투 상태 소유자는 계속 `UBattleRuntime` 하나다.
+- 흐름: 공통 검증과 P09 피해 수치 준비 → P06 준비 → P08 단일 명중 판정 → 적중할 때 P09 직접 HP·누적 적용 → P10 부위 상태·절단 적용 → 상태이상 미계산 단계 → P06 AP 정산·승패 확정·필요 시 차례 종료 → 결과 반환. 준비와 정산 사이에 외부 입력을 기다리지 않는다.
+- 명중은 전투 난수를 한 번 사용한다. 직접 피해는 실제 HP·누적을 바꾸며 P10은 최종 상태와 절단 HP를 반영한다. 상태이상 단계는 진행 순서만 기록한다. 실행 성공은 흐름과 정산 성공이고, 전체 효과는 `bEffectsCalculated=false`다. 전투 상태 소유자는 계속 `UBattleRuntime` 하나다.
 - P07은 Content 자산이나 맵 배치 없이 메모리의 정의로 자동화 검증했다. 검증 후 사용자 요청으로 테스트 소스를 제거했으며, 현재 소스에는 P07 Automation 테스트가 없다. 과거 실행 결과는 상세 설계 문서에 기록했다.
 
 ### 단일 부위 명중·회피 (TAL-P08)
@@ -105,7 +105,17 @@
 - 직접 계산: 기본 피해 → 공격자 → 장비 → 무기 운용 → 몸 상태 배율 → `100 / (100 + max(0, Defense))` → 공격 타입 배율 → Guard 경감 → 소수점 버림 → 최소 1. 중간값은 double, 최종값은 int32다. 현재 공급자가 없는 네 배율은 입력 기본값 1을 사용하며 추가 장비 방어는 0이다.
 - 기존 `ValidateSkillRequest()`가 방어·타입 Override 조회와 현재 Guard를 재사용해 호출 내부 Context에 계산 결과를 준비한다. 피해·누적이 int32 범위를 넘으면 AP·명중 난수·HP 변경 전에 거절한다.
 - 적중하면 `UBattleRuntime`의 private `ApplyDirectDamage()`가 기존 HP·타입 누적 변경 함수를 호출한다. HP는 0에서 멈추며 파괴 가능한 타입 누적에는 최종 피해 전체를 더한다. HP 0 비절단 부위 재공격도 같은 규칙을 사용한다.
-- `FSkillExecutionResult::DirectDamageResult`가 대상 ID·타입·단계별 수치·최종 피해를 읽기 전용으로 제공한다. 단계 숫자 3은 `DamageCalculated`이며 부위 상태·상태이상 단계가 미계산이므로 `bEffectsCalculated`는 false다.
+- `FSkillExecutionResult::DirectDamageResult`가 대상 ID·타입·단계별 수치·최종 피해를 읽기 전용으로 제공한다. 단계 숫자 3은 `DamageCalculated`이며 P13 상태이상이 미계산이므로 `bEffectsCalculated`는 false다.
 - 2차 계산은 `FinalDirectDamage × ConnectionCoefficient`를 버린 Pool을 나누고, 나머지를 수신 목록 앞부터 1씩 배정한다. `ApplySecondaryDamage()`는 C++ 전용 공개 함수로, 전체 Allocation 목록 검증 후 남은 부위 HP까지만 적용하고 실제량만 전체 HP에 반영한다. 결과 원인은 기존 `EPartState::Disabled` 또는 `Damaged`다.
 - 2차 경로는 방어·타입·Guard·최소 1·타입 누적·상태이상·재귀 피해를 적용하지 않는다. 보호 몫 0과 HP 부족분은 재분배하지 않는다. 연결 탐색과 분산 발생 조건은 없으며 직접 실행에 자동 연결하지 않았다.
 - Editor 빌드, 임시 자동화 1개, 프로젝트 Blueprint 32개 검증을 통과했다. 새 테스트 소스·빈 폴더·allowlist는 삭제했고 필수 신규 에디터 설정은 없다.
+
+### 무력화·손상·절단 상태 전이 (TAL-P10)
+
+- 상세 설계와 검증: [TAL-P10](Docs/Design/TAL-P10.md).
+- `Battle/Parts/PartStateResolver.h/.cpp`: `FPartStateResolver`가 기존 부위 상태·HP·타입 누적과 정의를 읽어 최고 상태를 계산한다. 파괴 가능 타입의 누적이 저항보다 클 때만 손상·절단되며, 상태는 내려가지 않는다.
+- `UBattleRuntime::ApplyDirectDamage()`가 직접 HP·누적 반영 뒤 `EvaluatePartStateAfterDirectDamage()`를 호출한다. 대상·종속 부위의 절단은 단일 부위용 `ApplySevering()`을 재사용해 남은 HP만 추가 차감한다.
+- 종속 처리는 대상 정의의 명시된 전체 목록만 순회한다. 이미 절단된 부위는 건너뛰고 재귀하지 않는다. HP 변경 즉시 사망자를 행동 순서에서 제거하되, 종속 처리와 행동력 정산을 모두 마친 뒤 승패를 확정한다.
+- `FSkillExecutionResult::PartStateTransitionResult`는 유닛·부위 ID, 이전·최종 상태, 전이 여부, 직접 피해 전후 HP, 대상 절단 추가 차감량과 새로 절단된 종속 ID를 제공한다. 단계 값 4는 `PartStateCalculated`다.
+- 기존 `SetPartState()`, `ChangePartHP()`, `ApplySecondaryDamage()`의 공개 계약은 유지한다. 2차 피해는 상태를 자동 평가하지 않는다. 기존 스킬 검증과 방어율 조회가 최종 절단·손상 상태를 읽는다.
+- 별도 상태 관리자나 Content 설정은 없으며, 개발 자동화 1건이 계산기 cpp 안에 있다.

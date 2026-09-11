@@ -1,6 +1,7 @@
 #include "BattleRuntime.h"
 
 #include "Battle/Damage/BattleDamageCalculator.h"
+#include "Battle/Parts/PartStateResolver.h"
 #include "UnitDefinition.h"
 #include "Project_TAL.h"
 
@@ -193,9 +194,9 @@ namespace
 		Result.Stages.Add(ESkillExecutionStage::DamageCalculated);
 	}
 
-	void ProcessPartStateCalculation(const FSkillExecutionContext&, FSkillExecutionResult& Result)
+	void ProcessPartStateCalculation(FSkillExecutionResult& Result)
 	{
-		Result.Stages.Add(ESkillExecutionStage::PartStateCalculationPending);
+		Result.Stages.Add(ESkillExecutionStage::PartStateCalculated);
 	}
 
 	void ProcessStatusEffectCalculation(const FSkillExecutionContext&, FSkillExecutionResult& Result)
@@ -768,15 +769,104 @@ bool UBattleRuntime::ChangePartHP(const FGuid& UnitInstanceId, const FName PartI
 }
 
 void UBattleRuntime::ApplyDirectDamage(const FDirectDamageResult& Damage, const bool bAccumulatesType,
-	const int32 TypeAccumulationAfterDamage)
+	const int32 TypeAccumulationAfterDamage, FPartStateTransitionResult& OutTransition)
 {
-	ChangePartHP(Damage.TargetUnitInstanceId, Damage.TargetPartId, -Damage.FinalDamage);
-	ChangeTotalHP(Damage.TargetUnitInstanceId, -Damage.FinalDamage);
+	const FBattleUnitRuntime* Unit = FindUnitRuntime(Damage.TargetUnitInstanceId);
+	const FPartRuntime* Part = Unit ? Unit->FindPart(Damage.TargetPartId) : nullptr;
+	check(Part);
+	const int32 PartHPBeforeDirectDamage = Part->CurrentHP;
+	verify(ChangePartHP(Damage.TargetUnitInstanceId, Damage.TargetPartId, -Damage.FinalDamage));
+	verify(ChangeTotalHP(Damage.TargetUnitInstanceId, -Damage.FinalDamage));
 	if (bAccumulatesType)
 	{
-		SetPartTypeAccumulation(Damage.TargetUnitInstanceId, Damage.TargetPartId,
-			Damage.AttackType, TypeAccumulationAfterDamage);
+		verify(SetPartTypeAccumulation(Damage.TargetUnitInstanceId, Damage.TargetPartId,
+			Damage.AttackType, TypeAccumulationAfterDamage));
 	}
+	EvaluatePartStateAfterDirectDamage(Damage.TargetUnitInstanceId, Damage.TargetPartId,
+		PartHPBeforeDirectDamage, OutTransition);
+}
+
+void UBattleRuntime::EvaluatePartStateAfterDirectDamage(const FGuid& UnitInstanceId, const FName PartId,
+	const int32 PartHPBeforeDirectDamage, FPartStateTransitionResult& OutTransition)
+{
+	OutTransition = FPartStateTransitionResult();
+	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
+	FPartRuntime* Part = Unit ? Unit->Parts.FindByPredicate([PartId](const FPartRuntime& Candidate)
+	{
+		return Candidate.PartId == PartId;
+	}) : nullptr;
+	const FPartDefinition* DefinitionPart = Unit && Unit->Definition
+		? Unit->Definition->FindPartDefinition(PartId)
+		: nullptr;
+	const FPartTypeDefinition* BluntDefinition = DefinitionPart
+		? DefinitionPart->AttackTypes.Find(EAttackType::Blunt)
+		: nullptr;
+	const FPartTypeDefinition* SlashDefinition = DefinitionPart
+		? DefinitionPart->AttackTypes.Find(EAttackType::Slash)
+		: nullptr;
+	const int32* BluntAccumulation = Part ? Part->TypeAccumulations.Find(EAttackType::Blunt) : nullptr;
+	const int32* SlashAccumulation = Part ? Part->TypeAccumulations.Find(EAttackType::Slash) : nullptr;
+	check(Part && BluntDefinition && SlashDefinition && BluntAccumulation && SlashAccumulation);
+
+	FPartStateTransitionInput Input;
+	Input.PreviousState = Part->State;
+	Input.CurrentHP = Part->CurrentHP;
+	Input.BluntAccumulation = *BluntAccumulation;
+	Input.SlashAccumulation = *SlashAccumulation;
+	Input.BluntDefinition = *BluntDefinition;
+	Input.SlashDefinition = *SlashDefinition;
+
+	OutTransition.TargetUnitInstanceId = UnitInstanceId;
+	OutTransition.TargetPartId = PartId;
+	OutTransition.PreviousState = Part->State;
+	OutTransition.FinalState = FPartStateResolver::Resolve(Input);
+	OutTransition.bTransitioned = OutTransition.FinalState != OutTransition.PreviousState;
+	OutTransition.PartHPBeforeDirectDamage = PartHPBeforeDirectDamage;
+	OutTransition.PartHPAfterDirectDamage = Part->CurrentHP;
+	if (!OutTransition.bTransitioned)
+	{
+		return;
+	}
+	if (OutTransition.FinalState != EPartState::Severed)
+	{
+		verify(SetPartState(UnitInstanceId, PartId, OutTransition.FinalState));
+		return;
+	}
+	OutTransition.SeveringAdditionalHPDamage = ApplySevering(UnitInstanceId, PartId);
+
+	for (const FName DependentPartId : DefinitionPart->SeveredDependentPartIds)
+	{
+		FPartRuntime* DependentPart = Unit->Parts.FindByPredicate([DependentPartId](const FPartRuntime& Candidate)
+		{
+			return Candidate.PartId == DependentPartId;
+		});
+		if (!DependentPart || DependentPart->State == EPartState::Severed)
+		{
+			continue;
+		}
+
+		ApplySevering(UnitInstanceId, DependentPartId);
+		OutTransition.SeveredDependentPartIds.Add(DependentPartId);
+	}
+}
+
+int32 UBattleRuntime::ApplySevering(const FGuid& UnitInstanceId, const FName PartId)
+{
+	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
+	FPartRuntime* Part = Unit ? Unit->Parts.FindByPredicate([PartId](const FPartRuntime& Candidate)
+	{
+		return Candidate.PartId == PartId;
+	}) : nullptr;
+	check(Part);
+
+	const int32 RemainingHP = Part->CurrentHP;
+	verify(SetPartState(UnitInstanceId, PartId, EPartState::Severed));
+	if (RemainingHP > 0)
+	{
+		verify(ChangePartHP(UnitInstanceId, PartId, -RemainingHP));
+		verify(ChangeTotalHP(UnitInstanceId, -RemainingHP));
+	}
+	return RemainingHP;
 }
 
 bool UBattleRuntime::ApplySecondaryDamage(const FGuid& UnitInstanceId,
@@ -1075,9 +1165,9 @@ bool UBattleRuntime::ExecuteSkill(const FSkillExecutionRequest& Request, FSkillE
 	if (OutResult.HitCheckResult.bHit)
 	{
 		ApplyDirectDamage(Context.DirectDamageResult, Context.bAccumulatesDamageType,
-			Context.TypeAccumulationAfterDamage);
+			Context.TypeAccumulationAfterDamage, OutResult.PartStateTransitionResult);
 		ProcessDamageCalculation(Context, OutResult);
-		ProcessPartStateCalculation(Context, OutResult);
+		ProcessPartStateCalculation(OutResult);
 		ProcessStatusEffectCalculation(Context, OutResult);
 	}
 	if (!CommitPreparedAction(ActionId, OutResult.CommitResult))
