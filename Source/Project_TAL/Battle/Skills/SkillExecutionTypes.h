@@ -21,13 +21,34 @@ enum class ESkillExecutionFailure : uint8
 UENUM(BlueprintType)
 enum class ESkillExecutionStage : uint8
 {
-	DefinitionValidated,
-	ActionPrepared,
-	HitCalculationPending,
-	DamageCalculationPending,
-	PartStateCalculationPending,
-	StatusEffectCalculationPending,
-	ActionCommitted
+	DefinitionValidated = 0,
+	ActionPrepared = 1,
+	HitCalculated = 2,
+	DamageCalculationPending = 3,
+	PartStateCalculationPending = 4,
+	StatusEffectCalculationPending = 5,
+	ActionCommitted = 6
+};
+
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FHitCheckResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Hit Check")
+	FGuid TargetUnitInstanceId;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Hit Check")
+	FName TargetPartId = NAME_None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Hit Check")
+	float HitChance = 0.0f;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Hit Check")
+	int32 Roll = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Hit Check")
+	bool bHit = false;
 };
 
 USTRUCT(BlueprintType)
@@ -74,7 +95,10 @@ struct PROJECT_TAL_API FSkillExecutionResult
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
 	TArray<ESkillExecutionStage> Stages;
 
-	// P08/P09/P10/P13 계산 전이므로 false다. Pending 단계도 실제 효과가 계산되지 않았음을 뜻한다.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	FHitCheckResult HitCheckResult;
+
+	// P09/P10/P13 효과 계산 전이므로 false다. 명중 후 Pending 단계도 실제 효과가 계산되지 않았음을 뜻한다.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
 	bool bEffectsCalculated = false;
 

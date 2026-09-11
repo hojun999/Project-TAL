@@ -5,13 +5,47 @@
 
 namespace
 {
+	struct FHitCheckInput
+	{
+		double Accuracy = 0.0;
+		double SkillModifier = 0.0;
+		double WeaponModifier = 0.0;
+		double PartStateModifier = 0.0;
+		double Evasion = 0.0;
+		double PartEvasionModifier = 0.0;
+		bool bAlwaysHits = false;
+	};
+
 	struct FSkillExecutionContext
 	{
 		const USkillDefinition* Skill = nullptr;
 		FGuid TargetUnitInstanceId;
 		FName TargetPartId = NAME_None;
+		FHitCheckInput HitCheckInput;
 		FBattleActionRequest ActionRequest;
 	};
+
+	double CalculateHitChance(const FHitCheckInput& Input)
+	{
+		if (Input.bAlwaysHits)
+		{
+			return 100.0;
+		}
+		return FMath::Clamp(Input.Accuracy + Input.SkillModifier + Input.WeaponModifier
+			+ Input.PartStateModifier - Input.Evasion - Input.PartEvasionModifier, 5.0, 95.0);
+	}
+
+	FHitCheckResult ResolveDirectHit(const FHitCheckInput& Input, const FGuid& TargetUnitInstanceId,
+		const FName TargetPartId, FRandomStream& RandomStream)
+	{
+		FHitCheckResult Result;
+		Result.TargetUnitInstanceId = TargetUnitInstanceId;
+		Result.TargetPartId = TargetPartId;
+		Result.HitChance = static_cast<float>(CalculateHitChance(Input));
+		Result.Roll = RandomStream.RandRange(1, 100);
+		Result.bHit = Result.Roll <= Result.HitChance;
+		return Result;
+	}
 
 	ESkillExecutionFailure ValidateSkillRequest(const UBattleRuntime& Runtime,
 		const FSkillExecutionRequest& Request, FSkillExecutionContext& OutContext,
@@ -49,6 +83,10 @@ namespace
 		}
 
 		const FBattleUnitRuntime* Unit = Runtime.FindUnitRuntime(Request.UnitInstanceId);
+		if (!Unit->Definition->ValidateDefinition(DefinitionError))
+		{
+			return ESkillExecutionFailure::InvalidDefinition;
+		}
 		int32 RemainingPartCount = 0;
 		for (const FName PartId : Request.Skill->UsageParts.PartIds)
 		{
@@ -77,17 +115,31 @@ namespace
 		{
 			return ESkillExecutionFailure::InvalidTarget;
 		}
+		if (!Target->Definition->ValidateDefinition(DefinitionError))
+		{
+			return ESkillExecutionFailure::InvalidDefinition;
+		}
 		const FPartRuntime* TargetPart = Target->FindPart(Request.TargetPartId);
-		if (!TargetPart || TargetPart->State == EPartState::Severed)
+		const FPartDefinition* TargetPartDefinition = Target->Definition->FindPartDefinition(Request.TargetPartId);
+		if (!TargetPart || !TargetPartDefinition || TargetPart->State == EPartState::Severed)
 		{
 			return ESkillExecutionFailure::TargetPartUnavailable;
 		}
+		OutContext.HitCheckInput.Accuracy = Unit->Definition->Accuracy;
+		OutContext.HitCheckInput.SkillModifier = Request.Skill->HitChanceModifier;
+		// ponytail: 무기/부위 상태 명중 보정은 현재 0이다. P18/P12가 값을 정의할 때 연결한다.
+		OutContext.HitCheckInput.Evasion = Target->Definition->EvasionRate;
+		OutContext.HitCheckInput.PartEvasionModifier = TargetPartDefinition->PartEvasionModifier;
+		OutContext.HitCheckInput.bAlwaysHits = Request.Skill->bAlwaysHits;
 		return ESkillExecutionFailure::None;
 	}
 
-	void ProcessHitCalculation(const FSkillExecutionContext&, FSkillExecutionResult& Result)
+	void ProcessHitCalculation(const FSkillExecutionContext& Context, FRandomStream& RandomStream,
+		FSkillExecutionResult& Result)
 	{
-		Result.Stages.Add(ESkillExecutionStage::HitCalculationPending);
+		Result.HitCheckResult = ResolveDirectHit(Context.HitCheckInput, Context.TargetUnitInstanceId,
+			Context.TargetPartId, RandomStream);
+		Result.Stages.Add(ESkillExecutionStage::HitCalculated);
 	}
 
 	void ProcessDamageCalculation(const FSkillExecutionContext&, FSkillExecutionResult& Result)
@@ -917,10 +969,13 @@ bool UBattleRuntime::ExecuteSkill(const FSkillExecutionRequest& Request, FSkillE
 		return false;
 	}
 	OutResult.Stages.Add(ESkillExecutionStage::ActionPrepared);
-	ProcessHitCalculation(Context, OutResult);
-	ProcessDamageCalculation(Context, OutResult);
-	ProcessPartStateCalculation(Context, OutResult);
-	ProcessStatusEffectCalculation(Context, OutResult);
+	ProcessHitCalculation(Context, RandomStream, OutResult);
+	if (OutResult.HitCheckResult.bHit)
+	{
+		ProcessDamageCalculation(Context, OutResult);
+		ProcessPartStateCalculation(Context, OutResult);
+		ProcessStatusEffectCalculation(Context, OutResult);
+	}
 	if (!CommitPreparedAction(ActionId, OutResult.CommitResult))
 	{
 		OutResult.Failure = ESkillExecutionFailure::ActionRejected;

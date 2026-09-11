@@ -71,6 +71,9 @@ struct PROJECT_TAL_API FPartDefinition
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part")
 	bool bCorePart = false;
 
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part")
+	float PartEvasionModifier = 0.0f;
+
 	// 해당 부위에 피해가 발생했을 때
 	// 연결 피해를 받을 수 있는 직접 연결 부위들
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Connection Part")

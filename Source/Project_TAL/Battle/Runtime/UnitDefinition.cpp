@@ -120,9 +120,10 @@ bool UUnitDefinition::ValidateDefinition(FString& OutError) const
 	{
 		return Fail(TEXT("Guard requires an existing PartId and finite reduction within [0, 1], or None with zero reduction."));
 	}
-	if (!IsNonNegativeFinite(Speed) || !IsNonNegativeFinite(Defense))
+	if (!IsNonNegativeFinite(Speed) || !IsNonNegativeFinite(Accuracy)
+		|| !IsNonNegativeFinite(EvasionRate) || !IsNonNegativeFinite(Defense))
 	{
-		return Fail(TEXT("Speed and Defense must be finite and non-negative."));
+		return Fail(TEXT("Speed, Accuracy, EvasionRate, and Defense must be finite and non-negative."));
 	}
 	if (AttackTypeMultipliers.Num() != 2 || !AttackTypeMultipliers.Contains(EAttackType::Blunt)
 		|| !AttackTypeMultipliers.Contains(EAttackType::Slash))
@@ -164,6 +165,10 @@ bool UUnitDefinition::ValidateDefinition(FString& OutError) const
 		if (!IsNonNegativeFinite(Part.DefenseOverride))
 		{
 			return Fail(Label + TEXT(": DefenseOverride must be finite and non-negative."));
+		}
+		if (!FMath::IsFinite(Part.PartEvasionModifier))
+		{
+			return Fail(Label + TEXT(": PartEvasionModifier must be finite."));
 		}
 		if (!IsNonNegativeFinite(Part.ConnectionCoefficient) || Part.ConnectionCoefficient > 1.0f)
 		{

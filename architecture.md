@@ -85,6 +85,15 @@
 - `Battle/Skills/SkillExecutionTypes.h`: 요청은 스킬·행동자·예상 라운드·대상 부위, 결과는 스킬 참조·ID·대상·진행 단계·효과 미계산 표시와 기존 `FActionCommitResult`를 전달한다. 호출 내부 `FSkillExecutionContext`는 `BattleRuntime.cpp` 안에서만 사용한다.
 - `CanExecuteSkill()`과 `ExecuteSkill()`은 하나의 검증 흐름을 공유한다. P06 행동 검증, 사용 부위 존재·절단 조건, 살아 있는 상대 진영의 비절단 단일 부위를 검사한다. HP 0 비절단 부위는 허용하며 Single 이외의 방식은 상태 변경 전에 거부한다.
 - 기본 공격도 같은 진입점을 사용한다. 정의에서 비용 0·강제 종료 false만 허용하고 P06의 AP +2·최대치·차례당 1회 제한을 그대로 적용한다.
-- 흐름: 검증 → P06 준비 → 명중·피해/누적·부위 상태·상태이상의 미계산 단계 함수 → P06 AP 정산·승패 확정·필요 시 차례 종료 → 결과 반환. 준비와 정산 사이에 외부 입력을 기다리지 않는다.
-- 현재 단계 함수는 진행 순서만 기록하고 난수·HP·누적·부위 상태를 바꾸지 않는다. 실행 성공은 흐름과 정산 성공이며, 실제 효과는 `bEffectsCalculated=false`다. 전투 상태 소유자는 계속 `UBattleRuntime` 하나다.
+- 흐름: 검증 → P06 준비 → P08 단일 명중 판정 → 적중할 때 피해/누적·부위 상태·상태이상의 미계산 단계 함수 → P06 AP 정산·승패 확정·필요 시 차례 종료 → 결과 반환. 준비와 정산 사이에 외부 입력을 기다리지 않는다.
+- 명중은 전투 난수를 한 번 사용한다. 후속 단계 함수는 진행 순서만 기록하고 HP·누적·부위 상태를 바꾸지 않는다. 실행 성공은 흐름과 정산 성공이며, 전체 효과는 `bEffectsCalculated=false`다. 전투 상태 소유자는 계속 `UBattleRuntime` 하나다.
 - P07은 Content 자산이나 맵 배치 없이 메모리의 정의로 자동화 검증했다. 검증 후 사용자 요청으로 테스트 소스를 제거했으며, 현재 소스에는 P07 Automation 테스트가 없다. 과거 실행 결과는 상세 설계 문서에 기록했다.
+
+### 단일 부위 명중·회피 (TAL-P08)
+
+- 상세 설계·검증·선택적 에디터 설정: [TAL-P08](Docs/Design/TAL-P08.md).
+- `FPartDefinition::PartEvasionModifier`는 정적 부위 회피 보정이며 기본값은 0이다. `UUnitDefinition::ValidateDefinition()`이 명중·회피의 유한한 비음수와 부위 보정의 유한성을 검사한다.
+- `BattleRuntime.cpp` 내부 `FHitCheckInput`과 순수 계산 함수가 명중 공식을 double로 합산한 뒤 일반 5~95, 필중 100을 계산한다. 무기·부위 상태 보정 입력은 현재 0이다.
+- `ResolveDirectHit()`은 기존 전투 `FRandomStream`에서 정수 1~100을 한 번 뽑는다. 필중도 한 번 뽑으며 `Roll <= HitChance`로 판정한다.
+- `FSkillExecutionResult::HitCheckResult`는 단일 대상 Unit/Part ID, 명중률, Roll, 적중 여부를 Blueprint 읽기 전용으로 제공한다. 단계 값 2는 `HitCalculated`다.
+- Miss는 후속 계산을 건너뛰고 공통 행동 정산을 실행한다. 사전 조회·거절 요청은 명중 난수를 소비하지 않는다. HP·누적·부위 상태는 그대로 유지한다.
