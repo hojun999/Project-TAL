@@ -78,6 +78,8 @@ public:
 
 	bool SetPartTypeAccumulation(const FGuid& UnitInstanceId, FName PartId, EAttackType AttackType, int32 Value);
 	bool SetPartState(const FGuid& UnitInstanceId, FName PartId, EPartState State);
+	bool ApplySecondaryDamage(const FGuid& UnitInstanceId,
+		const TArray<FSecondaryDamageAllocation>& Allocations, TArray<FSecondaryDamageResult>& OutResults);
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
 	bool ChangeActionPoints(const FGuid& UnitInstanceId, int32 Delta);
@@ -122,6 +124,8 @@ private:
 
 	EBattleActionFailure PrepareValidatedAction(const FBattleActionRequest& Request, FGuid& OutActionId);
 	bool CompleteCurrentActivation(const FGuid& ExpectedUnitInstanceId, int32 ExpectedRoundNumber);
+	void ApplyDirectDamage(const FDirectDamageResult& Damage, bool bAccumulatesType,
+		int32 TypeAccumulationAfterDamage);
 
 	void Reset();
 	FGuid CreateAllyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
