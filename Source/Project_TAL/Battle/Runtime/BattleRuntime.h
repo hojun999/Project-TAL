@@ -4,6 +4,7 @@
 #include "Battle/Actions/BattleActionTypes.h"
 #include "BattleRuntimeTypes.h"
 #include "BattleSessionTypes.h"
+#include "Battle/Skills/SkillExecutionTypes.h"
 #include "Battle/Turns/BattleTurnTypes.h"
 #include "UObject/Object.h"
 #include "BattleRuntime.generated.h"
@@ -28,6 +29,12 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Action")
 	bool ExecuteBasicAction(const FBattleActionRequest& Request, FActionCommitResult& OutResult);
+
+	UFUNCTION(BlueprintPure, Category = "Skill Execution")
+	ESkillExecutionFailure CanExecuteSkill(const FSkillExecutionRequest& Request) const;
+
+	UFUNCTION(BlueprintCallable, Category = "Skill Execution")
+	bool ExecuteSkill(const FSkillExecutionRequest& Request, FSkillExecutionResult& OutResult);
 
 	// P07이 모든 요청 검증을 끝낸 뒤 동기 실행 안에서 준비와 정산을 짝지어 호출한다.
 	EBattleActionFailure PrepareAction(const FBattleActionRequest& Request, FGuid& OutActionId);
