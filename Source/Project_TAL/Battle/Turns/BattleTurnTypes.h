@@ -41,4 +41,7 @@ struct PROJECT_TAL_API FBattleRoundState
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Turn")
 	bool bActivationInProgress = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Turn")
+	bool bBasicAttackUsed = false;
 };

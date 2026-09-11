@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Battle/Actions/BattleActionTypes.h"
 #include "BattleRuntimeTypes.h"
 #include "BattleSessionTypes.h"
 #include "Battle/Turns/BattleTurnTypes.h"
@@ -22,8 +23,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Battle Turn")
 	bool BeginCurrentActivation(FGuid& OutUnitInstanceId, int32& OutRoundNumber);
 
-	UFUNCTION(BlueprintCallable, Category = "Battle Turn")
-	bool CompleteCurrentActivation(const FGuid& ExpectedUnitInstanceId, int32 ExpectedRoundNumber);
+	UFUNCTION(BlueprintPure, Category = "Battle Action")
+	EBattleActionFailure CanExecuteAction(const FBattleActionRequest& Request) const;
+
+	UFUNCTION(BlueprintCallable, Category = "Battle Action")
+	bool ExecuteBasicAction(const FBattleActionRequest& Request, FActionCommitResult& OutResult);
+
+	// P07이 모든 요청 검증을 끝낸 뒤 동기 실행 안에서 준비와 정산을 짝지어 호출한다.
+	EBattleActionFailure PrepareAction(const FBattleActionRequest& Request, FGuid& OutActionId);
+	bool CommitPreparedAction(const FGuid& ActionId, FActionCommitResult& OutResult);
 
 	UFUNCTION(BlueprintPure, Category = "Battle Turn")
 	bool GetCurrentRoundView(FBattleRoundState& OutView, FGuid& OutCurrentUnitInstanceId) const;
@@ -67,8 +75,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
 	bool ChangeActionPoints(const FGuid& UnitInstanceId, int32 Delta);
 
-	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
-	bool SetGuarding(const FGuid& UnitInstanceId, bool bIsGuarding);
+	UFUNCTION(BlueprintPure, Category = "Battle Action")
+	bool GetGuardReduction(const FGuid& UnitInstanceId, float& OutReduction) const;
 
 	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
 	bool IsUnitDead(const FGuid& UnitInstanceId) const;
@@ -100,6 +108,13 @@ private:
 	FBattleRoundState RoundState;
 
 	FRandomStream RandomStream;
+
+	// 한 번의 동기 효과 실행 동안만 유지한다. 행동자 사망 후에도 정산할 수 있어야 한다.
+	FGuid PendingActionId;
+	FBattleActionRequest PendingAction;
+
+	EBattleActionFailure PrepareValidatedAction(const FBattleActionRequest& Request, FGuid& OutActionId);
+	bool CompleteCurrentActivation(const FGuid& ExpectedUnitInstanceId, int32 ExpectedRoundNumber);
 
 	void Reset();
 	FGuid CreateAllyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,

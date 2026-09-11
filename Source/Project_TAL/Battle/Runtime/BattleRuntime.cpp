@@ -5,6 +5,12 @@
 
 namespace
 {
+	void ApplyActionPointDelta(FBattleUnitRuntime& Unit, const int32 Delta)
+	{
+		Unit.CurrentActionPoints = static_cast<int32>(FMath::Clamp<int64>(
+			static_cast<int64>(Unit.CurrentActionPoints) + Delta, 0, Unit.MaxActionPoints));
+	}
+
 	bool IsValidAttackType(const EAttackType AttackType)
 	{
 		return AttackType == EAttackType::Blunt || AttackType == EAttackType::Slash;
@@ -27,8 +33,7 @@ namespace
 			return false;
 		}
 
-		if (Definition.bUsesActionPoints
-			&& (StageState.CurrentActionPoints < 0 || StageState.CurrentActionPoints > Definition.MaxActionPoints))
+		if (StageState.CurrentActionPoints < 0 || StageState.CurrentActionPoints > Definition.MaxActionPoints)
 		{
 			return false;
 		}
@@ -162,7 +167,7 @@ bool UBattleRuntime::BeginCurrentActivation(FGuid& OutUnitInstanceId, int32& Out
 {
 	OutUnitInstanceId.Invalidate();
 	OutRoundNumber = 0;
-	if (Phase != EBattlePhase::InProgress || RoundState.bActivationInProgress)
+	if (Phase != EBattlePhase::InProgress || RoundState.bActivationInProgress || PendingActionId.IsValid())
 	{
 		return false;
 	}
@@ -188,6 +193,8 @@ bool UBattleRuntime::BeginCurrentActivation(FGuid& OutUnitInstanceId, int32& Out
 	}
 
 	RoundState.bActivationInProgress = true;
+	RoundState.bBasicAttackUsed = false;
+	FindMutableUnitRuntime(Entry.UnitInstanceId)->bIsGuarding = false;
 	OutUnitInstanceId = Entry.UnitInstanceId;
 	OutRoundNumber = RoundState.RoundNumber;
 	return true;
@@ -195,7 +202,7 @@ bool UBattleRuntime::BeginCurrentActivation(FGuid& OutUnitInstanceId, int32& Out
 
 bool UBattleRuntime::CompleteCurrentActivation(const FGuid& ExpectedUnitInstanceId, const int32 ExpectedRoundNumber)
 {
-	if (Phase != EBattlePhase::InProgress || !RoundState.bActivationInProgress
+	if (Phase != EBattlePhase::InProgress || PendingActionId.IsValid() || !RoundState.bActivationInProgress
 		|| ExpectedRoundNumber != RoundState.RoundNumber
 		|| !RoundState.OrderedEntries.IsValidIndex(RoundState.CurrentEntryIndex)
 		|| RoundState.OrderedEntries[RoundState.CurrentEntryIndex].UnitInstanceId != ExpectedUnitInstanceId)
@@ -238,7 +245,7 @@ bool UBattleRuntime::CanAcceptAction() const
 bool UBattleRuntime::CanUnitAct(const FGuid& UnitInstanceId) const
 {
 	const FBattleUnitRuntime* Unit = FindUnitRuntime(UnitInstanceId);
-	return CanAcceptAction() && RoundState.bActivationInProgress
+	return CanAcceptAction() && !PendingActionId.IsValid() && RoundState.bActivationInProgress
 		&& RoundState.OrderedEntries.IsValidIndex(RoundState.CurrentEntryIndex)
 		&& RoundState.OrderedEntries[RoundState.CurrentEntryIndex].UnitInstanceId == UnitInstanceId
 		&& Unit && !Unit->IsDead();
@@ -246,6 +253,10 @@ bool UBattleRuntime::CanUnitAct(const FGuid& UnitInstanceId) const
 
 EBattleResult UBattleRuntime::EvaluateBattleResult()
 {
+	if (PendingActionId.IsValid())
+	{
+		return EBattleResult::None;
+	}
 	if (Phase != EBattlePhase::InProgress)
 	{
 		return Result;
@@ -284,6 +295,10 @@ EBattleResult UBattleRuntime::EvaluateBattleResult()
 
 bool UBattleRuntime::FinishBattle(FBattleEndResult& OutResult)
 {
+	if (PendingActionId.IsValid())
+	{
+		return false;
+	}
 	if (Phase == EBattlePhase::Finished)
 	{
 		OutResult = CachedEndResult;
@@ -301,8 +316,9 @@ bool UBattleRuntime::FinishBattle(FBattleEndResult& OutResult)
 	CachedEndResult = FBattleEndResult();
 	CachedEndResult.Result = Result;
 
-	for (const FBattleUnitRuntime& Unit : Allies)
+	for (FBattleUnitRuntime& Unit : Allies)
 	{
+		Unit.bIsGuarding = false;
 		FStageUnitState StageState;
 		if (ensure(BuildStageUnitState(Unit.UnitInstanceId, StageState)))
 		{
@@ -314,8 +330,9 @@ bool UBattleRuntime::FinishBattle(FBattleEndResult& OutResult)
 		}
 	}
 
-	for (const FBattleUnitRuntime& Unit : Enemies)
+	for (FBattleUnitRuntime& Unit : Enemies)
 	{
+		Unit.bIsGuarding = false;
 		FStageUnitState StageState;
 		if (ensure(BuildStageUnitState(Unit.UnitInstanceId, StageState)))
 		{
@@ -339,6 +356,8 @@ void UBattleRuntime::Reset()
 	Allies.Reset();
 	Enemies.Reset();
 	RoundState = FBattleRoundState();
+	PendingActionId.Invalidate();
+	PendingAction = FBattleActionRequest();
 	RandomStream.Initialize(0);
 }
 
@@ -390,7 +409,7 @@ FGuid UBattleRuntime::CreateUnitRuntime(UUnitDefinition* Definition, const FStag
 	Runtime.MaxActionPoints = Definition->bUsesActionPoints ? Definition->MaxActionPoints : 0;
 	Runtime.CurrentActionPoints = bRestoreStageState && Definition->bUsesActionPoints
 		? StageState.CurrentActionPoints
-		: Runtime.MaxActionPoints;
+		: Definition->InitialActionPoints;
 	Runtime.StageEntryActionPoints = Runtime.CurrentActionPoints;
 	Runtime.EquipmentSnapshot = EquipmentSnapshot;
 	Runtime.Parts.Reserve(Definition->Parts.Num());
@@ -506,6 +525,10 @@ bool UBattleRuntime::ChangeTotalHP(const FGuid& UnitInstanceId, const int32 Delt
 
 	Unit->CurrentTotalHP = static_cast<int32>(FMath::Clamp<int64>(
 		static_cast<int64>(Unit->CurrentTotalHP) + Delta, 0, Unit->Definition->MaxTotalHP));
+	if (Unit->IsDead())
+	{
+		Unit->bIsGuarding = false;
+	}
 	RemoveDeadUnitsFromRound();
 	return true;
 }
@@ -535,6 +558,10 @@ bool UBattleRuntime::ChangePartHP(const FGuid& UnitInstanceId, const FName PartI
 
 	Part->CurrentHP = static_cast<int32>(FMath::Clamp<int64>(
 		static_cast<int64>(Part->CurrentHP) + Delta, 0, DefinitionPart->MaxHP));
+	if (Unit->IsDead())
+	{
+		Unit->bIsGuarding = false;
+	}
 	RemoveDeadUnitsFromRound();
 	return true;
 }
@@ -621,12 +648,46 @@ bool UBattleRuntime::SetPartState(const FGuid& UnitInstanceId, const FName PartI
 	}
 
 	Part->State = State;
+	if (State == EPartState::Severed && Unit->Definition->Guard.PartId == PartId)
+	{
+		Unit->bIsGuarding = false;
+	}
+	return true;
+}
+
+bool UBattleRuntime::GetGuardReduction(const FGuid& UnitInstanceId, float& OutReduction) const
+{
+	OutReduction = 0.0f;
+	const FBattleUnitRuntime* Unit = FindUnitRuntime(UnitInstanceId);
+	if (!Unit || !Unit->Definition)
+	{
+		return false;
+	}
+	if (!Unit->bIsGuarding || Unit->IsDead() || Unit->Definition->Guard.PartId.IsNone())
+	{
+		return true;
+	}
+	const FPartRuntime* Part = Unit->FindPart(Unit->Definition->Guard.PartId);
+	if (!Part)
+	{
+		return false;
+	}
+	float Multiplier;
+	switch (Part->State)
+	{
+	case EPartState::Normal: Multiplier = 1.0f; break;
+	case EPartState::Disabled: Multiplier = 0.7f; break;
+	case EPartState::Damaged: Multiplier = 0.4f; break;
+	case EPartState::Severed: return true;
+	default: return false;
+	}
+	OutReduction = Unit->Definition->Guard.BaseDamageReduction * Multiplier;
 	return true;
 }
 
 bool UBattleRuntime::ChangeActionPoints(const FGuid& UnitInstanceId, const int32 Delta)
 {
-	if (!CanAcceptAction())
+	if (!CanAcceptAction() || PendingActionId.IsValid())
 	{
 		return false;
 	}
@@ -637,25 +698,145 @@ bool UBattleRuntime::ChangeActionPoints(const FGuid& UnitInstanceId, const int32
 		return false;
 	}
 
-	Unit->CurrentActionPoints = static_cast<int32>(FMath::Clamp<int64>(
-		static_cast<int64>(Unit->CurrentActionPoints) + Delta, 0, Unit->MaxActionPoints));
+	ApplyActionPointDelta(*Unit, Delta);
 	return true;
 }
 
-bool UBattleRuntime::SetGuarding(const FGuid& UnitInstanceId, const bool bIsGuarding)
+EBattleActionFailure UBattleRuntime::CanExecuteAction(const FBattleActionRequest& Request) const
 {
 	if (!CanAcceptAction())
 	{
-		return false;
+		return EBattleActionFailure::BattleUnavailable;
 	}
-
-	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
-	if (!Unit)
+	if (PendingActionId.IsValid())
 	{
+		return EBattleActionFailure::ActionInProgress;
+	}
+	if (!Request.UnitInstanceId.IsValid() || Request.ExpectedRoundNumber <= 0
+		|| Request.Type > EBattleActionType::EndActivation || Request.ActionPointCost < 0
+		|| (Request.Type != EBattleActionType::Skill && (Request.ActionPointCost != 0 || Request.bEndsActivation)))
+	{
+		return EBattleActionFailure::InvalidRequest;
+	}
+	const FBattleUnitRuntime* Unit = FindUnitRuntime(Request.UnitInstanceId);
+	if (!Unit || !Unit->Definition || Unit->IsDead())
+	{
+		return EBattleActionFailure::UnitUnavailable;
+	}
+	if (Request.ExpectedRoundNumber != RoundState.RoundNumber || !CanUnitAct(Request.UnitInstanceId))
+	{
+		return EBattleActionFailure::InvalidActivation;
+	}
+	if (Request.Type == EBattleActionType::BasicAttack && RoundState.bBasicAttackUsed)
+	{
+		return EBattleActionFailure::BasicAttackAlreadyUsed;
+	}
+	if (Request.Type == EBattleActionType::Guard)
+	{
+		const FPartRuntime* Part = Unit->FindPart(Unit->Definition->Guard.PartId);
+		if (Unit->Definition->Guard.PartId.IsNone() || !Part || Part->State == EPartState::Severed)
+		{
+			return EBattleActionFailure::GuardUnavailable;
+		}
+	}
+	const int32 Cost = Request.Type == EBattleActionType::Guard ? 1 : Request.ActionPointCost;
+	if (Unit->Definition->bUsesActionPoints && Unit->CurrentActionPoints < Cost)
+	{
+		return EBattleActionFailure::InsufficientActionPoints;
+	}
+	return EBattleActionFailure::None;
+}
+
+EBattleActionFailure UBattleRuntime::PrepareValidatedAction(const FBattleActionRequest& Request, FGuid& OutActionId)
+{
+	OutActionId.Invalidate();
+	const EBattleActionFailure Failure = CanExecuteAction(Request);
+	if (Failure == EBattleActionFailure::None)
+	{
+		PendingAction = Request;
+		PendingActionId = FGuid::NewGuid();
+		OutActionId = PendingActionId;
+	}
+	return Failure;
+}
+
+EBattleActionFailure UBattleRuntime::PrepareAction(const FBattleActionRequest& Request, FGuid& OutActionId)
+{
+	OutActionId.Invalidate();
+	if (Request.Type != EBattleActionType::BasicAttack && Request.Type != EBattleActionType::Skill)
+	{
+		return EBattleActionFailure::InvalidRequest;
+	}
+	return PrepareValidatedAction(Request, OutActionId);
+}
+
+bool UBattleRuntime::ExecuteBasicAction(const FBattleActionRequest& Request, FActionCommitResult& OutResult)
+{
+	OutResult = FActionCommitResult();
+	if (Request.Type != EBattleActionType::Guard && Request.Type != EBattleActionType::Wait
+		&& Request.Type != EBattleActionType::EndActivation)
+	{
+		OutResult.Failure = EBattleActionFailure::InvalidRequest;
+		return false;
+	}
+	FGuid ActionId;
+	OutResult.Failure = PrepareValidatedAction(Request, ActionId);
+	return OutResult.Failure == EBattleActionFailure::None && CommitPreparedAction(ActionId, OutResult);
+}
+
+bool UBattleRuntime::CommitPreparedAction(const FGuid& ActionId, FActionCommitResult& OutResult)
+{
+	OutResult = FActionCommitResult();
+	if (!CanAcceptAction())
+	{
+		OutResult.Failure = EBattleActionFailure::BattleUnavailable;
+		return false;
+	}
+	if (!ActionId.IsValid() || ActionId != PendingActionId)
+	{
+		OutResult.Failure = EBattleActionFailure::InvalidActionId;
+		return false;
+	}
+	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(PendingAction.UnitInstanceId);
+	if (!Unit || !Unit->Definition)
+	{
+		OutResult.Failure = EBattleActionFailure::UnitUnavailable;
 		return false;
 	}
 
-	Unit->bIsGuarding = bIsGuarding;
+	// 생존·차례를 다시 검사하지 않는다. 효과 실행 중 사망한 행동자도 비용을 정산한다.
+	const FBattleActionRequest Request = PendingAction;
+	const int32 PreviousActionPoints = Unit->CurrentActionPoints;
+	int32 Delta = -Request.ActionPointCost;
+	if (Request.Type == EBattleActionType::BasicAttack)
+	{
+		Delta = 2;
+		RoundState.bBasicAttackUsed = true;
+	}
+	else if (Request.Type == EBattleActionType::Guard)
+	{
+		Delta = -1;
+		Unit->bIsGuarding = true;
+	}
+	if (Unit->Definition->bUsesActionPoints)
+	{
+		ApplyActionPointDelta(*Unit, Delta);
+	}
+	const bool bEndsActivation = !Unit->Definition->bUsesActionPoints || Request.bEndsActivation
+		|| Request.Type == EBattleActionType::Guard || Request.Type == EBattleActionType::Wait
+		|| Request.Type == EBattleActionType::EndActivation;
+	OutResult.ActionPointDelta = Unit->CurrentActionPoints - PreviousActionPoints;
+	OutResult.CurrentActionPoints = Unit->CurrentActionPoints;
+	PendingActionId.Invalidate();
+	PendingAction = FBattleActionRequest();
+
+	EvaluateBattleResult();
+	if (bEndsActivation && CanUnitAct(Request.UnitInstanceId))
+	{
+		CompleteCurrentActivation(Request.UnitInstanceId, Request.ExpectedRoundNumber);
+	}
+	OutResult.bActivationEnded = !CanUnitAct(Request.UnitInstanceId);
+	OutResult.bBattleEnded = Phase == EBattlePhase::Finished;
 	return true;
 }
 
@@ -667,6 +848,10 @@ bool UBattleRuntime::IsUnitDead(const FGuid& UnitInstanceId) const
 
 bool UBattleRuntime::BuildStageUnitState(const FGuid& UnitInstanceId, FStageUnitState& OutStageState) const
 {
+	if (PendingActionId.IsValid())
+	{
+		return false;
+	}
 	const FBattleUnitRuntime* Unit = FindUnitRuntime(UnitInstanceId);
 	if (!Unit)
 	{
