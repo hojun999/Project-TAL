@@ -139,7 +139,9 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	const FName AlreadySeveredId(TEXT("AlreadySevered"));
 	UUnitDefinition* Ally = MakeUnit(HandId, 10, 100, 100.0f);
 	UUnitDefinition* Enemy = MakeUnit(RootId, 30, 100, 0.0f);
+	Enemy->bCanBleed = true;
 	Enemy->Parts.Add(MakePart(ChildId, 10));
+	Enemy->Parts[1].bProtectedByDefault = true;
 	Enemy->Parts.Add(MakePart(GrandchildId, 10));
 	Enemy->Parts.Add(MakePart(AlreadySeveredId, 10));
 	Enemy->Parts[0].AttackTypes[EAttackType::Slash].bCanDestroy = true;
@@ -172,12 +174,22 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("새 종속 절단 ID"), SeverResult.PartStateTransitionResult.SeveredDependentPartIds[0], ChildId);
 	}
 	TestTrue(TEXT("상태 계산 단계 완료"), SeverResult.Stages.Contains(ESkillExecutionStage::PartStateCalculated));
-	TestFalse(TEXT("P13 전 효과 완료는 false"), SeverResult.bEffectsCalculated);
+	TestTrue(TEXT("상태 효과 계산 완료"), SeverResult.bEffectsCalculated);
+	TestEqual(TEXT("직접과 보호 종속 출혈"), SeverResult.DirectResults[0].StatusEffectResults.Num(), 2);
+	if (SeverResult.DirectResults[0].StatusEffectResults.Num() == 2)
+	{
+		TestEqual(TEXT("직접 절단 출혈 Source"), SeverResult.DirectResults[0].StatusEffectResults[0].SourcePartId, RootId);
+		TestEqual(TEXT("보호 종속 절단 출혈 Source"), SeverResult.DirectResults[0].StatusEffectResults[1].SourcePartId, ChildId);
+		TestTrue(TEXT("직접 절단 확정 출혈"), SeverResult.DirectResults[0].StatusEffectResults[0].bBleedingApplied);
+		TestTrue(TEXT("보호 종속 절단 확정 출혈"), SeverResult.DirectResults[0].StatusEffectResults[1].bBleedingApplied);
+		TestFalse(TEXT("절단 확정 출혈은 무난수"), SeverResult.DirectResults[0].StatusEffectResults[0].bBleedingRolled);
+	}
 	TestEqual(TEXT("사망 후에도 행동력 정산"), SeverResult.CommitResult.CurrentActionPoints, 7);
 	TestFalse(TEXT("생존한 대상이면 전투 유지"), SeverResult.CommitResult.bBattleEnded);
 	FBattleUnitRuntime UnitView;
 	TestTrue(TEXT("절단 대상 유닛 조회"), Runtime->GetUnitRuntime(EnemyId, UnitView));
 	TestEqual(TEXT("직접6+대상 잔여24+종속10만 전체 HP에서 차감"), UnitView.CurrentTotalHP, 60);
+	TestEqual(TEXT("기존 절단은 제외한 Source별 출혈"), UnitView.Bleeds.Num(), 2);
 	FPartRuntime PartView;
 	TestTrue(TEXT("대상 부위 조회"), Runtime->GetPartRuntime(EnemyId, RootId, PartView));
 	TestEqual(TEXT("대상 HP 0"), PartView.CurrentHP, 0);
@@ -382,7 +394,7 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 		return Request;
 	};
 	FSkillExecutionResult P12Result;
-	const float P12Multipliers[] = {1.0f, 0.75f, 0.5f};
+	const double P12Multipliers[] = {1.0, 0.75, 0.5};
 	const float P12Modifiers[] = {0.0f, -10.0f, -20.0f};
 	P12Skill->bAlwaysHits = false;
 	for (int32 StateIndex = 0; StateIndex < 3; ++StateIndex)
@@ -423,7 +435,7 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("P12 재정의 상태 준비"), Runtime->SetPartState(AllyId, HandId, EPartState::Damaged));
 	TestTrue(TEXT("P12 동률 상태 준비"), Runtime->SetPartState(AllyId, OtherHandId, EPartState::Damaged));
 	TestTrue(TEXT("P12 재정의 실행"), Runtime->ExecuteSkill(P12Request(), P12Result));
-	TestEqual(TEXT("P12 재정의 한 쌍"), P12Result.BodyStateResult.DamageMultiplier, 0.6f);
+	TestEqual(TEXT("P12 재정의 한 쌍"), P12Result.BodyStateResult.DamageMultiplier, 0.6);
 	TestEqual(TEXT("P12 재정의 명중"), P12Result.BodyStateResult.AccuracyModifier, -10.0f);
 	TestEqual(TEXT("P12 동률은 배열 첫 ID"), P12Result.BodyStateResult.SourcePartId, HandId);
 	P12Skill->bOverrideBodyStatePenalties = false;
@@ -450,7 +462,7 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	P12Skill->UsageParts.MinimumRemainingCount = 1;
 	TestTrue(TEXT("P12 부분 허용은 한 타격"), Runtime->ExecuteSkill(P12Request(), P12Result));
 	TestEqual(TEXT("P12 한 팔 한 타격"), P12Result.DirectResults.Num(), 1);
-	TestEqual(TEXT("P12 절단은 남은 팔 성능을 낮추지 않음"), P12Result.BodyStateResult.DamageMultiplier, 1.0f);
+	TestEqual(TEXT("P12 절단은 남은 팔 성능을 낮추지 않음"), P12Result.BodyStateResult.DamageMultiplier, 1.0);
 	TestTrue(TEXT("P12 양팔 절단 준비"), Runtime->SetPartState(AllyId, OtherHandId, EPartState::Severed));
 	TestEqual(TEXT("P12 양팔 절단 봉쇄"), Runtime->CanExecuteSkill(P12Request()), ESkillExecutionFailure::UsagePartsUnavailable);
 	if (!P12Start()) { return false; }
@@ -554,6 +566,9 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("P12 연결 대상 조회"), Runtime->GetUnitRuntime(EnemyId, UnitView));
 	TestEqual(TEXT("P12 계획과 실제 직접 연결 순서 동일"), UnitView.CurrentTotalHP, MAX_int32 - 24);
+	TestTrue(TEXT("P13 Secondary는 골절 미발생"), Runtime->GetPartRuntime(EnemyId, ChildId, PartView));
+	TestEqual(TEXT("P13 Secondary 골절 없음"), PartView.Fracture.RemainingActivations, 0);
+	TestTrue(TEXT("P13 Secondary 출혈 없음"), UnitView.Bleeds.IsEmpty());
 
 	// 첫 타격은 안전하지만 연결 뒤 Guard가 약해져 두 번째 타격이 int32를 넘는다.
 	if (!P12GuardStart()) { return false; }
@@ -576,6 +591,10 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	for (const FSkillDirectTargetResult& Direct : P12Result.DirectResults)
 	{
 		TestEqual(TEXT("P12 조회와 거절은 원본 난수 유지"), Direct.HitCheckResult.Roll, P12Expected.RandRange(1, 100));
+		if (Direct.Outcome == ESkillTargetOutcome::Hit)
+		{
+			P12Expected.FRand();
+		}
 	}
 
 	FDirectDamageInput P12DamageInput;
@@ -587,6 +606,243 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("P12 무기 운용 한 번"), P12DamageOutput.AfterWeaponOperationModifier, 80.0);
 	TestEqual(TEXT("P12 몸 상태 한 번"), P12DamageOutput.AfterBodyStateModifier, 40.0);
 	TestEqual(TEXT("P12 두 원인 독립 피해"), P12DamageOutput.FinalDamage, 40);
+
+	// P13: 타입별 일반 판정은 적중 뒤 필요한 난수만 소비한다.
+	Ally = MakeUnit(HandId, 100, 1000, 100.0f);
+	Enemy = MakeUnit(RootId, 1000, 1000, 0.0f);
+	Enemy->bCanBleed = true;
+	Runtime = StartRuntime(Ally, Enemy, 31, AllyId, EnemyId);
+	if (!TestNotNull(TEXT("P13 타입별 판정 전투"), Runtime)
+		|| !TestTrue(TEXT("P13 타입별 판정 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber)))
+	{
+		return false;
+	}
+	USkillDefinition* P13Blunt = MakeSkill(HandId, EAttackType::Blunt, 1.0f);
+	P13Blunt->FractureChance = 1.0f;
+	P13Blunt->BleedingChance = 1.0f;
+	FSkillExecutionResult P13Result;
+	TestTrue(TEXT("P13 타격 일반 판정"), Execute(Runtime, P13Blunt, AllyId, RoundNumber, EnemyId, RootId, P13Result));
+	TestTrue(TEXT("P13 타격 골절 난수"), P13Result.DirectResults[0].StatusEffectResults[0].bFractureRolled);
+	TestTrue(TEXT("P13 타격 골절 적용"), P13Result.DirectResults[0].StatusEffectResults[0].bFractureApplied);
+	TestFalse(TEXT("P13 타격 출혈 교차 타입 차단"), P13Result.DirectResults[0].StatusEffectResults[0].bBleedingRolled);
+	FRandomStream P13Expected(31);
+	P13Expected.RandRange(1, 8);
+	P13Expected.RandRange(1, 8);
+	TestEqual(TEXT("P13 타격 명중 난수 순서"), P13Result.HitCheckResult.Roll, P13Expected.RandRange(1, 100));
+	TestEqual(TEXT("P13 타격 상태 난수 순서"), P13Result.DirectResults[0].StatusEffectResults[0].FractureRoll, P13Expected.FRand());
+	FSkillExecutionRequest RejectedP13Request;
+	RejectedP13Request.Skill = P13Blunt;
+	RejectedP13Request.UnitInstanceId = AllyId;
+	RejectedP13Request.ExpectedRoundNumber = RoundNumber;
+	RejectedP13Request.TargetUnitInstanceId = EnemyId;
+	RejectedP13Request.TargetPartId = RootId;
+	P13Blunt->BaseDamage = 3400000000.0f;
+	TestEqual(TEXT("P13 뒤쪽 오류 반복 조회1"), Runtime->CanExecuteSkill(RejectedP13Request), ESkillExecutionFailure::InvalidRequest);
+	TestEqual(TEXT("P13 뒤쪽 오류 반복 조회2"), Runtime->CanExecuteSkill(RejectedP13Request), ESkillExecutionFailure::InvalidRequest);
+	TestFalse(TEXT("P13 뒤쪽 오류 실행 거절"), Runtime->ExecuteSkill(RejectedP13Request, P13Result));
+	TestFalse(TEXT("P13 거절은 효과 미완료"), P13Result.bEffectsCalculated);
+	TestTrue(TEXT("P13 거절 대상 조회"), Runtime->GetUnitRuntime(EnemyId, UnitView));
+	TestEqual(TEXT("P13 거절 HP 보존"), UnitView.CurrentTotalHP, 999);
+	TestEqual(TEXT("P13 거절 골절 보존"), UnitView.Parts[0].Fracture.RemainingActivations, 2);
+	TestTrue(TEXT("P13 거절 행동자 조회"), Runtime->GetUnitRuntime(AllyId, UnitView));
+	TestEqual(TEXT("P13 거절 AP 보존"), UnitView.CurrentActionPoints, 9);
+	P13Blunt->BaseDamage = 1.0f;
+
+	USkillDefinition* P13Slash = MakeSkill(HandId, EAttackType::Slash, 1.0f);
+	P13Slash->FractureChance = 1.0f;
+	P13Slash->BleedingChance = 1.0f;
+	TestTrue(TEXT("P13 참격 일반 판정"), Execute(Runtime, P13Slash, AllyId, RoundNumber, EnemyId, RootId, P13Result));
+	TestFalse(TEXT("P13 참격 골절 교차 타입 차단"), P13Result.DirectResults[0].StatusEffectResults[0].bFractureRolled);
+	TestTrue(TEXT("P13 참격 출혈 난수"), P13Result.DirectResults[0].StatusEffectResults[0].bBleedingRolled);
+	TestTrue(TEXT("P13 참격 출혈 적용"), P13Result.DirectResults[0].StatusEffectResults[0].bBleedingApplied);
+	TestEqual(TEXT("P13 참격 명중 난수 순서"), P13Result.HitCheckResult.Roll, P13Expected.RandRange(1, 100));
+	TestEqual(TEXT("P13 참격 상태 난수 순서"), P13Result.DirectResults[0].StatusEffectResults[0].BleedingRoll, P13Expected.FRand());
+	TestTrue(TEXT("P13 타입별 상태 조회"), Runtime->GetUnitRuntime(EnemyId, UnitView));
+	TestEqual(TEXT("P13 동일 Source 출혈 하나"), UnitView.Bleeds.Num(), 1);
+	TestEqual(TEXT("P13 골절 2회"), UnitView.Parts[0].Fracture.RemainingActivations, 2);
+	TestEqual(TEXT("P13 출혈 3회"), UnitView.Bleeds[0].RemainingActivations, 3);
+
+	P13Slash->BleedingChance = 0.0f;
+	TestTrue(TEXT("P13 확률 0도 판정"), Execute(Runtime, P13Slash, AllyId, RoundNumber, EnemyId, RootId, P13Result));
+	TestTrue(TEXT("P13 확률 0도 난수 소비"), P13Result.DirectResults[0].StatusEffectResults[0].bBleedingRolled);
+	TestFalse(TEXT("P13 확률 0은 미적용"), P13Result.DirectResults[0].StatusEffectResults[0].bBleedingApplied);
+	P13Slash->BleedingChance = 0.5f;
+	TestTrue(TEXT("P13 중간 확률 판정"), Execute(Runtime, P13Slash, AllyId, RoundNumber, EnemyId, RootId, P13Result));
+	TestEqual(TEXT("P13 중간 확률 결과"), P13Result.DirectResults[0].StatusEffectResults[0].bBleedingApplied,
+		P13Result.DirectResults[0].StatusEffectResults[0].BleedingRoll < 0.5f);
+
+	Enemy = MakeUnit(RootId, 10, 1000, 0.0f);
+	Runtime = StartRuntime(Ally, Enemy, 33, AllyId, EnemyId);
+	TestNotNull(TEXT("P13 출혈 불가 전투"), Runtime);
+	TestTrue(TEXT("P13 출혈 불가 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	P13Slash->BleedingChance = 1.0f;
+	TestTrue(TEXT("P13 출혈 불가 일반 공격"), Execute(Runtime, P13Slash, AllyId, RoundNumber, EnemyId, RootId, P13Result));
+	TestFalse(TEXT("P13 출혈 불가 일반은 무난수"), P13Result.DirectResults[0].StatusEffectResults[0].bBleedingRolled);
+	TestFalse(TEXT("P13 출혈 불가 일반은 미적용"), P13Result.DirectResults[0].StatusEffectResults[0].bBleedingApplied);
+	Enemy->Parts[0].AttackTypes[EAttackType::Slash].bCanDestroy = true;
+	Enemy->Parts[0].AttackTypes[EAttackType::Slash].DestructionResistance = 0;
+	TestTrue(TEXT("P13 출혈 불가 절단 공격"), Execute(Runtime, P13Slash, AllyId, RoundNumber, EnemyId, RootId, P13Result));
+	TestFalse(TEXT("P13 출혈 불가 절단도 무난수"), P13Result.DirectResults[0].StatusEffectResults[0].bBleedingRolled);
+	TestFalse(TEXT("P13 출혈 불가 절단도 미적용"), P13Result.DirectResults[0].StatusEffectResults[0].bBleedingApplied);
+	TestEqual(TEXT("P13 출혈 불가도 절단됨"), P13Result.PartStateTransitionResult.FinalState, EPartState::Severed);
+	TestTrue(TEXT("P13 출혈 불가 조회"), Runtime->GetUnitRuntime(EnemyId, UnitView));
+	TestTrue(TEXT("P13 출혈 불가 배열 없음"), UnitView.Bleeds.IsEmpty());
+
+	Ally->Accuracy = 0.0f;
+	Enemy->EvasionRate = 1000.0f;
+	Runtime = StartRuntime(Ally, Enemy, MissSeed, AllyId, EnemyId);
+	TestNotNull(TEXT("P13 Miss 전투"), Runtime);
+	TestTrue(TEXT("P13 Miss 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	P13Slash->bAlwaysHits = false;
+	TestTrue(TEXT("P13 Miss 실행 성공"), Execute(Runtime, P13Slash, AllyId, RoundNumber, EnemyId, RootId, P13Result));
+	TestFalse(TEXT("P13 Miss"), P13Result.HitCheckResult.bHit);
+	TestTrue(TEXT("P13 Miss도 효과 계산 완료"), P13Result.bEffectsCalculated);
+	TestTrue(TEXT("P13 Miss 상태 난수 없음"), P13Result.DirectResults[0].StatusEffectResults.IsEmpty());
+
+	// Source별 출혈은 같은 Source를 갱신하고 각 최대 HP로 세 차례 피해를 준다.
+	Ally = MakeUnit(HandId, 100, 1000, 100.0f);
+	Enemy = MakeUnit(RootId, 100, 1000, 0.0f);
+	Enemy->bCanBleed = true;
+	Enemy->Parts.Add(MakePart(ChildId, 34));
+	P13Slash = MakeSkill(HandId, EAttackType::Slash, 1.0f);
+	P13Slash->TargetMode = ESkillTargetMode::All;
+	P13Slash->BleedingChance = 1.0f;
+	Runtime = StartRuntime(Ally, Enemy, 35, AllyId, EnemyId);
+	TestNotNull(TEXT("P13 출혈 지속 전투"), Runtime);
+	TestTrue(TEXT("P13 출혈 지속 공격자 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	TestTrue(TEXT("P13 Source별 첫 적용"), Execute(Runtime, P13Slash, AllyId, RoundNumber, EnemyId, RootId, P13Result));
+	P13Slash->bEndsActivation = true;
+	TestTrue(TEXT("P13 같은 Source 갱신"), Execute(Runtime, P13Slash, AllyId, RoundNumber, EnemyId, RootId, P13Result));
+	TestTrue(TEXT("P13 출혈 지속 조회"), Runtime->GetUnitRuntime(EnemyId, UnitView));
+	TestEqual(TEXT("P13 독립 Source 둘"), UnitView.Bleeds.Num(), 2);
+	TestEqual(TEXT("P13 갱신은 3회"), UnitView.Bleeds[0].RemainingActivations, 3);
+	const int32 HPBeforeBleeding = UnitView.CurrentTotalHP;
+	for (int32 BleedActivation = 0; BleedActivation < 3; ++BleedActivation)
+	{
+		TestTrue(TEXT("P13 출혈 대상 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+		TestEqual(TEXT("P13 출혈 대상 ID"), ActiveId, EnemyId);
+		TestTrue(TEXT("P13 Source별 3% 올림 피해 조회"), Runtime->GetUnitRuntime(EnemyId, UnitView));
+		TestEqual(TEXT("P13 차례마다 Source별 합산 피해"), UnitView.CurrentTotalHP,
+			HPBeforeBleeding - (BleedActivation + 1) * 5);
+		FBattleActionRequest EndRequest;
+		EndRequest.UnitInstanceId = EnemyId;
+		EndRequest.ExpectedRoundNumber = RoundNumber;
+		EndRequest.Type = EBattleActionType::EndActivation;
+		FActionCommitResult EndResult;
+		TestTrue(TEXT("P13 출혈 대상 정상 종료"), Runtime->ExecuteBasicAction(EndRequest, EndResult));
+		TestTrue(TEXT("P13 출혈 공격자 다음 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+		EndRequest.UnitInstanceId = AllyId;
+		EndRequest.ExpectedRoundNumber = RoundNumber;
+		TestTrue(TEXT("P13 출혈 공격자 정상 종료"), Runtime->ExecuteBasicAction(EndRequest, EndResult));
+	}
+	TestTrue(TEXT("P13 출혈 만료 조회"), Runtime->GetUnitRuntime(EnemyId, UnitView));
+	TestTrue(TEXT("P13 세 번 뒤 출혈 만료"), UnitView.Bleeds.IsEmpty());
+
+	// 골절은 사용 가능한 부위 중 하나라도 있으면 행동마다 한 번만 P12 보정에 합친다.
+	Ally = MakeUnit(HandId, 100, 1000, 0.0f);
+	Ally->Parts.Add(MakePart(OtherHandId, 100));
+	Ally->Parts.Add(MakePart(UnrelatedId, 100));
+	Ally->Parts[2].bProtectedByDefault = true;
+	Enemy = MakeUnit(RootId, 1000, 1000, 100.0f);
+	USkillDefinition* FractureSkill = MakeSkill(RootId, EAttackType::Blunt, 0.0f);
+	FractureSkill->TargetMode = ESkillTargetMode::All;
+	FractureSkill->FractureChance = 1.0f;
+	FractureSkill->bEndsActivation = true;
+	Runtime = StartRuntime(Ally, Enemy, 37, AllyId, EnemyId);
+	TestNotNull(TEXT("P13 골절 보정 전투"), Runtime);
+	TestTrue(TEXT("P13 최악 상태 준비"), Runtime->SetPartState(AllyId, UnrelatedId, EPartState::Damaged));
+	TestTrue(TEXT("P13 골절 공격자 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	TestEqual(TEXT("P13 적이 먼저 행동"), ActiveId, EnemyId);
+	TestTrue(TEXT("P13 두 부위 골절"), Execute(Runtime, FractureSkill, EnemyId, RoundNumber, AllyId, HandId, P13Result));
+	TestTrue(TEXT("P13 골절 대상 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	USkillDefinition* FracturedAttack = MakeSkill(HandId, EAttackType::Slash, 100.0f);
+	FracturedAttack->UsageParts.PartIds.Add(OtherHandId);
+	FracturedAttack->UsageParts.PartIds.Add(UnrelatedId);
+	TestTrue(TEXT("P13 최악 상태와 다른 골절 공격"), Execute(Runtime, FracturedAttack, AllyId, RoundNumber, EnemyId, RootId, P13Result));
+	TestEqual(TEXT("P13 손상과 골절 결합"), P13Result.BodyStateResult.DamageMultiplier, 0.45);
+	TestEqual(TEXT("P13 손상과 골절 명중 결합"), P13Result.BodyStateResult.AccuracyModifier, -25.0f);
+	TestEqual(TEXT("P13 두 골절도 행동당 한 번"), P13Result.DirectDamageResult.FinalDamage, 45);
+	TestTrue(TEXT("P13 같은 차례 두 번째 행동"), Execute(Runtime, FracturedAttack, AllyId, RoundNumber, EnemyId, RootId, P13Result));
+	TestEqual(TEXT("P13 여러 행동 각각 같은 보정"), P13Result.DirectDamageResult.FinalDamage, 45);
+	FracturedAttack->UsageParts.PartIds = {HandId};
+	TestTrue(TEXT("P13 골절만 있는 공격"), Execute(Runtime, FracturedAttack, AllyId, RoundNumber, EnemyId, RootId, P13Result));
+	TestEqual(TEXT("P13 기본 피해 100의 정확한 90%"), P13Result.DirectDamageResult.FinalDamage, 90);
+	TestTrue(TEXT("P13 골절 지속 조회"), Runtime->GetUnitRuntime(AllyId, UnitView));
+	TestEqual(TEXT("P13 같은 차례 여러 행동은 감소 없음"), UnitView.Parts[0].Fracture.RemainingActivations, 2);
+	FBattleActionRequest FractureEnd;
+	FractureEnd.UnitInstanceId = AllyId;
+	FractureEnd.ExpectedRoundNumber = RoundNumber;
+	FractureEnd.Type = EBattleActionType::EndActivation;
+	FActionCommitResult FractureEndResult;
+	TestTrue(TEXT("P13 골절 차례 종료"), Runtime->ExecuteBasicAction(FractureEnd, FractureEndResult));
+	TestTrue(TEXT("P13 골절 감소 조회"), Runtime->GetUnitRuntime(AllyId, UnitView));
+	TestEqual(TEXT("P13 정상 종료당 골절 한 번 감소"), UnitView.Parts[0].Fracture.RemainingActivations, 1);
+	TestTrue(TEXT("P13 골절 갱신 공격자 다음 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	TestEqual(TEXT("P13 골절 갱신 공격자 ID"), ActiveId, EnemyId);
+	TestTrue(TEXT("P13 같은 Source 골절 갱신"), Execute(Runtime, FractureSkill, EnemyId, RoundNumber, AllyId, HandId, P13Result));
+	TestTrue(TEXT("P13 골절 갱신 조회"), Runtime->GetUnitRuntime(AllyId, UnitView));
+	TestEqual(TEXT("P13 골절 갱신은 2회"), UnitView.Parts[0].Fracture.RemainingActivations, 2);
+	TestTrue(TEXT("P13 골절 첫 만료 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	FractureEnd.UnitInstanceId = AllyId;
+	FractureEnd.ExpectedRoundNumber = RoundNumber;
+	TestTrue(TEXT("P13 골절 첫 만료 종료"), Runtime->ExecuteBasicAction(FractureEnd, FractureEndResult));
+	TestTrue(TEXT("P13 골절 사이 공격자 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	FractureEnd.UnitInstanceId = EnemyId;
+	FractureEnd.ExpectedRoundNumber = RoundNumber;
+	TestTrue(TEXT("P13 골절 사이 공격자 종료"), Runtime->ExecuteBasicAction(FractureEnd, FractureEndResult));
+	TestTrue(TEXT("P13 골절 둘째 만료 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	FractureEnd.UnitInstanceId = AllyId;
+	FractureEnd.ExpectedRoundNumber = RoundNumber;
+	TestTrue(TEXT("P13 골절 둘째 만료 종료"), Runtime->ExecuteBasicAction(FractureEnd, FractureEndResult));
+	TestTrue(TEXT("P13 골절 만료 조회"), Runtime->GetUnitRuntime(AllyId, UnitView));
+	TestEqual(TEXT("P13 두 번 뒤 골절 만료"), UnitView.Parts[0].Fracture.RemainingActivations, 0);
+
+	// 출혈로 현재 대상이 죽으면 Begin은 실패하고 다음 생존자는 명시적으로 다시 시작한다.
+	Ally = MakeUnit(HandId, 100, 1000, 100.0f);
+	Enemy = MakeUnit(RootId, 100, 100, 50.0f);
+	Enemy->bCanBleed = true;
+	UUnitDefinition* Survivor = MakeUnit(ChildId, 100, 100, 0.0f);
+	TArray<FBattleParticipantInput> AllyInputs;
+	TArray<FBattleParticipantInput> EnemyInputs;
+	FBattleParticipantInput Participant;
+	Participant.Definition = Ally;
+	AllyInputs.Add(Participant);
+	Participant.Definition = Enemy;
+	EnemyInputs.Add(Participant);
+	Participant.Definition = Survivor;
+	EnemyInputs.Add(Participant);
+	Runtime = NewObject<UBattleRuntime>();
+	TestTrue(TEXT("P13 출혈 사망 다수 전투"), Runtime->StartBattle(AllyInputs, EnemyInputs, 39));
+	AllyId = Runtime->GetAllies()[0].UnitInstanceId;
+	EnemyId = Runtime->GetEnemies()[0].UnitInstanceId;
+	const FGuid SurvivorId = Runtime->GetEnemies()[1].UnitInstanceId;
+	TestTrue(TEXT("P13 출혈 사망 공격자 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	TestTrue(TEXT("P13 출혈 사망 HP 준비"), Runtime->ChangeTotalHP(EnemyId, -98));
+	P13Slash = MakeSkill(HandId, EAttackType::Slash, 0.0f);
+	P13Slash->BleedingChance = 1.0f;
+	P13Slash->bEndsActivation = true;
+	TestTrue(TEXT("P13 출혈 사망 상태 적용"), Execute(Runtime, P13Slash, AllyId, RoundNumber, EnemyId, RootId, P13Result));
+	TestFalse(TEXT("P13 출혈 사망 차례 시작 실패"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	TestFalse(TEXT("P13 출혈 사망 출력 ID 없음"), ActiveId.IsValid());
+	TestEqual(TEXT("P13 출혈 사망 출력 라운드 없음"), RoundNumber, 0);
+	TestEqual(TEXT("P13 생존자가 있어 전투 유지"), Runtime->GetBattleResult(), EBattleResult::None);
+	TestTrue(TEXT("P13 다음 생존자 명시 시작"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	TestEqual(TEXT("P13 다음 생존자 ID"), ActiveId, SurvivorId);
+
+	// 마지막 적의 출혈 사망은 승패를 확정하고 FinishBattle이 상태를 정리한다.
+	Ally = MakeUnit(HandId, 100, 1000, 100.0f);
+	Enemy = MakeUnit(RootId, 100, 100, 0.0f);
+	Enemy->bCanBleed = true;
+	Runtime = StartRuntime(Ally, Enemy, 41, AllyId, EnemyId);
+	TestNotNull(TEXT("P13 마지막 출혈 전투"), Runtime);
+	TestTrue(TEXT("P13 마지막 출혈 공격자 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	TestTrue(TEXT("P13 마지막 출혈 HP 준비"), Runtime->ChangeTotalHP(EnemyId, -98));
+	TestTrue(TEXT("P13 마지막 출혈 상태 적용"), Execute(Runtime, P13Slash, AllyId, RoundNumber, EnemyId, RootId, P13Result));
+	TestFalse(TEXT("P13 마지막 출혈 차례 시작 실패"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	TestEqual(TEXT("P13 마지막 출혈 승리"), Runtime->GetBattleResult(), EBattleResult::Victory);
+	TestTrue(TEXT("P13 전투 종료 상태 조회"), Runtime->GetUnitRuntime(EnemyId, UnitView));
+	TestTrue(TEXT("P13 전투 종료 출혈 정리"), UnitView.Bleeds.IsEmpty());
+	TestEqual(TEXT("P13 전투 종료 골절 정리"), UnitView.Parts[0].Fracture.RemainingActivations, 0);
 	return true;
 }
 #endif

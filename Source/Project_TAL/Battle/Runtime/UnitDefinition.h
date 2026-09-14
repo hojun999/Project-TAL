@@ -128,6 +128,9 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unit", meta = (ClampMin = "0.0"))
 	float Defense = 0.0f;
 
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Status Effect")
+	bool bCanBleed = false;
+
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Attack Types", meta = (ClampMin = "0.0"))
 	TMap<EAttackType, float> AttackTypeMultipliers = {
 		{EAttackType::Blunt, 1.0f},

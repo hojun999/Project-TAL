@@ -136,6 +136,9 @@ private:
 	void EvaluatePartStateAfterDirectDamage(const FGuid& UnitInstanceId, FName PartId,
 		int32 PartHPBeforeDirectDamage, FPartStateTransitionResult& OutTransition);
 	int32 ApplySevering(const FGuid& UnitInstanceId, FName PartId);
+	void ApplyStatusEffects(const FGuid& UnitInstanceId, const TArray<FStatusEffectApplyResult>& Effects);
+	void ApplyBleedingAtActivationStart(const FGuid& UnitInstanceId);
+	void ExpireStatusEffects(const FGuid& UnitInstanceId);
 
 	void Reset();
 	FGuid CreateAllyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,

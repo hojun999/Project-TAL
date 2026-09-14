@@ -29,7 +29,7 @@ enum class ESkillExecutionStage : uint8
 	HitCalculated = 2,
 	DamageCalculated = 3,
 	PartStateCalculated = 4,
-	StatusEffectCalculationPending = 5,
+	StatusEffectCalculated = 5,
 	ActionCommitted = 6
 };
 
@@ -97,7 +97,7 @@ struct PROJECT_TAL_API FBodyStateModifierResult
 	FName SourcePartId = NAME_None;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Body State")
-	float DamageMultiplier = 1.0f;
+	double DamageMultiplier = 1.0;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Body State")
 	float AccuracyModifier = 0.0f;
@@ -107,6 +107,33 @@ struct PROJECT_TAL_API FBodyStateModifierResult
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Body State")
 	int32 HitCount = 1;
+};
+
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FStatusEffectApplyResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Status Effect")
+	FName SourcePartId = NAME_None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Status Effect")
+	bool bFractureRolled = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Status Effect")
+	float FractureRoll = 0.0f;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Status Effect")
+	bool bFractureApplied = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Status Effect")
+	bool bBleedingRolled = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Status Effect")
+	float BleedingRoll = 0.0f;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Status Effect")
+	bool bBleedingApplied = false;
 };
 
 USTRUCT(BlueprintType)
@@ -134,6 +161,9 @@ struct PROJECT_TAL_API FSkillDirectTargetResult
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
 	FPartStateTransitionResult PartStateTransitionResult;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	TArray<FStatusEffectApplyResult> StatusEffectResults;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
 	TArray<ESkillExecutionStage> Stages;
@@ -180,7 +210,7 @@ struct PROJECT_TAL_API FSkillExecutionResult
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
 	FPartStateTransitionResult PartStateTransitionResult;
 
-	// P13 상태 효과 계산 전이므로 false다. 직접 피해와 부위 상태 계산 뒤에도 모든 효과 계산은 아직 끝나지 않았다.
+	// 요청이 거절되면 false, Miss를 포함해 실행에 성공하면 true다.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
 	bool bEffectsCalculated = false;
 
