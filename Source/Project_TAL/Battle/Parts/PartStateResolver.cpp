@@ -28,6 +28,7 @@ EPartState FPartStateResolver::Resolve(const FPartStateTransitionInput& Input)
 #include "Battle/Runtime/UnitDefinition.h"
 #include "Battle/Skills/SkillDefinition.h"
 #include "Misc/AutomationTest.h"
+#include <limits>
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPartStateResolverTest, "ProjectTAL.P10.PartStateResolver",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -308,6 +309,284 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	float GuardReduction = 0.0f;
 	TestTrue(TEXT("변경된 방어율 조회"), Runtime->GetGuardReduction(EnemyId, GuardReduction));
 	TestEqual(TEXT("다음 피해는 손상 상태 방어율 사용"), GuardReduction, 0.2f);
+
+	// P12: 기존 준비 함수와 한 테스트에서 사용 부위 보정 및 다단 회귀를 함께 검사한다.
+	const FName OtherHandId(TEXT("OtherHand"));
+	const FName UnrelatedId(TEXT("Unrelated"));
+	Ally = MakeUnit(HandId, 100, 10000, 100.0f);
+	Ally->Accuracy = 100.0f;
+	Ally->Parts.Add(MakePart(OtherHandId, 100));
+	Ally->Parts.Add(MakePart(UnrelatedId, 100));
+	Enemy = MakeUnit(RootId, 10000, 10000, 0.0f);
+	USkillDefinition* P12Skill = MakeSkill(HandId, EAttackType::Blunt, 20.0f);
+	P12Skill->UsageParts.PartIds.Add(OtherHandId);
+	FString P12Error;
+	P12Skill->bOverrideBodyStatePenalties = true;
+	P12Skill->DisabledPenalty = {0.8f, -5.0f};
+	P12Skill->DamagedPenalty = {0.6f, -10.0f};
+	TestTrue(TEXT("P12 허용 재정의"), P12Skill->ValidateDefinition(P12Error));
+	for (const float BadDamage : {0.0f, 1.0f, -0.1f, std::numeric_limits<float>::infinity(),
+		std::numeric_limits<float>::quiet_NaN()})
+	{
+		P12Skill->DisabledPenalty.DamageMultiplier = BadDamage;
+		TestFalse(TEXT("P12 무력화 배율 경계 거절"), P12Skill->ValidateDefinition(P12Error));
+	}
+	P12Skill->DisabledPenalty = {0.8f, -5.0f};
+	for (const float BadAccuracy : {0.0f, 1.0f, -std::numeric_limits<float>::infinity(),
+		std::numeric_limits<float>::quiet_NaN()})
+	{
+		P12Skill->DisabledPenalty.AccuracyModifier = BadAccuracy;
+		TestFalse(TEXT("P12 무력화 명중 경계 거절"), P12Skill->ValidateDefinition(P12Error));
+	}
+	P12Skill->DisabledPenalty = {0.8f, -5.0f};
+	for (const float BadDamage : {0.0f, 0.8f, 0.9f, std::numeric_limits<float>::infinity(),
+		std::numeric_limits<float>::quiet_NaN()})
+	{
+		P12Skill->DamagedPenalty = {BadDamage, -10.0f};
+		TestFalse(TEXT("P12 손상 배율은 양수이며 무력화보다 낮아야 한다"), P12Skill->ValidateDefinition(P12Error));
+	}
+	for (const float BadAccuracy : {-5.0f, 0.0f, -std::numeric_limits<float>::infinity(),
+		std::numeric_limits<float>::quiet_NaN()})
+	{
+		P12Skill->DamagedPenalty = {0.6f, BadAccuracy};
+		TestFalse(TEXT("P12 손상 명중은 무력화보다 낮아야 한다"), P12Skill->ValidateDefinition(P12Error));
+	}
+	P12Skill->DamagedPenalty = {0.6f, -10.0f};
+	P12Skill->bOverrideBodyStatePenalties = false;
+
+	int32 P12Seed = 0;
+	for (; P12Seed < 100; ++P12Seed)
+	{
+		FRandomStream Probe(P12Seed);
+		Probe.RandRange(1, 8);
+		Probe.RandRange(1, 8);
+		if (Probe.RandRange(1, 100) <= 80)
+		{
+			break;
+		}
+	}
+	const auto P12Start = [&]()
+	{
+		Runtime = StartRuntime(Ally, Enemy, P12Seed, AllyId, EnemyId);
+		return TestNotNull(TEXT("P12 전투 시작"), Runtime)
+			&& TestTrue(TEXT("P12 차례 시작"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	};
+	const auto P12Request = [&]()
+	{
+		FSkillExecutionRequest Request;
+		Request.Skill = P12Skill;
+		Request.UnitInstanceId = AllyId;
+		Request.ExpectedRoundNumber = RoundNumber;
+		Request.TargetUnitInstanceId = EnemyId;
+		Request.TargetPartId = RootId;
+		return Request;
+	};
+	FSkillExecutionResult P12Result;
+	const float P12Multipliers[] = {1.0f, 0.75f, 0.5f};
+	const float P12Modifiers[] = {0.0f, -10.0f, -20.0f};
+	P12Skill->bAlwaysHits = false;
+	for (int32 StateIndex = 0; StateIndex < 3; ++StateIndex)
+	{
+		if (!P12Start()) { return false; }
+		const EPartState UsageState = static_cast<EPartState>(StateIndex);
+		TestTrue(TEXT("P12 사용 부위 상태 준비"), Runtime->SetPartState(AllyId, HandId, UsageState));
+		if (TestTrue(TEXT("P12 기본 상태 공격"), Runtime->ExecuteSkill(P12Request(), P12Result)))
+		{
+			TestEqual(TEXT("P12 최악 상태"), P12Result.BodyStateResult.WorstState, UsageState);
+			TestEqual(TEXT("P12 원인 부위"), P12Result.BodyStateResult.SourcePartId, HandId);
+			TestEqual(TEXT("P12 기본 피해 보정"), P12Result.BodyStateResult.DamageMultiplier, P12Multipliers[StateIndex]);
+			TestEqual(TEXT("P12 기본 명중 보정"), P12Result.BodyStateResult.AccuracyModifier, P12Modifiers[StateIndex]);
+			TestEqual(TEXT("P12 P08 연결"), P12Result.HitCheckResult.HitChance,
+				FMath::Clamp(100.0f + P12Modifiers[StateIndex], 5.0f, 95.0f));
+			TestEqual(TEXT("P12 P09 한 번 적용"), P12Result.DirectDamageResult.FinalDamage,
+				static_cast<int32>(20.0f * P12Multipliers[StateIndex]));
+			TestEqual(TEXT("P12 기본은 두 부위여도 한 타격"), P12Result.DirectResults.Num(), 1);
+		}
+	}
+	P12Skill->bAlwaysHits = true;
+	for (int32 StateIndex = 0; StateIndex < 4; ++StateIndex)
+	{
+		if (!P12Start()) { return false; }
+		TestTrue(TEXT("P12 무력화 준비"), Runtime->SetPartState(AllyId, HandId, EPartState::Disabled));
+		TestTrue(TEXT("P12 손상 준비"), Runtime->SetPartState(AllyId, OtherHandId, EPartState::Damaged));
+		TestTrue(TEXT("P12 무관한 부위 준비"), Runtime->SetPartState(AllyId, UnrelatedId, static_cast<EPartState>(StateIndex)));
+		if (TestTrue(TEXT("P12 복수 상태 실행"), Runtime->ExecuteSkill(P12Request(), P12Result)))
+		{
+			TestEqual(TEXT("P12 최악 하나만 적용"), P12Result.DirectDamageResult.FinalDamage, 10);
+			TestEqual(TEXT("P12 손상 부위 선택"), P12Result.BodyStateResult.SourcePartId, OtherHandId);
+			TestEqual(TEXT("P12 무관한 부위는 남은 개수에 영향 없음"), P12Result.BodyStateResult.RemainingPartCount, 2);
+			TestEqual(TEXT("P12 필중 유지"), P12Result.HitCheckResult.HitChance, 100.0f);
+		}
+	}
+	if (!P12Start()) { return false; }
+	P12Skill->bOverrideBodyStatePenalties = true;
+	TestTrue(TEXT("P12 재정의 상태 준비"), Runtime->SetPartState(AllyId, HandId, EPartState::Damaged));
+	TestTrue(TEXT("P12 동률 상태 준비"), Runtime->SetPartState(AllyId, OtherHandId, EPartState::Damaged));
+	TestTrue(TEXT("P12 재정의 실행"), Runtime->ExecuteSkill(P12Request(), P12Result));
+	TestEqual(TEXT("P12 재정의 한 쌍"), P12Result.BodyStateResult.DamageMultiplier, 0.6f);
+	TestEqual(TEXT("P12 재정의 명중"), P12Result.BodyStateResult.AccuracyModifier, -10.0f);
+	TestEqual(TEXT("P12 동률은 배열 첫 ID"), P12Result.BodyStateResult.SourcePartId, HandId);
+	P12Skill->bOverrideBodyStatePenalties = false;
+
+	// 부분 사용과 타격 수 선택은 별개이며 절단만 존재 개수를 줄인다.
+	P12Skill->UsageParts.bUseRemainingPartCountAsHitCount = true;
+	if (!P12Start()) { return false; }
+	TestTrue(TEXT("P12 두 팔 다단"), Runtime->ExecuteSkill(P12Request(), P12Result));
+	TestEqual(TEXT("P12 두 팔 두 타격"), P12Result.DirectResults.Num(), 2);
+	if (P12Result.DirectResults.Num() == 2)
+	{
+		TestEqual(TEXT("P12 1타 전체 피해"), P12Result.DirectResults[0].DirectDamageResult.FinalDamage, 20);
+		TestEqual(TEXT("P12 2타 전체 피해"), P12Result.DirectResults[1].DirectDamageResult.FinalDamage, 20);
+		TestEqual(TEXT("P12 2타 인덱스"), P12Result.DirectResults[1].HitIndex, 1);
+		TestEqual(TEXT("P12 단일 호환은 첫 난수"), P12Result.HitCheckResult.Roll, P12Result.DirectResults[0].HitCheckResult.Roll);
+	}
+	TestEqual(TEXT("P12 AP 한 번만 차감"), P12Result.CommitResult.CurrentActionPoints, 9);
+	if (!P12Start()) { return false; }
+	TestTrue(TEXT("P12 팔 절단 준비"), Runtime->SetPartState(AllyId, HandId, EPartState::Severed));
+	TestEqual(TEXT("P12 부분 불허는 한 팔 절단도 거절"), Runtime->CanExecuteSkill(P12Request()), ESkillExecutionFailure::UsagePartsUnavailable);
+	P12Skill->UsageParts.bAllowPartialUsage = true;
+	P12Skill->UsageParts.MinimumRemainingCount = 2;
+	TestEqual(TEXT("P12 최소 개수 미달 거절"), Runtime->CanExecuteSkill(P12Request()), ESkillExecutionFailure::UsagePartsUnavailable);
+	P12Skill->UsageParts.MinimumRemainingCount = 1;
+	TestTrue(TEXT("P12 부분 허용은 한 타격"), Runtime->ExecuteSkill(P12Request(), P12Result));
+	TestEqual(TEXT("P12 한 팔 한 타격"), P12Result.DirectResults.Num(), 1);
+	TestEqual(TEXT("P12 절단은 남은 팔 성능을 낮추지 않음"), P12Result.BodyStateResult.DamageMultiplier, 1.0f);
+	TestTrue(TEXT("P12 양팔 절단 준비"), Runtime->SetPartState(AllyId, OtherHandId, EPartState::Severed));
+	TestEqual(TEXT("P12 양팔 절단 봉쇄"), Runtime->CanExecuteSkill(P12Request()), ESkillExecutionFailure::UsagePartsUnavailable);
+	if (!P12Start()) { return false; }
+	P12Skill->UsageParts.bUseRemainingPartCountAsHitCount = false;
+	TestTrue(TEXT("P12 부분 허용이어도 기본 한 타격"), Runtime->ExecuteSkill(P12Request(), P12Result));
+	TestEqual(TEXT("P12 부분 허용과 Hit 선택 독립"), P12Result.DirectResults.Num(), 1);
+	P12Skill->UsageParts.bUseRemainingPartCountAsHitCount = true;
+
+	if (!P12Start()) { return false; }
+	P12Skill->ActionType = EBattleActionType::BasicAttack;
+	P12Skill->ActionPointCost = 0;
+	TestTrue(TEXT("P12 기본 공격 AP 준비"), Runtime->ChangeActionPoints(AllyId, -5));
+	TestTrue(TEXT("P12 기본 공격 손상 준비"), Runtime->SetPartState(AllyId, HandId, EPartState::Damaged));
+	TestTrue(TEXT("P12 기본 공격 다단"), Runtime->ExecuteSkill(P12Request(), P12Result));
+	TestEqual(TEXT("P12 기본 공격도 같은 몸 보정"), P12Result.DirectDamageResult.FinalDamage, 10);
+	TestEqual(TEXT("P12 기본 공격 AP 2 한 번"), P12Result.CommitResult.CurrentActionPoints, 7);
+	TestEqual(TEXT("P12 기본 공격 횟수 한 번 소모"), Runtime->CanExecuteSkill(P12Request()), ESkillExecutionFailure::ActionRejected);
+	P12Skill->ActionType = EBattleActionType::Skill;
+	P12Skill->ActionPointCost = 1;
+
+	Enemy->Parts.Add(MakePart(ChildId, 10000));
+	P12Skill->TargetMode = ESkillTargetMode::All;
+	if (!P12Start()) { return false; }
+	TestTrue(TEXT("P12 전체 대상 다단"), Runtime->ExecuteSkill(P12Request(), P12Result));
+	TestEqual(TEXT("P12 두 대상 두 타격"), P12Result.DirectResults.Num(), 4);
+	for (int32 DirectIndex = 0; DirectIndex < P12Result.DirectResults.Num(); ++DirectIndex)
+	{
+		TestEqual(TEXT("P12 A1 B1 A2 B2 대상 순서"), P12Result.DirectResults[DirectIndex].TargetPartId,
+			DirectIndex % 2 == 0 ? ChildId : RootId);
+		TestEqual(TEXT("P12 A1 B1 A2 B2 타격 순서"), P12Result.DirectResults[DirectIndex].HitIndex, DirectIndex / 2);
+	}
+	TestEqual(TEXT("P12 전체 공격 단일 필드는 비움"), P12Result.HitCheckResult.Roll, 0);
+
+	// 보호·선행 종속 절단·사망은 이후 타격의 난수를 소비하지 않는다.
+	for (int32 SkipCase = 0; SkipCase < 3; ++SkipCase)
+	{
+		Enemy->MaxTotalHP = SkipCase == 2 ? 10 : 50000;
+		Enemy->Parts[1].bProtectedByDefault = SkipCase == 0;
+		Enemy->Parts[1].AttackTypes[EAttackType::Slash].bCanDestroy = SkipCase == 1;
+		Enemy->Parts[1].AttackTypes[EAttackType::Slash].DestructionResistance = 1;
+		Enemy->Parts[1].SeveredDependentPartIds = SkipCase == 1 ? TArray<FName>{RootId} : TArray<FName>{};
+		P12Skill->AttackType = EAttackType::Slash;
+		if (!P12Start()) { return false; }
+		FRandomStream Expected(P12Seed);
+		Expected.RandRange(1, 8);
+		Expected.RandRange(1, 8);
+		TestTrue(TEXT("P12 난수 건너뛰기 실행"), Runtime->ExecuteSkill(P12Request(), P12Result));
+		int32 AttemptCount = 0;
+		for (const FSkillDirectTargetResult& Direct : P12Result.DirectResults)
+		{
+			if (Direct.Outcome == ESkillTargetOutcome::Hit)
+			{
+				++AttemptCount;
+				TestEqual(TEXT("P12 시도한 직접 대상만 난수 소비"), Direct.HitCheckResult.Roll, Expected.RandRange(1, 100));
+			}
+			else
+			{
+				TestEqual(TEXT("P12 건너뛴 직접 대상 난수 없음"), Direct.HitCheckResult.Roll, 0);
+			}
+		}
+		TestEqual(TEXT("P12 보호는 두 번 나머지는 한 번 시도"), AttemptCount, SkipCase == 0 ? 2 : 1);
+		if (SkipCase == 1 && P12Result.DirectResults.Num() == 4)
+		{
+			TestFalse(TEXT("P12 절단 건너뛰기 대상은 생존"), Runtime->IsUnitDead(EnemyId));
+			TestEqual(TEXT("P12 종속 절단 부위 건너뛰기"), P12Result.DirectResults[1].Outcome, ESkillTargetOutcome::Severed);
+			TestEqual(TEXT("P12 다음 타격 절단 부위 건너뛰기"), P12Result.DirectResults[2].Outcome, ESkillTargetOutcome::Severed);
+		}
+	}
+
+	// 연결 피해가 방어 부위를 무력화하면 두 번째 타격에 새 Guard를 사용한다.
+	Enemy = MakeUnit(RootId, MAX_int32, MAX_int32, 1000.0f);
+	Enemy->Parts.Add(MakePart(ChildId, 1));
+	Enemy->Parts[0].ConnectedPartIds = {ChildId};
+	Enemy->Parts[1].ConnectedPartIds = {RootId};
+	Enemy->Parts[0].ConnectionCoefficient = 1.0f;
+	Enemy->Guard.PartId = ChildId;
+	Enemy->Guard.BaseDamageReduction = 0.5f;
+	P12Skill->TargetMode = ESkillTargetMode::Connected;
+	P12Skill->AttackType = EAttackType::Blunt;
+	const auto P12GuardStart = [&]()
+	{
+		if (!P12Start()) { return false; }
+		FBattleActionRequest Request;
+		Request.UnitInstanceId = EnemyId;
+		Request.ExpectedRoundNumber = RoundNumber;
+		Request.Type = EBattleActionType::Guard;
+		FActionCommitResult Commit;
+		return TestTrue(TEXT("P12 연결 방어 시작"), Runtime->ExecuteBasicAction(Request, Commit))
+			&& TestTrue(TEXT("P12 연결 공격자 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	};
+	if (!P12GuardStart()) { return false; }
+	TestTrue(TEXT("P12 연결 타격 실행"), Runtime->ExecuteSkill(P12Request(), P12Result));
+	TestEqual(TEXT("P12 타격별 연결 결과"), P12Result.SecondaryResults.Num(), 2);
+	if (P12Result.DirectResults.Num() == 2 && P12Result.SecondaryResults.Num() == 2)
+	{
+		TestEqual(TEXT("P12 첫 타격 정상 Guard"), P12Result.DirectResults[0].DirectDamageResult.FinalDamage, 10);
+		TestEqual(TEXT("P12 연결 후 다음 타격 무력화 Guard"), P12Result.DirectResults[1].DirectDamageResult.FinalDamage, 13);
+		TestEqual(TEXT("P12 첫 연결은 남은 HP만"), P12Result.SecondaryResults[0].AppliedDamage, 1);
+		TestEqual(TEXT("P12 둘째 연결은 HP0에 추가 차감 없음"), P12Result.SecondaryResults[1].AppliedDamage, 0);
+		TestEqual(TEXT("P12 Connected 단일 결과 첫 타격 유지"), P12Result.DirectDamageResult.FinalDamage, 10);
+	}
+	TestTrue(TEXT("P12 연결 대상 조회"), Runtime->GetUnitRuntime(EnemyId, UnitView));
+	TestEqual(TEXT("P12 계획과 실제 직접 연결 순서 동일"), UnitView.CurrentTotalHP, MAX_int32 - 24);
+
+	// 첫 타격은 안전하지만 연결 뒤 Guard가 약해져 두 번째 타격이 int32를 넘는다.
+	if (!P12GuardStart()) { return false; }
+	P12Skill->BaseDamage = 3400000000.0f;
+	TestEqual(TEXT("P12 후속 overflow 사전 조회 거절"), Runtime->CanExecuteSkill(P12Request()), ESkillExecutionFailure::InvalidRequest);
+	TestFalse(TEXT("P12 후속 overflow 실행 거절"), Runtime->ExecuteSkill(P12Request(), P12Result));
+	TestTrue(TEXT("P12 거절 대상 조회"), Runtime->GetUnitRuntime(EnemyId, UnitView));
+	TestEqual(TEXT("P12 거절 Total HP 유지"), UnitView.CurrentTotalHP, MAX_int32);
+	TestTrue(TEXT("P12 거절 연결 부위 조회"), Runtime->GetPartRuntime(EnemyId, ChildId, PartView));
+	TestEqual(TEXT("P12 거절 연결 HP 유지"), PartView.CurrentHP, 1);
+	TestEqual(TEXT("P12 거절 연결 상태 유지"), PartView.State, EPartState::Normal);
+	TestTrue(TEXT("P12 거절 행동자 조회"), Runtime->GetUnitRuntime(AllyId, UnitView));
+	TestEqual(TEXT("P12 거절 AP 유지"), UnitView.CurrentActionPoints, 10);
+	P12Skill->BaseDamage = 20.0f;
+	TestEqual(TEXT("P12 유효 사전 조회"), Runtime->CanExecuteSkill(P12Request()), ESkillExecutionFailure::None);
+	TestTrue(TEXT("P12 거절 뒤 정상 실행"), Runtime->ExecuteSkill(P12Request(), P12Result));
+	FRandomStream P12Expected(P12Seed);
+	P12Expected.RandRange(1, 8);
+	P12Expected.RandRange(1, 8);
+	for (const FSkillDirectTargetResult& Direct : P12Result.DirectResults)
+	{
+		TestEqual(TEXT("P12 조회와 거절은 원본 난수 유지"), Direct.HitCheckResult.Roll, P12Expected.RandRange(1, 100));
+	}
+
+	FDirectDamageInput P12DamageInput;
+	P12DamageInput.SkillDamage = 100.0;
+	P12DamageInput.WeaponOperationModifier = 0.8;
+	P12DamageInput.BodyStateModifier = 0.5;
+	FDirectDamageResult P12DamageOutput;
+	TestTrue(TEXT("P12 P17 별도 입력 재사용"), FBattleDamageCalculator::CalculateDirectDamage(P12DamageInput, P12DamageOutput));
+	TestEqual(TEXT("P12 무기 운용 한 번"), P12DamageOutput.AfterWeaponOperationModifier, 80.0);
+	TestEqual(TEXT("P12 몸 상태 한 번"), P12DamageOutput.AfterBodyStateModifier, 40.0);
+	TestEqual(TEXT("P12 두 원인 독립 피해"), P12DamageOutput.FinalDamage, 40);
 	return true;
 }
 #endif

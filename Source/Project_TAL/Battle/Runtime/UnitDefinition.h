@@ -43,6 +43,9 @@ struct PROJECT_TAL_API FPartDefinition
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part")
 	FText DisplayName;
 
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part Protection")
+	bool bProtectedByDefault = false;
+
 	// 해당 부위의 최대 HP
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part", meta = (ClampMin = "1"))
 	int32 MaxHP = 1;

@@ -61,12 +61,20 @@ struct PROJECT_TAL_API FDirectDamageResult
 	int32 FinalDamage = 0;
 };
 
+UENUM(BlueprintType)
+enum class ESecondaryDamageType : uint8
+{
+	Connected,
+	DisabledDispersion,
+	DamagedDispersion
+};
+
 struct PROJECT_TAL_API FSecondaryDamageInput
 {
 	int32 FinalDirectDamage = 0;
 	double ConnectionCoefficient = 0.0;
 	FName StartingPartId = NAME_None;
-	EPartState DamageType = EPartState::Disabled;
+	ESecondaryDamageType DamageType = ESecondaryDamageType::DisabledDispersion;
 	TArray<FName> ReceiverPartIds;
 };
 
@@ -82,7 +90,10 @@ struct PROJECT_TAL_API FSecondaryDamageResult
 	FName ReceiverPartId = NAME_None;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Secondary Damage")
-	EPartState DamageType = EPartState::Disabled;
+	ESecondaryDamageType DamageType = ESecondaryDamageType::DisabledDispersion;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Secondary Damage")
+	bool bProtected = false;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Secondary Damage")
 	int32 AllocatedDamage = 0;
@@ -95,7 +106,7 @@ struct PROJECT_TAL_API FSecondaryDamageAllocation
 {
 	FName StartingPartId = NAME_None;
 	FName ReceiverPartId = NAME_None;
-	EPartState DamageType = EPartState::Disabled;
+	ESecondaryDamageType DamageType = ESecondaryDamageType::DisabledDispersion;
 	int32 AllocatedDamage = 0;
 };
 

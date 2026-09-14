@@ -52,6 +52,9 @@ struct PROJECT_TAL_API FPartRuntime
 	GENERATED_BODY()
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Part")
+	bool bProtected = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Part")
 	FName PartId = NAME_None;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Part")

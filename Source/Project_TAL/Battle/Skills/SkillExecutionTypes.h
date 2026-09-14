@@ -17,7 +17,8 @@ enum class ESkillExecutionFailure : uint8
 	UsagePartsUnavailable,
 	InvalidTarget,
 	TargetPartUnavailable,
-	ActionRejected
+	ActionRejected,
+	Protected
 };
 
 UENUM(BlueprintType)
@@ -74,6 +75,70 @@ struct PROJECT_TAL_API FSkillExecutionRequest
 	FName TargetPartId = NAME_None;
 };
 
+UENUM(BlueprintType)
+enum class ESkillTargetOutcome : uint8
+{
+	Hit,
+	Miss,
+	Protected,
+	Severed,
+	UnitDead
+};
+
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FBodyStateModifierResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Body State")
+	EPartState WorstState = EPartState::Normal;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Body State")
+	FName SourcePartId = NAME_None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Body State")
+	float DamageMultiplier = 1.0f;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Body State")
+	float AccuracyModifier = 0.0f;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Body State")
+	int32 RemainingPartCount = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Body State")
+	int32 HitCount = 1;
+};
+
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FSkillDirectTargetResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	int32 HitIndex = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	FGuid TargetUnitInstanceId;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	FName TargetPartId = NAME_None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	ESkillTargetOutcome Outcome = ESkillTargetOutcome::Miss;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	FHitCheckResult HitCheckResult;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	FDirectDamageResult DirectDamageResult;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	FPartStateTransitionResult PartStateTransitionResult;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	TArray<ESkillExecutionStage> Stages;
+};
+
 USTRUCT(BlueprintType)
 struct PROJECT_TAL_API FSkillExecutionResult
 {
@@ -96,6 +161,15 @@ struct PROJECT_TAL_API FSkillExecutionResult
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
 	TArray<ESkillExecutionStage> Stages;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	TArray<FSkillDirectTargetResult> DirectResults;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	TArray<FSecondaryDamageResult> SecondaryResults;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	FBodyStateModifierResult BodyStateResult;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
 	FHitCheckResult HitCheckResult;

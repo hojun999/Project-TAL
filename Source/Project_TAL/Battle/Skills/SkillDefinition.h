@@ -29,6 +29,21 @@ struct PROJECT_TAL_API FSkillPartRequirement
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Usage Parts")
 	bool bAllowPartialUsage = false;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Usage Parts")
+	bool bUseRemainingPartCountAsHitCount = false;
+};
+
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FPartStatePenalty
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Body State")
+	float DamageMultiplier = 1.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Body State")
+	float AccuracyModifier = 0.0f;
 };
 
 UCLASS(BlueprintType)
@@ -57,6 +72,15 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Usage Parts")
 	FSkillPartRequirement UsageParts;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Body State")
+	bool bOverrideBodyStatePenalties = false;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Body State", meta = (EditCondition = "bOverrideBodyStatePenalties"))
+	FPartStatePenalty DisabledPenalty = {0.75f, -10.0f};
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Body State", meta = (EditCondition = "bOverrideBodyStatePenalties"))
+	FPartStatePenalty DamagedPenalty = {0.50f, -20.0f};
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Action", meta = (ClampMin = "0"))
 	int32 ActionPointCost = 0;

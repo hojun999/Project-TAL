@@ -48,6 +48,17 @@ bool USkillDefinition::ValidateDefinition(FString& OutError) const
 		return Fail(TEXT("UsageParts requires IDs and MinimumRemainingCount within [1, PartIds.Num]."));
 	}
 
+	if (bOverrideBodyStatePenalties
+		&& (!FMath::IsFinite(DisabledPenalty.DamageMultiplier) || !FMath::IsFinite(DisabledPenalty.AccuracyModifier)
+			|| !FMath::IsFinite(DamagedPenalty.DamageMultiplier) || !FMath::IsFinite(DamagedPenalty.AccuracyModifier)
+			|| DisabledPenalty.DamageMultiplier <= 0.0f || DisabledPenalty.DamageMultiplier >= 1.0f
+			|| DisabledPenalty.AccuracyModifier >= 0.0f
+			|| DamagedPenalty.DamageMultiplier <= 0.0f || DamagedPenalty.DamageMultiplier >= DisabledPenalty.DamageMultiplier
+			|| DamagedPenalty.AccuracyModifier >= DisabledPenalty.AccuracyModifier))
+	{
+		return Fail(TEXT("Body state penalties must be finite: Disabled requires 0 < damage < 1 and accuracy < 0; Damaged requires positive damage and both values below Disabled."));
+	}
+
 	TSet<FName> PartIds;
 	for (const FName PartId : UsageParts.PartIds)
 	{
