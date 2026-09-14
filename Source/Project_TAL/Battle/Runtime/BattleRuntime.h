@@ -10,6 +10,8 @@
 #include "BattleRuntime.generated.h"
 
 class UUnitDefinition;
+struct FPartStateTransitionResult;
+struct FSkillExecutionContext;
 
 UCLASS(BlueprintType)
 class PROJECT_TAL_API UBattleRuntime : public UObject
@@ -78,6 +80,9 @@ public:
 
 	bool SetPartTypeAccumulation(const FGuid& UnitInstanceId, FName PartId, EAttackType AttackType, int32 Value);
 	bool SetPartState(const FGuid& UnitInstanceId, FName PartId, EPartState State);
+
+	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
+	bool SetPartProtected(const FGuid& UnitInstanceId, FName PartId, bool bProtected);
 	bool ApplySecondaryDamage(const FGuid& UnitInstanceId,
 		const TArray<FSecondaryDamageAllocation>& Allocations, TArray<FSecondaryDamageResult>& OutResults);
 
@@ -124,8 +129,16 @@ private:
 
 	EBattleActionFailure PrepareValidatedAction(const FBattleActionRequest& Request, FGuid& OutActionId);
 	bool CompleteCurrentActivation(const FGuid& ExpectedUnitInstanceId, int32 ExpectedRoundNumber);
+	ESkillExecutionFailure BuildSkillExecutionPlan(const FSkillExecutionRequest& Request,
+		FSkillExecutionContext& OutContext, FActionCommitResult& OutCommitResult) const;
 	void ApplyDirectDamage(const FDirectDamageResult& Damage, bool bAccumulatesType,
-		int32 TypeAccumulationAfterDamage);
+		int32 TypeAccumulationAfterDamage, FPartStateTransitionResult& OutTransition);
+	void EvaluatePartStateAfterDirectDamage(const FGuid& UnitInstanceId, FName PartId,
+		int32 PartHPBeforeDirectDamage, FPartStateTransitionResult& OutTransition);
+	int32 ApplySevering(const FGuid& UnitInstanceId, FName PartId);
+	void ApplyStatusEffects(const FGuid& UnitInstanceId, const TArray<FStatusEffectApplyResult>& Effects);
+	void ApplyBleedingAtActivationStart(const FGuid& UnitInstanceId);
+	void ExpireStatusEffects(const FGuid& UnitInstanceId);
 
 	void Reset();
 	FGuid CreateAllyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,

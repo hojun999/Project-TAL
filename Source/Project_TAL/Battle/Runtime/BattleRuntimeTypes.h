@@ -8,6 +8,27 @@
 class UUnitDefinition;
 
 USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FFractureRuntime
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Status Effect")
+	int32 RemainingActivations = 0;
+};
+
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FBleedRuntime
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Status Effect")
+	FName SourcePartId = NAME_None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Status Effect")
+	int32 RemainingActivations = 0;
+};
+
+USTRUCT(BlueprintType)
 struct PROJECT_TAL_API FStagePartState
 {
 	GENERATED_BODY()
@@ -52,6 +73,9 @@ struct PROJECT_TAL_API FPartRuntime
 	GENERATED_BODY()
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Part")
+	bool bProtected = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Part")
 	FName PartId = NAME_None;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Part")
@@ -65,6 +89,9 @@ struct PROJECT_TAL_API FPartRuntime
 		{EAttackType::Blunt, 0},
 		{EAttackType::Slash, 0}
 	};
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Status Effect")
+	FFractureRuntime Fracture;
 };
 
 USTRUCT(BlueprintType)
@@ -108,6 +135,9 @@ struct PROJECT_TAL_API FBattleUnitRuntime
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Battle Unit")
 	TArray<FPartRuntime> Parts;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Status Effect")
+	TArray<FBleedRuntime> Bleeds;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
 	FEquipmentSnapshot EquipmentSnapshot;

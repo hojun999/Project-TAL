@@ -43,6 +43,9 @@ struct PROJECT_TAL_API FPartDefinition
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part")
 	FText DisplayName;
 
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part Protection")
+	bool bProtectedByDefault = false;
+
 	// 해당 부위의 최대 HP
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part", meta = (ClampMin = "1"))
 	int32 MaxHP = 1;
@@ -124,6 +127,9 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unit", meta = (ClampMin = "0.0"))
 	float Defense = 0.0f;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Status Effect")
+	bool bCanBleed = false;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Attack Types", meta = (ClampMin = "0.0"))
 	TMap<EAttackType, float> AttackTypeMultipliers = {

@@ -42,7 +42,7 @@
 
 - `Battle/Parts/PartRuntimeTypes.h`: 공격 종류, 부위 상태 열거형과 `FPartTypeDefinition`을 정의한다.
 - `UUnitDefinition`은 정적 부위 정보, 유닛의 공격 종류별 배율, 명시적으로 선택한 `InitialTargetPartId`, 사망 조건을 소유한다.
-- `FPartDefinition`은 `DefenseOverride`, `AttackTypes`, `ConnectedPartIds`, `SeveredDependentPartIds`, `HorizontalLayer`, `VisualPartIds`를 소유한다.
+- `FPartDefinition`은 `DefenseOverride`, `AttackTypes`, `ConnectedPartIds`, `ConnectionCoefficient`, `SeveredDependentPartIds`, `HorizontalLayer`, `VisualPartIds`, 기본 보호 여부를 소유한다.
 - 직접 연결은 양쪽 부위에 각각 명시한다. 절단 영향 관계, 화면 표시 부모, 가로 배치 층, 화면 표현 연결은 서로 다른 관계로 관리한다.
 - `UUnitDefinition`은 공통 정의 검증, 에디터 선택 항목, 읽기 전용 정적 조회 기능을 제공한다.
 - `IsDataValid()`와 전투 초기화는 같은 `ValidateDefinition()`을 호출한다. 잘못된 참조는 자동으로 고치지 않고 거부한다.
@@ -82,30 +82,72 @@
 
 - 상세 설계·검증·에디터 인계: [TAL-P07](Docs/Design/TAL-P07.md).
 - `Battle/Skills/SkillDefinition.h/.cpp`: `USkillDefinition`이 공격·명중·상태이상·행동력 설정을 정적으로 소유하며, `FSkillPartRequirement`가 사용 부위 ID·최소 남은 개수·부분 사용 허용 여부를 정의한다. 런타임 검사와 에디터 Data Validation은 같은 정적 검증을 사용한다.
-- `Battle/Skills/SkillExecutionTypes.h`: 요청은 스킬·행동자·예상 라운드·대상 부위, 결과는 스킬 참조·ID·대상·진행 단계·효과 미계산 표시와 기존 `FActionCommitResult`를 전달한다. 호출 내부 `FSkillExecutionContext`는 `BattleRuntime.cpp` 안에서만 사용한다.
-- `CanExecuteSkill()`과 `ExecuteSkill()`은 하나의 검증 흐름을 공유한다. P06 행동 검증, 사용 부위 존재·절단 조건, 살아 있는 상대 진영의 비절단 단일 부위를 검사한다. HP 0 비절단 부위는 허용하며 Single 이외의 방식은 상태 변경 전에 거부한다.
+- `Battle/Skills/SkillExecutionTypes.h`: 요청은 스킬·행동자·예상 라운드·대상 부위, 결과는 스킬 참조·ID·대상·진행 단계·효과 계산 완료 여부와 기존 `FActionCommitResult`를 전달한다. 호출 내부 `FSkillExecutionContext`는 `BattleRuntime.cpp` 안에서만 사용한다.
+- `CanExecuteSkill()`과 `ExecuteSkill()`은 하나의 검증 흐름을 공유한다. P06 행동 검증, 사용 부위 존재·절단 조건, 살아 있는 상대 진영의 비절단 선택 부위를 검사한다. P11이 Single·Connected·Horizontal·All 직접 후보를 만들며 HP 0 비절단 부위도 허용한다.
 - 기본 공격도 같은 진입점을 사용한다. 정의에서 비용 0·강제 종료 false만 허용하고 P06의 AP +2·최대치·차례당 1회 제한을 그대로 적용한다.
-- 흐름: 공통 검증과 P09 피해 수치 준비 → P06 준비 → P08 단일 명중 판정 → 적중할 때 P09 직접 HP·누적 적용 → 부위 상태·상태이상의 미계산 단계 → P06 AP 정산·승패 확정·필요 시 차례 종료 → 결과 반환. 준비와 정산 사이에 외부 입력을 기다리지 않는다.
-- 명중은 전투 난수를 한 번 사용한다. 직접 피해는 실제 HP·누적을 바꾸며 부위 상태와 상태이상 단계는 진행 순서만 기록한다. 실행 성공은 흐름과 정산 성공이고, 전체 효과는 `bEffectsCalculated=false`다. 전투 상태 소유자는 계속 `UBattleRuntime` 하나다.
+- 흐름: 공통 검증에서 P12 사용 부위·P13 골절 보정과 타격 수 계산 → P11 순차 실행 계획 → P06 준비 → 타격 번호·대상 순서대로 P08 명중과 P09 직접 HP·누적 → P10 부위 상태·절단 → P13 직접 대상 상태이상 → 해당 타격의 Connected 2차 피해 → P06 AP 1회 정산·승패 확정·필요 시 차례 종료 → 결과 반환. 준비와 정산 사이에 외부 입력을 기다리지 않는다.
+- 명중은 실제 시도하는 비보호·비절단 직접 대상마다 전투 난수를 한 번 사용한다. P13 일반 타격 골절·출혈 가능한 참격은 적중 후 상태이상 난수를 한 번 더 사용한다. 복제 난수 계획의 확정 결과만 실제에 적용하며 `bEffectsCalculated`는 Miss를 포함한 성공 실행에서 true, 거절에서 false다. 실제 상태 소유자는 계속 `UBattleRuntime` 하나다.
 - P07은 Content 자산이나 맵 배치 없이 메모리의 정의로 자동화 검증했다. 검증 후 사용자 요청으로 테스트 소스를 제거했으며, 현재 소스에는 P07 Automation 테스트가 없다. 과거 실행 결과는 상세 설계 문서에 기록했다.
 
 ### 단일 부위 명중·회피 (TAL-P08)
 
 - 상세 설계·검증·선택적 에디터 설정: [TAL-P08](Docs/Design/TAL-P08.md).
 - `FPartDefinition::PartEvasionModifier`는 정적 부위 회피 보정이며 기본값은 0이다. `UUnitDefinition::ValidateDefinition()`이 명중·회피의 유한한 비음수와 부위 보정의 유한성을 검사한다.
-- `BattleRuntime.cpp` 내부 `FHitCheckInput`과 순수 계산 함수가 명중 공식을 double로 합산한 뒤 일반 5~95, 필중 100을 계산한다. 무기·부위 상태 보정 입력은 현재 0이다.
+- `BattleRuntime.cpp` 내부 `FHitCheckInput`과 순수 계산 함수가 명중 공식을 double로 합산한 뒤 일반 5~95, 필중 100을 계산한다. 부위 상태 입력은 P12 결과를 사용하고 무기 보정 입력은 현재 0이다.
 - `ResolveDirectHit()`은 기존 전투 `FRandomStream`에서 정수 1~100을 한 번 뽑는다. 필중도 한 번 뽑으며 `Roll <= HitChance`로 판정한다.
-- `FSkillExecutionResult::HitCheckResult`는 단일 대상 Unit/Part ID, 명중률, Roll, 적중 여부를 Blueprint 읽기 전용으로 제공한다. 단계 값 2는 `HitCalculated`다.
+- `FSkillExecutionResult::HitCheckResult`는 Single·Connected 기점의 Unit/Part ID, 명중률, Roll, 적중 여부를 계속 제공한다. P11의 다중 결과는 `DirectResults`에서 같은 결과 타입을 읽는다. 단계 값 2는 `HitCalculated`다.
 - Miss는 후속 계산을 건너뛰고 공통 행동 정산을 실행한다. 사전 조회·거절 요청은 명중 난수를 소비하지 않는다. HP·누적·부위 상태는 그대로 유지한다.
 
 ### 직접·2차 피해 (TAL-P09 구현 및 검증 완료)
 
 - 상세 설계·검증·에디터 안내: [TAL-P09](Docs/Design/TAL-P09.md).
 - `Battle/Damage/BattleDamageCalculator.h/.cpp`: 일반 C++ 계산기 `FBattleDamageCalculator`와 값 타입 `FDirectDamageInput`, `FDirectDamageResult`, `FSecondaryDamageInput`, `FSecondaryDamageAllocation`, `FSecondaryDamageResult`를 정의한다. 상태나 Inventory를 소유하지 않는다.
-- 직접 계산: 기본 피해 → 공격자 → 장비 → 무기 운용 → 몸 상태 배율 → `100 / (100 + max(0, Defense))` → 공격 타입 배율 → Guard 경감 → 소수점 버림 → 최소 1. 중간값은 double, 최종값은 int32다. 현재 공급자가 없는 네 배율은 입력 기본값 1을 사용하며 추가 장비 방어는 0이다.
-- 기존 `ValidateSkillRequest()`가 방어·타입 Override 조회와 현재 Guard를 재사용해 호출 내부 Context에 계산 결과를 준비한다. 피해·누적이 int32 범위를 넘으면 AP·명중 난수·HP 변경 전에 거절한다.
+- 직접 계산: 기본 피해 → 공격자 → 장비 → 무기 운용 → 몸 상태 배율 → `100 / (100 + max(0, Defense))` → 공격 타입 배율 → Guard 경감 → 소수점 버림 → 최소 1. 중간값은 double, 최종값은 int32다. 몸 상태 배율은 P12 결과를 사용하고 공급자가 없는 공격자·장비·무기 운용 배율은 1, 추가 장비 방어는 0이다.
+- P11의 `BuildSkillExecutionPlan()`이 기존 방어·타입 Override와 각 피해 시점의 Guard로 호출 내부 Context를 준비한다. 피해·누적이 int32 범위를 넘으면 AP·원본 명중 난수·HP 변경 전에 거절한다.
 - 적중하면 `UBattleRuntime`의 private `ApplyDirectDamage()`가 기존 HP·타입 누적 변경 함수를 호출한다. HP는 0에서 멈추며 파괴 가능한 타입 누적에는 최종 피해 전체를 더한다. HP 0 비절단 부위 재공격도 같은 규칙을 사용한다.
-- `FSkillExecutionResult::DirectDamageResult`가 대상 ID·타입·단계별 수치·최종 피해를 읽기 전용으로 제공한다. 단계 숫자 3은 `DamageCalculated`이며 부위 상태·상태이상 단계가 미계산이므로 `bEffectsCalculated`는 false다.
-- 2차 계산은 `FinalDirectDamage × ConnectionCoefficient`를 버린 Pool을 나누고, 나머지를 수신 목록 앞부터 1씩 배정한다. `ApplySecondaryDamage()`는 C++ 전용 공개 함수로, 전체 Allocation 목록 검증 후 남은 부위 HP까지만 적용하고 실제량만 전체 HP에 반영한다. 결과 원인은 기존 `EPartState::Disabled` 또는 `Damaged`다.
-- 2차 경로는 방어·타입·Guard·최소 1·타입 누적·상태이상·재귀 피해를 적용하지 않는다. 보호 몫 0과 HP 부족분은 재분배하지 않는다. 연결 탐색과 분산 발생 조건은 없으며 직접 실행에 자동 연결하지 않았다.
+- `FSkillExecutionResult::DirectDamageResult`가 대상 ID·타입·단계별 수치·최종 피해를 읽기 전용으로 제공한다. 단계 숫자 3은 `DamageCalculated`이며 전체 효과 완료 여부는 P13까지 포함한 실행 결과에서 제공한다.
+- 2차 계산은 `FinalDirectDamage × ConnectionCoefficient`를 버린 Pool을 나누고, 나머지를 수신 목록 앞부터 1씩 배정한다. `ApplySecondaryDamage()`는 전체 Allocation 검증 후 보호 몫을 0으로 만들고 남은 부위 HP까지만 적용하여 실제량만 전체 HP에 반영한다. `ESecondaryDamageType`은 Connected·DisabledDispersion·DamagedDispersion을 구분한다.
+- 2차 경로는 방어·타입·Guard·최소 1·타입 누적·상태이상·재귀 피해를 적용하지 않는다. 보호 몫과 HP 부족분은 재분배하지 않는다. P11은 Connected 발생을 연결했고, 상태 기반 분산 자동 발생은 구현하지 않았다.
 - Editor 빌드, 임시 자동화 1개, 프로젝트 Blueprint 32개 검증을 통과했다. 새 테스트 소스·빈 폴더·allowlist는 삭제했고 필수 신규 에디터 설정은 없다.
+
+### 무력화·손상·절단 상태 전이 (TAL-P10)
+
+- 상세 설계와 검증: [TAL-P10](Docs/Design/TAL-P10.md).
+- `Battle/Parts/PartStateResolver.h/.cpp`: `FPartStateResolver`가 기존 부위 상태·HP·타입 누적과 정의를 읽어 최고 상태를 계산한다. 파괴 가능 타입의 누적이 저항보다 클 때만 손상·절단되며, 상태는 내려가지 않는다.
+- `UBattleRuntime::ApplyDirectDamage()`가 직접 HP·누적 반영 뒤 `EvaluatePartStateAfterDirectDamage()`를 호출한다. 대상·종속 부위의 절단은 단일 부위용 `ApplySevering()`을 재사용해 남은 HP만 추가 차감한다.
+- 종속 처리는 대상 정의의 명시된 전체 목록만 순회한다. 이미 절단된 부위는 건너뛰고 재귀하지 않는다. HP 변경 즉시 사망자를 행동 순서에서 제거하되, 종속 처리와 행동력 정산을 모두 마친 뒤 승패를 확정한다.
+- `FSkillExecutionResult::PartStateTransitionResult`는 유닛·부위 ID, 이전·최종 상태, 전이 여부, 직접 피해 전후 HP, 대상 절단 추가 차감량과 새로 절단된 종속 ID를 제공한다. 단계 값 4는 `PartStateCalculated`다.
+- 기존 스킬 검증과 방어율 조회는 최종 절단·손상 상태를 읽는다. P11의 `ApplySecondaryDamage()`는 실제 피해로 HP 0이 된 Normal 부위만 Disabled로 바꾸며 기존 Damaged는 유지한다. 타입 저항이나 상태이상은 다시 평가하지 않는다.
+- 별도 상태 관리자나 Content 설정은 없으며, 계산기 cpp의 기존 개발 자동화 1건에서 P10과 P12를 함께 검증한다.
+
+### 단일·연결·가로·전체 공격 (TAL-P11)
+
+- 상세 설계·검증·에디터 안내: [TAL-P11](Docs/Design/TAL-P11.md).
+- 대상 선정은 `BattleRuntime.cpp` 내부 함수다. Single·Connected는 선택 부위, Horizontal은 같은 Layer, All은 해당 유닛의 비절단 부위를 `FNameLexicalLess` 순으로 고정한다. HP 0 비절단도 포함한다.
+- 현재 보호는 `FPartRuntime::bProtected`이며 전투 생성 때 `FPartDefinition::bProtectedByDefault`를 복사한다. `SetPartProtected()`로만 변경을 요청하고 스테이지 상태에는 저장하지 않는다.
+- `BuildSkillExecutionPlan()`은 정적 검증 뒤 기존 `UBattleRuntime` 임시 인스턴스에 대상 유닛만 복사한다. 원본 난수의 복사본으로 실제 순서를 계산하고 기존 피해·상태·절단·Guard 함수를 그대로 사용한다. 임시 객체는 차례·AP를 복사하거나 승패를 정산하지 않는다.
+- 검증 성공 뒤 실제 전투에 기존 변경 API로 계획의 효과를 적용한다. 검증용 스냅샷으로 원본을 덮어쓰지 않는다. 앞선 종속 절단은 건너뛰고 사망 후 남은 직접 공격은 중단하며 해당 대상은 명중 난수를 사용하지 않는다. 전부 보호이면 AP·기본 공격 횟수·난수를 바꾸지 않고 Protected로 거절한다.
+- Connected는 기점 적중·P10 처리 뒤 기점이 비절단일 때만 현재 비절단 1단계 연결 수신자를 찾는다. 타격·참격을 모두 허용하고 계수는 기점 부위 정의를 따른다. 보호 수신자도 분모에 포함한다.
+- `FSkillDirectTargetResult`는 대상별 처리 상태와 기존 명중·피해·상태 결과·단계를 묶는다. `FSkillExecutionResult::DirectResults`와 `SecondaryResults`가 배열을 제공하며 기존 단일 결과 필드는 Single·Connected 기점과 호환된다. Horizontal·All의 기존 단일 필드는 기본값이다.
+
+### 사용 부위 상태 보정과 다단 공격 (TAL-P12)
+
+- 상세 설계·검증·콘텐츠 인계: [TAL-P12](Docs/Design/TAL-P12.md).
+- 기존 `FSkillPartRequirement::bUseRemainingPartCountAsHitCount`는 기본 false다. 부분 사용 허용과 별도로 남은 부위 개수를 타격 수로 선택하며, 기존 스킬은 1회 타격을 유지한다.
+- `USkillDefinition`의 `FPartStatePenalty`가 무력화·손상 보정을 정의한다. 기본은 0.75/-10과 0.50/-20, 정상은 1/0 고정이다. 재정의는 유한한 값만 허용하며 무력화의 두 값은 정상보다 낮고, 손상의 두 값은 무력화보다 낮아야 한다. 피해 배율은 양수다. 런타임과 Data Validation이 같은 검증을 쓴다.
+- 기존 공통 사용 부위 검사에서 절단만 남은 개수에서 제외하고, 남은 관련 부위 중 최악 상태 하나만 선택한다. `FBodyStateModifierResult`는 상태·원인 ID·보정·남은 개수·타격 수를 기록하며 이번 호출의 Context와 실행 결과에만 둔다. 새 계산기 객체나 상태 저장소는 없다.
+- 실행 계획은 타격 번호를 바깥 순서로 두며 A·B의 2회 공격은 A1→B1→A2→B2다. 기본 피해는 매 타격 전체 적용하고, 동일한 공격자 보정을 P08/P09에 한 번씩 공급한다. 직접 대상의 현재 Guard·절단·사망과 타격별 명중은 매 시점 반영한다.
+- `FPlannedDirectTarget`이 해당 타격의 연결 피해 배열을 가진다. 임시 검증과 실제 실행은 직접 피해→상태→해당 타격 연결 피해 순서가 같으며, 뒤쪽 수치 오류도 원본 변경 전에 거부한다. `SecondaryResults`에는 매 타격 결과를 순서대로 추가한다.
+- `DirectResults.HitIndex`는 0부터 시작한다. Single·Connected의 기존 단일 결과는 첫 타격 기점 결과이며 Horizontal·All은 기본값이다. AP·기본 공격 횟수·승패는 행동 전체에서 한 번 정산한다.
+- 기존 `PartStateResolver.cpp` 자동화에 P12 회귀 검증을 추가했다. 실제 장산범 스킬 DataAsset·AI 연결·PIE는 P24 콘텐츠 업무로 인계한다.
+
+### 최소 골절·출혈 상태이상 (TAL-P13)
+
+- 상세 설계·검증·에디터 인계: [TAL-P13](Docs/Design/TAL-P13.md).
+- `UUnitDefinition::bCanBleed`는 `Status Effect` 분류의 기본 false 설정이다. 기존 Skill의 `FractureChance`, `BleedingChance`와 0~1 검증을 재사용한다.
+- 기존 `BattleRuntimeTypes.h`의 `FFractureRuntime`은 남은 횟수만 저장하고 `FPartRuntime::Fracture`가 소유한다. `FBleedRuntime`은 Source ID·남은 횟수를 저장하며 `FBattleUnitRuntime::Bleeds`가 소유한다. 같은 Source는 2/3회로 갱신하고 별도 관리자는 없다.
+- `BuildSkillExecutionPlan()`이 직접 적중의 P10 처리 뒤 Blunt 골절 또는 Slash·CanBleed 출혈을 판정한다. 일반 확률 0/1도 FRand 1회, Miss·보호·앞서 절단·사망한 대상과 출혈 불가 참격은 상태이상 난수를 쓰지 않는다. 새로 절단된 직접 대상과 종속 부위 각각은 CanBleed일 때 난수 없이 출혈한다. 기존 절단은 갱신하지 않는다.
+- private `ApplyStatusEffects()`를 Preview와 실제 실행이 함께 사용한다. `ApplySecondaryDamage()`와 임의 `SetPartState()`에는 상태이상 발생을 붙이지 않는다. `FSkillDirectTargetResult::StatusEffectResults`는 Source·타입별 Roll 여부/값·적용 여부를 배열로 제공한다. 단계 숫자 5는 `StatusEffectCalculated`다.
+- `BeginCurrentActivation()`은 Unit ID를 값으로 확보한 뒤 Source마다 `(int64(MaxHP) * 3 + 99) / 100`의 피해를 Total HP에만 적용한다. 시작 효과 뒤 승패를 평가하고 사망자는 false·빈 ID·라운드 0을 반환하며 다음 차례를 자동 시작하지 않는다.
+- 정상 차례 종료마다 골절·출혈 횟수를 한 번 줄이고 출혈 0은 제거한다. 같은 차례의 여러 행동마다 줄이지 않는다. `FinishBattle()`에서 양 진영의 상태를 정리하고 Stage 상태로 내보내지 않는다.
+- 비절단 사용 부위 중 활성 골절이 하나 이상이면 P12 보정에 ×0.9/-5를 행동당 한 번 합친다. `FBodyStateModifierResult::DamageMultiplier`는 double로 저장하여 기본 피해 100의 골절 결과가 90이 되도록 한다. 기존 테스트에 P13을 추가했고 새 코드 파일·콘텐츠 자산은 없다.

@@ -1,8 +1,28 @@
 #include "BattleRuntime.h"
 
 #include "Battle/Damage/BattleDamageCalculator.h"
+#include "Battle/Parts/PartStateResolver.h"
 #include "UnitDefinition.h"
 #include "Project_TAL.h"
+#include "UObject/StrongObjectPtr.h"
+
+struct FPlannedDirectTarget
+{
+	FSkillDirectTargetResult Result;
+	bool bAccumulatesDamageType = false;
+	int32 TypeAccumulationAfterDamage = 0;
+	TArray<FSecondaryDamageAllocation> SecondaryAllocations;
+};
+
+// 동기 호출에만 존재한다. 실제 전투 상태나 난수 원본을 소유하지 않는다.
+struct FSkillExecutionContext
+{
+	FBattleActionRequest ActionRequest;
+	TArray<FName> TargetPartIds;
+	TArray<FPlannedDirectTarget> DirectTargets;
+	FBodyStateModifierResult BodyStateResult;
+	FRandomStream RandomAfterExecution;
+};
 
 namespace
 {
@@ -16,19 +36,6 @@ namespace
 		double PartEvasionModifier = 0.0;
 		bool bAlwaysHits = false;
 	};
-
-	struct FSkillExecutionContext
-	{
-		const USkillDefinition* Skill = nullptr;
-		FGuid TargetUnitInstanceId;
-		FName TargetPartId = NAME_None;
-		FHitCheckInput HitCheckInput;
-		FDirectDamageResult DirectDamageResult;
-		bool bAccumulatesDamageType = false;
-		int32 TypeAccumulationAfterDamage = 0;
-		FBattleActionRequest ActionRequest;
-	};
-
 	double CalculateHitChance(const FHitCheckInput& Input)
 	{
 		if (Input.bAlwaysHits)
@@ -67,14 +74,6 @@ namespace
 		{
 			return ESkillExecutionFailure::InvalidRequest;
 		}
-		if (Request.Skill->TargetMode != ESkillTargetMode::Single)
-		{
-			return ESkillExecutionFailure::UnsupportedTargetMode;
-		}
-
-		OutContext.Skill = Request.Skill;
-		OutContext.TargetUnitInstanceId = Request.TargetUnitInstanceId;
-		OutContext.TargetPartId = Request.TargetPartId;
 		OutContext.ActionRequest.UnitInstanceId = Request.UnitInstanceId;
 		OutContext.ActionRequest.ExpectedRoundNumber = Request.ExpectedRoundNumber;
 		OutContext.ActionRequest.Type = Request.Skill->ActionType;
@@ -91,7 +90,8 @@ namespace
 		{
 			return ESkillExecutionFailure::InvalidDefinition;
 		}
-		int32 RemainingPartCount = 0;
+		FBodyStateModifierResult& BodyState = OutContext.BodyStateResult;
+		bool bHasFracture = false;
 		for (const FName PartId : Request.Skill->UsageParts.PartIds)
 		{
 			const FPartRuntime* Part = Unit->FindPart(PartId);
@@ -101,7 +101,13 @@ namespace
 			}
 			if (Part->State != EPartState::Severed)
 			{
-				++RemainingPartCount;
+				++BodyState.RemainingPartCount;
+				bHasFracture |= Part->Fracture.RemainingActivations > 0;
+				if (BodyState.SourcePartId.IsNone() || Part->State > BodyState.WorstState)
+				{
+					BodyState.WorstState = Part->State;
+					BodyState.SourcePartId = PartId;
+				}
 			}
 			else if (!Request.Skill->UsageParts.bAllowPartialUsage)
 			{
@@ -109,9 +115,24 @@ namespace
 			}
 		}
 		if (Request.Skill->UsageParts.bAllowPartialUsage
-			&& RemainingPartCount < Request.Skill->UsageParts.MinimumRemainingCount)
+			&& BodyState.RemainingPartCount < Request.Skill->UsageParts.MinimumRemainingCount)
 		{
 			return ESkillExecutionFailure::UsagePartsUnavailable;
+		}
+		BodyState.HitCount = Request.Skill->UsageParts.bUseRemainingPartCountAsHitCount ? BodyState.RemainingPartCount : 1;
+		if (BodyState.WorstState == EPartState::Disabled || BodyState.WorstState == EPartState::Damaged)
+		{
+			const bool bDamaged = BodyState.WorstState == EPartState::Damaged;
+			const FPartStatePenalty Penalty = Request.Skill->bOverrideBodyStatePenalties
+				? (bDamaged ? Request.Skill->DamagedPenalty : Request.Skill->DisabledPenalty)
+				: (bDamaged ? FPartStatePenalty{0.50f, -20.0f} : FPartStatePenalty{0.75f, -10.0f});
+			BodyState.DamageMultiplier = Penalty.DamageMultiplier;
+			BodyState.AccuracyModifier = Penalty.AccuracyModifier;
+		}
+		if (bHasFracture)
+		{
+			BodyState.DamageMultiplier *= 0.9;
+			BodyState.AccuracyModifier -= 5.0f;
 		}
 
 		const FBattleUnitRuntime* Target = Runtime.FindUnitRuntime(Request.TargetUnitInstanceId);
@@ -129,81 +150,30 @@ namespace
 		{
 			return ESkillExecutionFailure::TargetPartUnavailable;
 		}
-		OutContext.HitCheckInput.Accuracy = Unit->Definition->Accuracy;
-		OutContext.HitCheckInput.SkillModifier = Request.Skill->HitChanceModifier;
-		// ponytail: 무기/부위 상태 명중 보정은 현재 0이다. P18/P12가 값을 정의할 때 연결한다.
-		OutContext.HitCheckInput.Evasion = Target->Definition->EvasionRate;
-		OutContext.HitCheckInput.PartEvasionModifier = TargetPartDefinition->PartEvasionModifier;
-		OutContext.HitCheckInput.bAlwaysHits = Request.Skill->bAlwaysHits;
-
-		float EffectiveDefense;
-		float AttackTypeMultiplier;
-		float GuardReduction;
-		if (!Target->Definition->GetPartBaseDefense(Request.TargetPartId, EffectiveDefense)
-			|| !Target->Definition->GetPartDamageMultiplier(Request.TargetPartId,
-				Request.Skill->AttackType, AttackTypeMultiplier)
-			|| !Runtime.GetGuardReduction(Request.TargetUnitInstanceId, GuardReduction))
+		for (const FPartDefinition& DefinitionPart : Target->Definition->Parts)
 		{
-			return ESkillExecutionFailure::InvalidDefinition;
-		}
-		FDirectDamageInput DamageInput;
-		DamageInput.SkillDamage = Request.Skill->BaseDamage;
-		// ponytail: 현재 수치 공급자가 없는 네 배율은 기본값 1을 그대로 사용한다. P12/P18에서 연결한다.
-		DamageInput.EffectiveDefense = EffectiveDefense;
-		DamageInput.AttackTypeMultiplier = AttackTypeMultiplier;
-		DamageInput.GuardReduction = GuardReduction;
-		DamageInput.TargetUnitInstanceId = Request.TargetUnitInstanceId;
-		DamageInput.TargetPartId = Request.TargetPartId;
-		DamageInput.AttackType = Request.Skill->AttackType;
-		if (!FBattleDamageCalculator::CalculateDirectDamage(DamageInput, OutContext.DirectDamageResult))
-		{
-			return ESkillExecutionFailure::InvalidRequest;
-		}
-		const FPartTypeDefinition* TypeDefinition = TargetPartDefinition->AttackTypes.Find(Request.Skill->AttackType);
-		const int32* CurrentAccumulation = TargetPart->TypeAccumulations.Find(Request.Skill->AttackType);
-		if (!TypeDefinition || !CurrentAccumulation)
-		{
-			return ESkillExecutionFailure::InvalidDefinition;
-		}
-		OutContext.bAccumulatesDamageType = TypeDefinition->bCanDestroy;
-		if (OutContext.bAccumulatesDamageType)
-		{
-			const int64 Accumulation = static_cast<int64>(*CurrentAccumulation)
-				+ OutContext.DirectDamageResult.FinalDamage;
-			if (Accumulation > MAX_int32)
+			const FPartRuntime* Part = Target->FindPart(DefinitionPart.PartId);
+			if (!Part || Part->State == EPartState::Severed)
 			{
-				return ESkillExecutionFailure::InvalidRequest;
+				continue;
 			}
-			OutContext.TypeAccumulationAfterDamage = static_cast<int32>(Accumulation);
+			const ESkillTargetMode Mode = Request.Skill->TargetMode;
+			if (Mode == ESkillTargetMode::All
+				|| (Mode == ESkillTargetMode::Horizontal && DefinitionPart.HorizontalLayer == TargetPartDefinition->HorizontalLayer)
+				|| ((Mode == ESkillTargetMode::Single || Mode == ESkillTargetMode::Connected)
+					&& Part->PartId == Request.TargetPartId))
+			{
+				OutContext.TargetPartIds.Add(Part->PartId);
+			}
 		}
-		return ESkillExecutionFailure::None;
-	}
-
-	void ProcessHitCalculation(const FSkillExecutionContext& Context, FRandomStream& RandomStream,
-		FSkillExecutionResult& Result)
-	{
-		Result.HitCheckResult = ResolveDirectHit(Context.HitCheckInput, Context.TargetUnitInstanceId,
-			Context.TargetPartId, RandomStream);
-		Result.Stages.Add(ESkillExecutionStage::HitCalculated);
-	}
-
-	void ProcessDamageCalculation(const FSkillExecutionContext& Context, FSkillExecutionResult& Result)
-	{
-		Result.DirectDamageResult = Context.DirectDamageResult;
-		Result.Stages.Add(ESkillExecutionStage::DamageCalculated);
-	}
-
-	void ProcessPartStateCalculation(const FSkillExecutionContext&, FSkillExecutionResult& Result)
-	{
-		Result.Stages.Add(ESkillExecutionStage::PartStateCalculationPending);
-	}
-
-	void ProcessStatusEffectCalculation(const FSkillExecutionContext&, FSkillExecutionResult& Result)
-	{
-		Result.Stages.Add(ESkillExecutionStage::StatusEffectCalculationPending);
+		OutContext.TargetPartIds.Sort(FNameLexicalLess());
+		const bool bHasUnprotectedTarget = OutContext.TargetPartIds.ContainsByPredicate([Target](FName PartId)
+		{
+			return !Target->FindPart(PartId)->bProtected;
+		});
+		return bHasUnprotectedTarget ? ESkillExecutionFailure::None : ESkillExecutionFailure::Protected;
 	}
 }
-
 namespace
 {
 	void ApplyActionPointDelta(FBattleUnitRuntime& Unit, const int32 Delta)
@@ -386,17 +356,22 @@ bool UBattleRuntime::BeginCurrentActivation(FGuid& OutUnitInstanceId, int32& Out
 		return false;
 	}
 
-	const FRoundOrderEntry& Entry = RoundState.OrderedEntries[RoundState.CurrentEntryIndex];
-	if (!ensureAlwaysMsgf(CanAcceptAction() && !IsUnitDead(Entry.UnitInstanceId),
+	const FGuid UnitInstanceId = RoundState.OrderedEntries[RoundState.CurrentEntryIndex].UnitInstanceId;
+	if (!ensureAlwaysMsgf(CanAcceptAction() && !IsUnitDead(UnitInstanceId),
 		TEXT("Round order points to a dead or unavailable unit.")))
+	{
+		return false;
+	}
+	ApplyBleedingAtActivationStart(UnitInstanceId);
+	if (EvaluateBattleResult() != EBattleResult::None || IsUnitDead(UnitInstanceId))
 	{
 		return false;
 	}
 
 	RoundState.bActivationInProgress = true;
 	RoundState.bBasicAttackUsed = false;
-	FindMutableUnitRuntime(Entry.UnitInstanceId)->bIsGuarding = false;
-	OutUnitInstanceId = Entry.UnitInstanceId;
+	FindMutableUnitRuntime(UnitInstanceId)->bIsGuarding = false;
+	OutUnitInstanceId = UnitInstanceId;
 	OutRoundNumber = RoundState.RoundNumber;
 	return true;
 }
@@ -416,6 +391,7 @@ bool UBattleRuntime::CompleteCurrentActivation(const FGuid& ExpectedUnitInstance
 		return true;
 	}
 
+	ExpireStatusEffects(ExpectedUnitInstanceId);
 	RoundState.bActivationInProgress = false;
 	++RoundState.CurrentEntryIndex;
 	return true;
@@ -529,6 +505,11 @@ bool UBattleRuntime::FinishBattle(FBattleEndResult& OutResult)
 		{
 			Result = CachedEndResult.Result = EBattleResult::Invalid;
 		}
+		Unit.Bleeds.Reset();
+		for (FPartRuntime& Part : Unit.Parts)
+		{
+			Part.Fracture.RemainingActivations = 0;
+		}
 	}
 
 	for (FBattleUnitRuntime& Unit : Enemies)
@@ -542,6 +523,11 @@ bool UBattleRuntime::FinishBattle(FBattleEndResult& OutResult)
 		else
 		{
 			Result = CachedEndResult.Result = EBattleResult::Invalid;
+		}
+		Unit.Bleeds.Reset();
+		for (FPartRuntime& Part : Unit.Parts)
+		{
+			Part.Fracture.RemainingActivations = 0;
 		}
 	}
 
@@ -619,6 +605,7 @@ FGuid UBattleRuntime::CreateUnitRuntime(UUnitDefinition* Definition, const FStag
 	{
 		FPartRuntime& RuntimePart = Runtime.Parts.AddDefaulted_GetRef();
 		RuntimePart.PartId = DefinitionPart.PartId;
+		RuntimePart.bProtected = DefinitionPart.bProtectedByDefault;
 
 		if (bRestoreStageState)
 		{
@@ -768,15 +755,167 @@ bool UBattleRuntime::ChangePartHP(const FGuid& UnitInstanceId, const FName PartI
 }
 
 void UBattleRuntime::ApplyDirectDamage(const FDirectDamageResult& Damage, const bool bAccumulatesType,
-	const int32 TypeAccumulationAfterDamage)
+	const int32 TypeAccumulationAfterDamage, FPartStateTransitionResult& OutTransition)
 {
-	ChangePartHP(Damage.TargetUnitInstanceId, Damage.TargetPartId, -Damage.FinalDamage);
-	ChangeTotalHP(Damage.TargetUnitInstanceId, -Damage.FinalDamage);
+	const FBattleUnitRuntime* Unit = FindUnitRuntime(Damage.TargetUnitInstanceId);
+	const FPartRuntime* Part = Unit ? Unit->FindPart(Damage.TargetPartId) : nullptr;
+	check(Part);
+	const int32 PartHPBeforeDirectDamage = Part->CurrentHP;
+	verify(ChangePartHP(Damage.TargetUnitInstanceId, Damage.TargetPartId, -Damage.FinalDamage));
+	verify(ChangeTotalHP(Damage.TargetUnitInstanceId, -Damage.FinalDamage));
 	if (bAccumulatesType)
 	{
-		SetPartTypeAccumulation(Damage.TargetUnitInstanceId, Damage.TargetPartId,
-			Damage.AttackType, TypeAccumulationAfterDamage);
+		verify(SetPartTypeAccumulation(Damage.TargetUnitInstanceId, Damage.TargetPartId,
+			Damage.AttackType, TypeAccumulationAfterDamage));
 	}
+	EvaluatePartStateAfterDirectDamage(Damage.TargetUnitInstanceId, Damage.TargetPartId,
+		PartHPBeforeDirectDamage, OutTransition);
+}
+
+void UBattleRuntime::EvaluatePartStateAfterDirectDamage(const FGuid& UnitInstanceId, const FName PartId,
+	const int32 PartHPBeforeDirectDamage, FPartStateTransitionResult& OutTransition)
+{
+	OutTransition = FPartStateTransitionResult();
+	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
+	FPartRuntime* Part = Unit ? Unit->Parts.FindByPredicate([PartId](const FPartRuntime& Candidate)
+	{
+		return Candidate.PartId == PartId;
+	}) : nullptr;
+	const FPartDefinition* DefinitionPart = Unit && Unit->Definition
+		? Unit->Definition->FindPartDefinition(PartId)
+		: nullptr;
+	const FPartTypeDefinition* BluntDefinition = DefinitionPart
+		? DefinitionPart->AttackTypes.Find(EAttackType::Blunt)
+		: nullptr;
+	const FPartTypeDefinition* SlashDefinition = DefinitionPart
+		? DefinitionPart->AttackTypes.Find(EAttackType::Slash)
+		: nullptr;
+	const int32* BluntAccumulation = Part ? Part->TypeAccumulations.Find(EAttackType::Blunt) : nullptr;
+	const int32* SlashAccumulation = Part ? Part->TypeAccumulations.Find(EAttackType::Slash) : nullptr;
+	check(Part && BluntDefinition && SlashDefinition && BluntAccumulation && SlashAccumulation);
+
+	FPartStateTransitionInput Input;
+	Input.PreviousState = Part->State;
+	Input.CurrentHP = Part->CurrentHP;
+	Input.BluntAccumulation = *BluntAccumulation;
+	Input.SlashAccumulation = *SlashAccumulation;
+	Input.BluntDefinition = *BluntDefinition;
+	Input.SlashDefinition = *SlashDefinition;
+
+	OutTransition.TargetUnitInstanceId = UnitInstanceId;
+	OutTransition.TargetPartId = PartId;
+	OutTransition.PreviousState = Part->State;
+	OutTransition.FinalState = FPartStateResolver::Resolve(Input);
+	OutTransition.bTransitioned = OutTransition.FinalState != OutTransition.PreviousState;
+	OutTransition.PartHPBeforeDirectDamage = PartHPBeforeDirectDamage;
+	OutTransition.PartHPAfterDirectDamage = Part->CurrentHP;
+	if (!OutTransition.bTransitioned)
+	{
+		return;
+	}
+	if (OutTransition.FinalState != EPartState::Severed)
+	{
+		verify(SetPartState(UnitInstanceId, PartId, OutTransition.FinalState));
+		return;
+	}
+	OutTransition.SeveringAdditionalHPDamage = ApplySevering(UnitInstanceId, PartId);
+
+	for (const FName DependentPartId : DefinitionPart->SeveredDependentPartIds)
+	{
+		FPartRuntime* DependentPart = Unit->Parts.FindByPredicate([DependentPartId](const FPartRuntime& Candidate)
+		{
+			return Candidate.PartId == DependentPartId;
+		});
+		if (!DependentPart || DependentPart->State == EPartState::Severed)
+		{
+			continue;
+		}
+
+		ApplySevering(UnitInstanceId, DependentPartId);
+		OutTransition.SeveredDependentPartIds.Add(DependentPartId);
+	}
+}
+
+int32 UBattleRuntime::ApplySevering(const FGuid& UnitInstanceId, const FName PartId)
+{
+	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
+	FPartRuntime* Part = Unit ? Unit->Parts.FindByPredicate([PartId](const FPartRuntime& Candidate)
+	{
+		return Candidate.PartId == PartId;
+	}) : nullptr;
+	check(Part);
+
+	const int32 RemainingHP = Part->CurrentHP;
+	verify(SetPartState(UnitInstanceId, PartId, EPartState::Severed));
+	if (RemainingHP > 0)
+	{
+		verify(ChangePartHP(UnitInstanceId, PartId, -RemainingHP));
+		verify(ChangeTotalHP(UnitInstanceId, -RemainingHP));
+	}
+	return RemainingHP;
+}
+
+void UBattleRuntime::ApplyStatusEffects(const FGuid& UnitInstanceId,
+	const TArray<FStatusEffectApplyResult>& Effects)
+{
+	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
+	check(Unit);
+	for (const FStatusEffectApplyResult& Effect : Effects)
+	{
+		if (Effect.bFractureApplied)
+		{
+			FPartRuntime* Part = Unit->Parts.FindByPredicate([&Effect](const FPartRuntime& Candidate)
+			{
+				return Candidate.PartId == Effect.SourcePartId;
+			});
+			check(Part);
+			Part->Fracture.RemainingActivations = 2;
+		}
+		if (Effect.bBleedingApplied)
+		{
+			FBleedRuntime* Bleed = Unit->Bleeds.FindByPredicate([&Effect](const FBleedRuntime& Candidate)
+			{
+				return Candidate.SourcePartId == Effect.SourcePartId;
+			});
+			if (!Bleed)
+			{
+				Bleed = &Unit->Bleeds.AddDefaulted_GetRef();
+				Bleed->SourcePartId = Effect.SourcePartId;
+			}
+			Bleed->RemainingActivations = 3;
+		}
+	}
+}
+
+void UBattleRuntime::ApplyBleedingAtActivationStart(const FGuid& UnitInstanceId)
+{
+	const FBattleUnitRuntime* Unit = FindUnitRuntime(UnitInstanceId);
+	check(Unit && Unit->Definition);
+	for (const FBleedRuntime& Bleed : Unit->Bleeds)
+	{
+		const FPartDefinition* Source = Unit->Definition->FindPartDefinition(Bleed.SourcePartId);
+		check(Source);
+		const int32 Damage = static_cast<int32>((static_cast<int64>(Source->MaxHP) * 3 + 99) / 100);
+		verify(ChangeTotalHP(UnitInstanceId, -Damage));
+	}
+}
+
+void UBattleRuntime::ExpireStatusEffects(const FGuid& UnitInstanceId)
+{
+	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
+	check(Unit);
+	for (FPartRuntime& Part : Unit->Parts)
+	{
+		Part.Fracture.RemainingActivations = FMath::Max(0, Part.Fracture.RemainingActivations - 1);
+	}
+	for (FBleedRuntime& Bleed : Unit->Bleeds)
+	{
+		--Bleed.RemainingActivations;
+	}
+	Unit->Bleeds.RemoveAll([](const FBleedRuntime& Bleed)
+	{
+		return Bleed.RemainingActivations <= 0;
+	});
 }
 
 bool UBattleRuntime::ApplySecondaryDamage(const FGuid& UnitInstanceId,
@@ -797,7 +936,9 @@ bool UBattleRuntime::ApplySecondaryDamage(const FGuid& UnitInstanceId,
 			|| !Part || Part->State == EPartState::Severed
 			|| Allocation.ReceiverPartId.IsNone() || ReceiverIds.Contains(Allocation.ReceiverPartId)
 			|| Allocation.AllocatedDamage < 0
-			|| (Allocation.DamageType != EPartState::Disabled && Allocation.DamageType != EPartState::Damaged))
+			|| (Allocation.DamageType != ESecondaryDamageType::Connected
+				&& Allocation.DamageType != ESecondaryDamageType::DisabledDispersion
+				&& Allocation.DamageType != ESecondaryDamageType::DamagedDispersion))
 		{
 			return false;
 		}
@@ -812,14 +953,34 @@ bool UBattleRuntime::ApplySecondaryDamage(const FGuid& UnitInstanceId,
 		DamageResult.StartingPartId = Allocation.StartingPartId;
 		DamageResult.ReceiverPartId = Allocation.ReceiverPartId;
 		DamageResult.DamageType = Allocation.DamageType;
-		DamageResult.AllocatedDamage = Allocation.AllocatedDamage;
-		DamageResult.AppliedDamage = FMath::Min(Allocation.AllocatedDamage, Part->CurrentHP);
+		DamageResult.bProtected = Part->bProtected;
+		DamageResult.AllocatedDamage = Part->bProtected ? 0 : Allocation.AllocatedDamage;
+		DamageResult.AppliedDamage = FMath::Min(DamageResult.AllocatedDamage, Part->CurrentHP);
 		if (DamageResult.AppliedDamage > 0)
 		{
-			ChangePartHP(UnitInstanceId, Allocation.ReceiverPartId, -DamageResult.AppliedDamage);
-			ChangeTotalHP(UnitInstanceId, -DamageResult.AppliedDamage);
+			verify(ChangePartHP(UnitInstanceId, Allocation.ReceiverPartId, -DamageResult.AppliedDamage));
+			verify(ChangeTotalHP(UnitInstanceId, -DamageResult.AppliedDamage));
+			if (Part->CurrentHP == 0 && Part->State == EPartState::Normal)
+			{
+				verify(SetPartState(UnitInstanceId, Allocation.ReceiverPartId, EPartState::Disabled));
+			}
 		}
 	}
+	return true;
+}
+
+bool UBattleRuntime::SetPartProtected(const FGuid& UnitInstanceId, const FName PartId, const bool bProtected)
+{
+	FBattleUnitRuntime* Unit = FindMutableUnitRuntime(UnitInstanceId);
+	FPartRuntime* Part = Unit ? Unit->Parts.FindByPredicate([PartId](const FPartRuntime& Candidate)
+	{
+		return Candidate.PartId == PartId;
+	}) : nullptr;
+	if (!CanAcceptAction() || !Part)
+	{
+		return false;
+	}
+	Part->bProtected = bProtected;
 	return true;
 }
 
@@ -1041,28 +1202,200 @@ bool UBattleRuntime::ExecuteBasicAction(const FBattleActionRequest& Request, FAc
 	return OutResult.Failure == EBattleActionFailure::None && CommitPreparedAction(ActionId, OutResult);
 }
 
+ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecutionRequest& Request,
+	FSkillExecutionContext& OutContext, FActionCommitResult& OutCommitResult) const
+{
+	const ESkillExecutionFailure Failure = ValidateSkillRequest(*this, Request, OutContext, OutCommitResult);
+	if (Failure != ESkillExecutionFailure::None)
+	{
+		return Failure;
+	}
+
+	// 대상 하나만 복사하고 기존 적용 함수를 그대로 실행하여 검증과 실제 절단/Guard 규칙을 일치시킨다.
+	// 차례와 행동은 복사하지 않는다. 검증 객체는 준비/정산/승패 평가를 호출하지 않는다.
+	TStrongObjectPtr<UBattleRuntime> Preview(NewObject<UBattleRuntime>());
+	Preview->Phase = EBattlePhase::InProgress;
+	Preview->Enemies.Add(*FindUnitRuntime(Request.TargetUnitInstanceId));
+	OutContext.RandomAfterExecution = RandomStream;
+	const FBattleUnitRuntime* Actor = FindUnitRuntime(Request.UnitInstanceId);
+	const FBattleUnitRuntime* Target = Preview->FindUnitRuntime(Request.TargetUnitInstanceId);
+	for (int32 HitIndex = 0; HitIndex < OutContext.BodyStateResult.HitCount; ++HitIndex)
+	{
+		for (const FName PartId : OutContext.TargetPartIds)
+		{
+			FPlannedDirectTarget& Planned = OutContext.DirectTargets.AddDefaulted_GetRef();
+			FSkillDirectTargetResult& TargetResult = Planned.Result;
+			TargetResult.HitIndex = HitIndex;
+			TargetResult.TargetUnitInstanceId = Request.TargetUnitInstanceId;
+			TargetResult.TargetPartId = PartId;
+			const FPartRuntime* Part = Target->FindPart(PartId);
+			if (Target->IsDead())
+			{
+				TargetResult.Outcome = ESkillTargetOutcome::UnitDead;
+				TargetResult.Stages.Add(ESkillExecutionStage::StatusEffectCalculated);
+				continue;
+			}
+			if (Part->State == EPartState::Severed)
+			{
+				TargetResult.Outcome = ESkillTargetOutcome::Severed;
+				TargetResult.Stages.Add(ESkillExecutionStage::StatusEffectCalculated);
+				continue;
+			}
+			if (Part->bProtected)
+			{
+				TargetResult.Outcome = ESkillTargetOutcome::Protected;
+				TargetResult.Stages.Add(ESkillExecutionStage::StatusEffectCalculated);
+				continue;
+			}
+
+			const FPartDefinition* Definition = Target->Definition->FindPartDefinition(PartId);
+			float Defense;
+			float TypeMultiplier;
+			float GuardReduction;
+			if (!Target->Definition->GetPartBaseDefense(PartId, Defense)
+				|| !Target->Definition->GetPartDamageMultiplier(PartId, Request.Skill->AttackType, TypeMultiplier)
+				|| !Preview->GetGuardReduction(Request.TargetUnitInstanceId, GuardReduction))
+			{
+				return ESkillExecutionFailure::InvalidDefinition;
+			}
+			FDirectDamageInput Input;
+			Input.SkillDamage = Request.Skill->BaseDamage;
+			Input.BodyStateModifier = OutContext.BodyStateResult.DamageMultiplier;
+			// ponytail: 공격자/장비/무기 운용 공급 전 나머지 배율은 기존 기본값 1이다.
+			Input.EffectiveDefense = Defense;
+			Input.AttackTypeMultiplier = TypeMultiplier;
+			Input.GuardReduction = GuardReduction;
+			Input.TargetUnitInstanceId = Request.TargetUnitInstanceId;
+			Input.TargetPartId = PartId;
+			Input.AttackType = Request.Skill->AttackType;
+			FDirectDamageResult Damage;
+			if (!FBattleDamageCalculator::CalculateDirectDamage(Input, Damage))
+			{
+				return ESkillExecutionFailure::InvalidRequest;
+			}
+			const FPartTypeDefinition* TypeDefinition = Definition->AttackTypes.Find(Request.Skill->AttackType);
+			const int32* Accumulation = Part->TypeAccumulations.Find(Request.Skill->AttackType);
+			if (!TypeDefinition || !Accumulation)
+			{
+				return ESkillExecutionFailure::InvalidDefinition;
+			}
+			Planned.bAccumulatesDamageType = TypeDefinition->bCanDestroy;
+			if (Planned.bAccumulatesDamageType)
+			{
+				const int64 AfterDamage = static_cast<int64>(*Accumulation) + Damage.FinalDamage;
+				if (AfterDamage > MAX_int32)
+				{
+					return ESkillExecutionFailure::InvalidRequest;
+				}
+				Planned.TypeAccumulationAfterDamage = static_cast<int32>(AfterDamage);
+			}
+
+			FHitCheckInput HitInput;
+			HitInput.Accuracy = Actor->Definition->Accuracy;
+			HitInput.SkillModifier = Request.Skill->HitChanceModifier;
+			HitInput.PartStateModifier = OutContext.BodyStateResult.AccuracyModifier;
+			// ponytail: 무기 명중 보정은 P18 공급 전까지 기존 값 0이다.
+			HitInput.Evasion = Target->Definition->EvasionRate;
+			HitInput.PartEvasionModifier = Definition->PartEvasionModifier;
+			HitInput.bAlwaysHits = Request.Skill->bAlwaysHits;
+			TargetResult.HitCheckResult = ResolveDirectHit(HitInput, Request.TargetUnitInstanceId, PartId,
+				OutContext.RandomAfterExecution);
+			TargetResult.Stages.Add(ESkillExecutionStage::HitCalculated);
+			TargetResult.Outcome = TargetResult.HitCheckResult.bHit ? ESkillTargetOutcome::Hit : ESkillTargetOutcome::Miss;
+			if (!TargetResult.HitCheckResult.bHit)
+			{
+				TargetResult.Stages.Add(ESkillExecutionStage::StatusEffectCalculated);
+				continue;
+			}
+			TargetResult.DirectDamageResult = Damage;
+			Preview->ApplyDirectDamage(Damage, Planned.bAccumulatesDamageType,
+				Planned.TypeAccumulationAfterDamage, TargetResult.PartStateTransitionResult);
+			TargetResult.Stages.Add(ESkillExecutionStage::DamageCalculated);
+			TargetResult.Stages.Add(ESkillExecutionStage::PartStateCalculated);
+			if (TargetResult.PartStateTransitionResult.bTransitioned
+				&& TargetResult.PartStateTransitionResult.FinalState == EPartState::Severed)
+			{
+				TArray<FName> SeveredPartIds = {PartId};
+				SeveredPartIds.Append(TargetResult.PartStateTransitionResult.SeveredDependentPartIds);
+				for (const FName SeveredPartId : SeveredPartIds)
+				{
+					FStatusEffectApplyResult& Effect = TargetResult.StatusEffectResults.AddDefaulted_GetRef();
+					Effect.SourcePartId = SeveredPartId;
+					Effect.bBleedingApplied = Target->Definition->bCanBleed;
+				}
+			}
+			else
+			{
+				FStatusEffectApplyResult& Effect = TargetResult.StatusEffectResults.AddDefaulted_GetRef();
+				Effect.SourcePartId = PartId;
+				if (Request.Skill->AttackType == EAttackType::Blunt)
+				{
+					Effect.bFractureRolled = true;
+					Effect.FractureRoll = OutContext.RandomAfterExecution.FRand();
+					Effect.bFractureApplied = Effect.FractureRoll < Request.Skill->FractureChance;
+				}
+				if (Request.Skill->AttackType == EAttackType::Slash && Target->Definition->bCanBleed)
+				{
+					Effect.bBleedingRolled = true;
+					Effect.BleedingRoll = OutContext.RandomAfterExecution.FRand();
+					Effect.bBleedingApplied = Effect.BleedingRoll < Request.Skill->BleedingChance;
+				}
+			}
+			Preview->ApplyStatusEffects(Request.TargetUnitInstanceId, TargetResult.StatusEffectResults);
+			TargetResult.Stages.Add(ESkillExecutionStage::StatusEffectCalculated);
+			if (Request.Skill->TargetMode == ESkillTargetMode::Connected
+				&& Target->FindPart(Request.TargetPartId)->State != EPartState::Severed)
+			{
+				const FPartDefinition* Origin = Target->Definition->FindPartDefinition(Request.TargetPartId);
+				FSecondaryDamageInput SecondaryInput;
+				SecondaryInput.StartingPartId = Request.TargetPartId;
+				SecondaryInput.FinalDirectDamage = TargetResult.DirectDamageResult.FinalDamage;
+				SecondaryInput.ConnectionCoefficient = Origin->ConnectionCoefficient;
+				SecondaryInput.DamageType = ESecondaryDamageType::Connected;
+				for (const FName ReceiverPartId : Origin->ConnectedPartIds)
+				{
+					const FPartRuntime* ReceiverPart = Target->FindPart(ReceiverPartId);
+					if (ReceiverPart && ReceiverPart->State != EPartState::Severed)
+					{
+						SecondaryInput.ReceiverPartIds.Add(ReceiverPartId);
+					}
+				}
+				SecondaryInput.ReceiverPartIds.Sort(FNameLexicalLess());
+				TArray<FSecondaryDamageResult> SecondaryResults;
+				if (!FBattleDamageCalculator::CalculateSecondaryDamage(SecondaryInput, Planned.SecondaryAllocations)
+					|| !Preview->ApplySecondaryDamage(Request.TargetUnitInstanceId,
+						Planned.SecondaryAllocations, SecondaryResults))
+				{
+					return ESkillExecutionFailure::InvalidRequest;
+				}
+			}
+		}
+	}
+	return ESkillExecutionFailure::None;
+}
+
 ESkillExecutionFailure UBattleRuntime::CanExecuteSkill(const FSkillExecutionRequest& Request) const
 {
 	FSkillExecutionContext Context;
 	FActionCommitResult CommitResult;
-	return ValidateSkillRequest(*this, Request, Context, CommitResult);
+	return BuildSkillExecutionPlan(Request, Context, CommitResult);
 }
 
 bool UBattleRuntime::ExecuteSkill(const FSkillExecutionRequest& Request, FSkillExecutionResult& OutResult)
 {
 	OutResult = FSkillExecutionResult();
 	FSkillExecutionContext Context;
-	OutResult.Failure = ValidateSkillRequest(*this, Request, Context, OutResult.CommitResult);
+	OutResult.Failure = BuildSkillExecutionPlan(Request, Context, OutResult.CommitResult);
 	if (OutResult.Failure != ESkillExecutionFailure::None)
 	{
 		return false;
 	}
 	OutResult.Skill = Request.Skill;
-	OutResult.SkillId = Context.Skill->SkillId;
-	OutResult.TargetUnitInstanceId = Context.TargetUnitInstanceId;
-	OutResult.TargetPartId = Context.TargetPartId;
+	OutResult.SkillId = Request.Skill->SkillId;
+	OutResult.TargetUnitInstanceId = Request.TargetUnitInstanceId;
+	OutResult.TargetPartId = Request.TargetPartId;
+	OutResult.BodyStateResult = Context.BodyStateResult;
 	OutResult.Stages.Add(ESkillExecutionStage::DefinitionValidated);
-
 	FGuid ActionId;
 	OutResult.CommitResult.Failure = PrepareAction(Context.ActionRequest, ActionId);
 	if (OutResult.CommitResult.Failure != EBattleActionFailure::None)
@@ -1071,24 +1404,37 @@ bool UBattleRuntime::ExecuteSkill(const FSkillExecutionRequest& Request, FSkillE
 		return false;
 	}
 	OutResult.Stages.Add(ESkillExecutionStage::ActionPrepared);
-	ProcessHitCalculation(Context, RandomStream, OutResult);
-	if (OutResult.HitCheckResult.bHit)
+	for (const FPlannedDirectTarget& Planned : Context.DirectTargets)
 	{
-		ApplyDirectDamage(Context.DirectDamageResult, Context.bAccumulatesDamageType,
-			Context.TypeAccumulationAfterDamage);
-		ProcessDamageCalculation(Context, OutResult);
-		ProcessPartStateCalculation(Context, OutResult);
-		ProcessStatusEffectCalculation(Context, OutResult);
+		FSkillDirectTargetResult& TargetResult = OutResult.DirectResults.Add_GetRef(Planned.Result);
+		if (TargetResult.Outcome == ESkillTargetOutcome::Hit)
+		{
+			ApplyDirectDamage(TargetResult.DirectDamageResult, Planned.bAccumulatesDamageType,
+				Planned.TypeAccumulationAfterDamage, TargetResult.PartStateTransitionResult);
+			ApplyStatusEffects(Request.TargetUnitInstanceId, TargetResult.StatusEffectResults);
+			TArray<FSecondaryDamageResult> SecondaryResults;
+			verify(ApplySecondaryDamage(Request.TargetUnitInstanceId, Planned.SecondaryAllocations, SecondaryResults));
+			OutResult.SecondaryResults.Append(SecondaryResults);
+		}
+		OutResult.Stages.Append(TargetResult.Stages);
+	}
+	RandomStream = Context.RandomAfterExecution;
+	if (Request.Skill->TargetMode == ESkillTargetMode::Single || Request.Skill->TargetMode == ESkillTargetMode::Connected)
+	{
+		const FSkillDirectTargetResult& Origin = OutResult.DirectResults[0];
+		OutResult.HitCheckResult = Origin.HitCheckResult;
+		OutResult.DirectDamageResult = Origin.DirectDamageResult;
+		OutResult.PartStateTransitionResult = Origin.PartStateTransitionResult;
 	}
 	if (!CommitPreparedAction(ActionId, OutResult.CommitResult))
 	{
 		OutResult.Failure = ESkillExecutionFailure::ActionRejected;
 		return false;
 	}
+	OutResult.bEffectsCalculated = true;
 	OutResult.Stages.Add(ESkillExecutionStage::ActionCommitted);
 	return true;
 }
-
 bool UBattleRuntime::CommitPreparedAction(const FGuid& ActionId, FActionCommitResult& OutResult)
 {
 	OutResult = FActionCommitResult();

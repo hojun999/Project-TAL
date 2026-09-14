@@ -54,7 +54,9 @@ bool FBattleDamageCalculator::CalculateSecondaryDamage(const FSecondaryDamageInp
 	OutAllocations.Reset();
 	if (Input.FinalDirectDamage < 0 || !FMath::IsFinite(Input.ConnectionCoefficient)
 		|| Input.ConnectionCoefficient < 0.0 || Input.ConnectionCoefficient > 1.0
-		|| (Input.DamageType != EPartState::Disabled && Input.DamageType != EPartState::Damaged))
+		|| (Input.DamageType != ESecondaryDamageType::Connected
+			&& Input.DamageType != ESecondaryDamageType::DisabledDispersion
+			&& Input.DamageType != ESecondaryDamageType::DamagedDispersion))
 	{
 		return false;
 	}
