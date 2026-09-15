@@ -1,5 +1,17 @@
 # Project TAL 아키텍처
 
+## 인벤토리·장착 상태 (TAL-P16)
+
+- 상세 구현·검증·남은 작업: [TAL-P16 문서](Docs/Design/TAL-P16-Inventory-Equipment-State.md).
+- `Equipment/PartyEquipmentState.h/.cpp`의 `UPartyEquipmentState`가 파티 소유 장비와 캐릭터별 장착 상태를 단독으로 수정한다. `EquipmentStateTypes.h`는 인벤토리·캐릭터 상태·명령 결과·실패 사유를 정의한다.
+- `FPartyInventory.Equipment`는 GUID와 장비 Definition 참조를 보관한다. `FCharacterEquipmentState`는 캐릭터 GUID, 등록 시 고정한 UnitDefinition 참조, 슬롯별 장비 GUID를 보관한다. 내부 상태와 정의 참조는 `UPROPERTY`로 추적된다.
+- `CreateAndAddEquipment()`는 P15 인스턴스 생성 함수를 재사용하고, C++ `AddEquipment()`는 무효·중복 인스턴스를 거절한다. `RegisterCharacter()`는 유효한 GUID·정의를 한 번 연결하며 중복 등록으로 정의를 바꾸지 않는다.
+- `TryEquip()`은 소유·정의·클래스·슬롯·중복 검사를 통과한 뒤 슬롯만 변경한다. `AlreadyEquipped`와 `EquippedByOtherCharacter`를 구분한다. `TryUnequip()`은 슬롯 연결만 제거하며 소유 장비는 유지한다.
+- `GetInventory()`와 `GetCharacterState()`는 복사본을 반환한다. 전투 Runtime과 별개 UObject이며 GameInstance 보관·맵 전환 유지·최초 전투 ID 연결은 구현되어 있지 않다.
+- Editor/Game 빌드와 `ProjectTAL.P15.EquipmentDefinition`, `ProjectTAL.P16.PartyEquipmentState` 자동화 2개가 통과했다. 검사는 기존 `EquipmentDefinition.cpp`에 있다.
+- `/Game/Debug/BP/BP_EquipmentStateDebug`의 BeginPlay가 상태 객체 생성, 두 캐릭터 GUID 1회 저장·등록, 봉·칼 생성·소유 등록·MainHand 장착, 조회 복사본 갱신을 실행한다. 변수는 `EquipmentState`, `DolsoeEquipment`, `MusaEquipment`, `DolsoeCharacterId`, `MusaCharacterId`, `StaffInstance`, `SwordInstance` 7개다.
+- `/Game/TAL/Maps/L_For_Debug`에는 `BP_EquipmentStateDebug_C_0` 한 개가 배치되어 있다. BP Compile·BP/맵 저장 후 dirty=false를 확인했고, PIE의 두 캐릭터와 장비 GUID·정의·MainHand 대응 및 Details 화면 표시를 검증했다. 개발용 입력은 게임 초기 지급 구성이 아니다.
+
 ## 장비 데이터 (TAL-P15)
 
 - 상세 설계·검증·에디터 인계: [TAL-P15 노션 업무](https://app.notion.com/p/3b77cdeaf1ce813abf68fc954e261bdb).
