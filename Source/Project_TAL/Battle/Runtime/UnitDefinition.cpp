@@ -108,6 +108,19 @@ bool UUnitDefinition::ValidateDefinition(FString& OutError) const
 		return false;
 	};
 
+	for (const TArray<FName>* ClassIds : {&AllowedWeaponClassIds, &AllowedArmorClassIds})
+	{
+		TSet<FName> Seen;
+		for (const FName ClassId : *ClassIds)
+		{
+			if (ClassId.IsNone() || Seen.Contains(ClassId))
+			{
+				return Fail(TEXT("허용 장비 클래스 목록에는 None 또는 중복을 넣을 수 없습니다."));
+			}
+			Seen.Add(ClassId);
+		}
+	}
+
 	if (MaxTotalHP < 1 || MaxActionPoints < 0)
 	{
 		return Fail(TEXT("MaxTotalHP must be positive and MaxActionPoints must be non-negative."));
