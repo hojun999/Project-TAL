@@ -151,3 +151,14 @@
 - `BeginCurrentActivation()`은 Unit ID를 값으로 확보한 뒤 Source마다 `(int64(MaxHP) * 3 + 99) / 100`의 피해를 Total HP에만 적용한다. 시작 효과 뒤 승패를 평가하고 사망자는 false·빈 ID·라운드 0을 반환하며 다음 차례를 자동 시작하지 않는다.
 - 정상 차례 종료마다 골절·출혈 횟수를 한 번 줄이고 출혈 0은 제거한다. 같은 차례의 여러 행동마다 줄이지 않는다. `FinishBattle()`에서 양 진영의 상태를 정리하고 Stage 상태로 내보내지 않는다.
 - 비절단 사용 부위 중 활성 골절이 하나 이상이면 P12 보정에 ×0.9/-5를 행동당 한 번 합친다. `FBodyStateModifierResult::DamageMultiplier`는 double로 저장하여 기본 피해 100의 골절 결과가 90이 되도록 한다. 기존 테스트에 P13을 추가했고 새 코드 파일·콘텐츠 자산은 없다.
+
+### 프로토타입 적 AI와 기술 모방 (TAL-P14)
+
+- 상세 설계·검증·에디터 인계: [TAL-P14](Docs/Design/TAL-P14.md).
+- `Battle/AI/BattleAITypes.h`의 `FAIActionDefinition`은 자체 스킬·모방 Source, 스킬 참조, 기본 Weight와 남은 사용 부위 수별 `RemainingUsagePartCountWeights`를 정의한다. `UUnitDefinition::AIActionOptions`가 소유하고 사용 부위 ID·스킬·재정의 키를 검증한다. 0 이하 Weight는 정의에 허용하되 실행 후보에서 제외한다.
+- `UBattleRuntime::RecordedPlayerAttacks`는 전투 공용 `FRecordedPlayerAttack` 배열이다. Ally 공격 실행·정산 성공 후 정의 객체별 허용 공격 값과 마지막 예정 Hit 수를 추가·갱신한다. 원본 참조는 동일성·식별용이며 모방 계산은 저장값을 읽는다. 목록은 UPROPERTY로 추적하고 Stage에 내보내지 않는다. Reset은 private, 새 전투는 새 Runtime을 사용한다.
+- `RunEnemyActivation()`은 외부 차례 시작 성공 뒤 현재 적 ID·라운드로 요청한다. `BattleRuntime.cpp` 내부 `FindValidAITargets()`가 기존 `ValidateSkillRequest()`를 재사용해 후보·대상·부위를 찾는다. 별도 AI 객체·Actor·StateTree는 없다.
+- 후보 검사에는 난수를 쓰지 않는다. 선택은 행동 Weight→모방일 때 기록 균등 선택→유효 생존 Ally→유효 부위 순이다. 정의·기록·아군 배열 순서와 부위 ID 사전순을 사용한다. 명시 Override 0은 기본 Weight로 되돌리지 않으며 모방 기록 수는 행동 Weight를 늘리지 않는다.
+- 기존 공개 Skill 요청과 API를 유지하고 내부 `ExecuteSkillInternal()`·공통 Context에서 모방 허용 값을 공급한다. BaseDamage×0.8과 기록된 예정 Hit 수를 사용하며 모방 자신의 머리 P12/P13 보정을 적용한다. AP 비용 0·스킬 명중 보정 0·필중 false로 실행하고 플레이어 AP·사용 부위·장비·운용·몸 상태를 복사하지 않는다.
+- 후보가 없으면 기존 Wait를 실행한다. 성공 공격·Wait의 종료는 P06에 맡기며 유효 차례의 실행 거절·Weight 합계 상한 초과는 기존 EndActivation으로 끝낸다. `FAIActionDecision`이 공격자·선택 스킬·모방 원본·대상·Roll과 기존 정산 결과를 반환한다.
+- 기존 `PartStateResolver.cpp` 자동화에 P14를 추가했다. Editor 빌드·통합 자동화·프로젝트 Blueprint 로드와 컴파일을 통과했다. 실제 장산범 자산·맵 AI 연결·PIE는 P24 콘텐츠 인계다.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Battle/AI/BattleAITypes.h"
 #include "Battle/Actions/BattleActionTypes.h"
 #include "BattleRuntimeTypes.h"
 #include "BattleSessionTypes.h"
@@ -37,6 +38,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Skill Execution")
 	bool ExecuteSkill(const FSkillExecutionRequest& Request, FSkillExecutionResult& OutResult);
+
+	UFUNCTION(BlueprintCallable, Category = "Battle AI")
+	bool RunEnemyActivation(const FGuid& UnitInstanceId, int32 ExpectedRoundNumber, FAIActionDecision& OutDecision);
 
 	// P07이 모든 요청 검증을 끝낸 뒤 동기 실행 안에서 준비와 정산을 짝지어 호출한다.
 	EBattleActionFailure PrepareAction(const FBattleActionRequest& Request, FGuid& OutActionId);
@@ -101,6 +105,7 @@ public:
 	const FBattleUnitRuntime* FindUnitRuntime(const FGuid& UnitInstanceId) const;
 	const TArray<FBattleUnitRuntime>& GetAllies() const { return Allies; }
 	const TArray<FBattleUnitRuntime>& GetEnemies() const { return Enemies; }
+	const TArray<FRecordedPlayerAttack>& GetRecordedPlayerAttacks() const { return RecordedPlayerAttacks; }
 
 private:
 	UPROPERTY()
@@ -119,6 +124,9 @@ private:
 	TArray<FBattleUnitRuntime> Enemies;
 
 	UPROPERTY()
+	TArray<FRecordedPlayerAttack> RecordedPlayerAttacks;
+
+	UPROPERTY()
 	FBattleRoundState RoundState;
 
 	FRandomStream RandomStream;
@@ -130,7 +138,13 @@ private:
 	EBattleActionFailure PrepareValidatedAction(const FBattleActionRequest& Request, FGuid& OutActionId);
 	bool CompleteCurrentActivation(const FGuid& ExpectedUnitInstanceId, int32 ExpectedRoundNumber);
 	ESkillExecutionFailure BuildSkillExecutionPlan(const FSkillExecutionRequest& Request,
-		FSkillExecutionContext& OutContext, FActionCommitResult& OutCommitResult) const;
+		FSkillExecutionContext& OutContext, FActionCommitResult& OutCommitResult,
+		const FRecordedPlayerAttack* MimicRecord = nullptr) const;
+	bool ExecuteMimickedSkill(const FSkillExecutionRequest& Request, const FRecordedPlayerAttack& Record,
+		FSkillExecutionResult& OutResult);
+	bool ExecuteSkillInternal(const FSkillExecutionRequest& Request, FSkillExecutionResult& OutResult,
+		const FRecordedPlayerAttack* MimicRecord);
+	void RecordPlayerAttack(USkillDefinition* Skill, int32 HitCount);
 	void ApplyDirectDamage(const FDirectDamageResult& Damage, bool bAccumulatesType,
 		int32 TypeAccumulationAfterDamage, FPartStateTransitionResult& OutTransition);
 	void EvaluatePartStateAfterDirectDamage(const FGuid& UnitInstanceId, FName PartId,

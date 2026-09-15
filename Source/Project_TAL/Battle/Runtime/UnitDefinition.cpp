@@ -1,5 +1,7 @@
 #include "UnitDefinition.h"
 
+#include "Battle/Skills/SkillDefinition.h"
+
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
 #endif
@@ -124,6 +126,31 @@ bool UUnitDefinition::ValidateDefinition(FString& OutError) const
 		|| !IsNonNegativeFinite(EvasionRate) || !IsNonNegativeFinite(Defense))
 	{
 		return Fail(TEXT("Speed, Accuracy, EvasionRate, and Defense must be finite and non-negative."));
+	}
+	for (int32 Index = 0; Index < AIActionOptions.Num(); ++Index)
+	{
+		const FAIActionDefinition& Action = AIActionOptions[Index];
+		FString SkillError;
+		if ((Action.Source != EAIActionSource::OwnSkill && Action.Source != EAIActionSource::Mimic)
+			|| !Action.Skill || !Action.Skill->ValidateDefinition(SkillError))
+		{
+			return Fail(FString::Printf(TEXT("AIActionOptions[%d] requires a valid Source and Skill."), Index));
+		}
+		for (const FName UsagePartId : Action.Skill->UsageParts.PartIds)
+		{
+			if (!FindPartDefinition(UsagePartId))
+			{
+				return Fail(FString::Printf(TEXT("AIActionOptions[%d] Skill usage PartId=%s is missing."),
+					Index, *UsagePartId.ToString()));
+			}
+		}
+		for (const TPair<int32, int32>& Override : Action.RemainingUsagePartCountWeights)
+		{
+			if (Override.Key < 1 || Override.Key > Action.Skill->UsageParts.PartIds.Num())
+			{
+				return Fail(FString::Printf(TEXT("AIActionOptions[%d] remaining-part Weight keys must be within the Skill usage-part count."), Index));
+			}
+		}
 	}
 	if (AttackTypeMultipliers.Num() != 2 || !AttackTypeMultipliers.Contains(EAttackType::Blunt)
 		|| !AttackTypeMultipliers.Contains(EAttackType::Slash))
