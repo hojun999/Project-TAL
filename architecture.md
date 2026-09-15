@@ -1,5 +1,14 @@
 # Project TAL 아키텍처
 
+## 무기 운용 계산 (TAL-P17)
+
+- 상세 설계·검증·인계: [TAL-P17 문서](Docs/Design/TAL-P17-Weapon-Operation.md).
+- `Battle/Equipment/WeaponOperationResolver.h/.cpp`의 일반 C++ `FWeaponOperationResolver`는 Profile과 유닛의 정의·부위 Runtime을 읽어 Normal → Minimum → Alternative 순으로 운용을 판정한다. 절단만 부위 개수에서 제외하며 잘못된 활성 ID는 오류, 양팔 절단은 정상 Unavailable 결과다.
+- `FWeaponOperationResult`는 상태·선택 부위 ID·피해 배율·명중 보정만 반환한다. 객체나 실행 상태를 보관하지 않는다. Blueprint 공개 API는 없다.
+- `FWeaponOperationProfile::Validate()`를 Definition 검증과 Resolver가 함께 사용한다. 기존 필드·검증 규칙을 유지하며 비활성 Alternative 잔여값은 무시한다.
+- `SkillExecutionTypes.h`에서 선언하고 `BattleRuntime.cpp`에서 구현한 `CalculateBodyStateModifiers()`가 지정한 비절단 부위의 최악 상태·골절 보정을 한 번 계산한다. 기존 스킬 검증은 UsageParts를 전달하며 최소 개수·타격 수·모방 정책은 호출부가 유지한다.
+- P17 자동화는 선택 운용 팔을 이 공통 함수에 전달하고 P09의 운용·몸 상태 입력을 결합한다. 현재 실제 스킬 실행에는 장착 Profile 공급과 무기 운용 결과 연결이 없으며 기존 Snapshot은 `bIsSet`만 가진다.
+
 ## 인벤토리·장착 상태 (TAL-P16)
 
 - 상세 구현·검증·남은 작업: [TAL-P16 문서](Docs/Design/TAL-P16-Inventory-Equipment-State.md).

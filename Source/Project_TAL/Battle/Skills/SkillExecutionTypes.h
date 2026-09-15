@@ -109,6 +109,12 @@ struct PROJECT_TAL_API FBodyStateModifierResult
 	int32 HitCount = 1;
 };
 
+struct FBattleUnitRuntime;
+
+// 검증된 스킬과 지정 부위의 보정만 계산한다. 최소 개수와 타격 수 정책은 호출자가 소유한다.
+PROJECT_TAL_API bool CalculateBodyStateModifiers(const FBattleUnitRuntime& Unit, const USkillDefinition& Skill,
+	TConstArrayView<FName> PartIds, FBodyStateModifierResult& OutResult);
+
 USTRUCT(BlueprintType)
 struct PROJECT_TAL_API FStatusEffectApplyResult
 {

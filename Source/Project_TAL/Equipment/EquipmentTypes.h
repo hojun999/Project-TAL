@@ -57,6 +57,8 @@ struct PROJECT_TAL_API FWeaponOperationProfile
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Operation", meta = (EditCondition = "bAlternativeAllowed", EditConditionHides))
 	float AlternativeAccuracyModifier = 0.0f;
+
+	bool Validate(FString& OutError) const;
 };
 
 USTRUCT(BlueprintType)

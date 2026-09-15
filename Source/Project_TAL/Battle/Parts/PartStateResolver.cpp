@@ -27,6 +27,8 @@ EPartState FPartStateResolver::Resolve(const FPartStateTransitionInput& Input)
 #include "Battle/Runtime/BattleRuntime.h"
 #include "Battle/Runtime/UnitDefinition.h"
 #include "Battle/Skills/SkillDefinition.h"
+#include "Battle/Equipment/WeaponOperationResolver.h"
+#include "Equipment/EquipmentTypes.h"
 #include "Misc/AutomationTest.h"
 #include <limits>
 
@@ -1157,6 +1159,125 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("P14 Weight overflow 거절"), Runtime->RunEnemyActivation(EnemyId, RoundNumber, P14Decision));
 	TestTrue(TEXT("P14 Weight overflow 차례 종료"), P14Decision.BasicActionResult.bActivationEnded);
 	TestFalse(TEXT("P14 Weight overflow 반복 행동 방지"), Runtime->CanUnitAct(EnemyId));
+
+	// P17: 양팔 상태 16조합을 봉·칼에 각각 적용한다. 전투 Snapshot 연결은 P18이다.
+	for (const bool bSword : {false, true})
+	{
+		const FName RightId(bSword ? TEXT("m_arm_right") : TEXT("d_arm_right"));
+		const FName LeftId(bSword ? TEXT("m_arm_left") : TEXT("d_arm_left"));
+		UUnitDefinition* OperationUnit = MakeUnit(RightId, 100, 200, 1.0f);
+		OperationUnit->Parts.Add(MakePart(LeftId, 100));
+		FBattleUnitRuntime Operator;
+		Operator.Definition = OperationUnit;
+		for (const FName Id : {RightId, LeftId})
+		{
+			FPartRuntime& Part = Operator.Parts.AddDefaulted_GetRef();
+			Part.PartId = Id;
+			Part.CurrentHP = 100;
+		}
+		FWeaponOperationProfile Profile;
+		Profile.PrimaryPartIds = {RightId};
+		Profile.bAlternativeAllowed = !bSword;
+		Profile.AlternativePartIds = {LeftId};
+		Profile.AlternativeDamageMultiplier = 0.6f;
+		Profile.AlternativeAccuracyModifier = -15.0f;
+		if (bSword)
+		{
+			Profile.PrimaryPartIds.Add(LeftId);
+			Profile.NormalRequiredPartCount = 2;
+			Profile.MinimumDamageMultiplier = 0.6f;
+			Profile.MinimumAccuracyModifier = -10.0f;
+			Profile.AlternativePartIds = {TEXT("d_arm_left")}; // 비활성 잔여 ID는 무시한다.
+		}
+		FWeaponOperationResult Operation;
+		FString OperationError;
+		for (int32 RightState = 0; RightState < 4; ++RightState)
+		{
+			for (int32 LeftState = 0; LeftState < 4; ++LeftState)
+			{
+				Operator.Parts[0].State = static_cast<EPartState>(RightState);
+				Operator.Parts[1].State = static_cast<EPartState>(LeftState);
+				const FString Case = FString::Printf(TEXT("P17 %s 오른팔%d 왼팔%d"), bSword ? TEXT("칼") : TEXT("봉"), RightState, LeftState);
+				if (!TestTrue(Case, FWeaponOperationResolver::Resolve(Profile, Operator, Operation, OperationError)))
+				{
+					return false;
+				}
+				const bool bRight = RightState != 3;
+				const bool bLeft = LeftState != 3;
+				const EWeaponOperationState Expected = bSword
+					? (bRight && bLeft ? EWeaponOperationState::Normal : (bRight || bLeft ? EWeaponOperationState::Minimum : EWeaponOperationState::Unavailable))
+					: (bRight ? EWeaponOperationState::Normal : (bLeft ? EWeaponOperationState::Alternative : EWeaponOperationState::Unavailable));
+				TestEqual(Case + TEXT(" 운용 상태"), static_cast<uint8>(Operation.State), static_cast<uint8>(Expected));
+				TArray<FName> ExpectedParts;
+				if (bRight) ExpectedParts.Add(RightId);
+				if (bLeft && (bSword || !bRight)) ExpectedParts.Add(LeftId);
+				TestTrue(Case + TEXT(" 선택 부위·순서"), Operation.PartIds == ExpectedParts);
+				const bool bReduced = Expected == EWeaponOperationState::Minimum || Expected == EWeaponOperationState::Alternative;
+				TestTrue(Case + TEXT(" 피해 보정"), FMath::IsNearlyEqual(Operation.DamageMultiplier, bReduced ? 0.6 : 1.0, 0.000001));
+				TestEqual(Case + TEXT(" 명중 보정"), Operation.AccuracyModifier, bReduced ? (bSword ? -10.0f : -15.0f) : 0.0f);
+				TestTrue(Case + TEXT(" 원본 유지"), Operator.Parts[0].State == static_cast<EPartState>(RightState)
+					&& Operator.Parts[1].State == static_cast<EPartState>(LeftState)
+					&& Operator.Parts[0].CurrentHP == 100 && Profile.PrimaryPartIds[0] == RightId && OperationError.IsEmpty());
+			}
+		}
+
+		USkillDefinition* OperationSkill = MakeSkill(RightId, EAttackType::Blunt, 100.0f);
+		Operator.Parts[0].State = EPartState::Severed;
+		Operator.Parts[1].State = EPartState::Damaged;
+		TestTrue(TEXT("P17 축소·대체 계산"), FWeaponOperationResolver::Resolve(Profile, Operator, Operation, OperationError));
+		FBodyStateModifierResult Body;
+		TestTrue(TEXT("P17 기존 고정 오른팔 대신 선택 왼팔"), CalculateBodyStateModifiers(Operator, *OperationSkill, Operation.PartIds, Body));
+		TestEqual(TEXT("P17 왼팔 손상 보정"), Body.DamageMultiplier, 0.5);
+		TestEqual(TEXT("P17 손상 명중"), Body.AccuracyModifier, -20.0f);
+		TestEqual(TEXT("P17 보정 원인 왼팔"), Body.SourcePartId, LeftId);
+		FDirectDamageInput DamageInput;
+		DamageInput.SkillDamage = 100.0;
+		DamageInput.WeaponOperationModifier = Operation.DamageMultiplier;
+		DamageInput.BodyStateModifier = Body.DamageMultiplier;
+		FDirectDamageResult DamageResult;
+		TestTrue(TEXT("P17 기존 P09 계산"), FBattleDamageCalculator::CalculateDirectDamage(DamageInput, DamageResult));
+		TestTrue(TEXT("P17 운용 단계 60"), FMath::IsNearlyEqual(DamageResult.AfterWeaponOperationModifier, 60.0, 0.00001));
+		TestEqual(TEXT("P17 운용·손상 한 번씩 적용 30"), DamageResult.FinalDamage, 30);
+		Operator.Parts[1].Fracture.RemainingActivations = 2;
+		TestTrue(TEXT("P17 선택 팔 골절"), CalculateBodyStateModifiers(Operator, *OperationSkill, Operation.PartIds, Body));
+		DamageInput.EquipmentModifier = 2.0;
+		DamageInput.BodyStateModifier = Body.DamageMultiplier;
+		TestTrue(TEXT("P17 장비·운용·몸 상태·골절 결합"), FBattleDamageCalculator::CalculateDirectDamage(DamageInput, DamageResult));
+		TestEqual(TEXT("P17 장비 단계 200"), DamageResult.AfterEquipmentModifier, 200.0);
+		TestEqual(TEXT("P17 골절 포함 최종 54"), DamageResult.FinalDamage, 54);
+		TestEqual(TEXT("P17 운용과 몸 상태 명중 별도 합산"), Operation.AccuracyModifier + Body.AccuracyModifier, bSword ? -35.0f : -40.0f);
+
+		Operator.Parts[0].State = EPartState::Normal;
+		TestTrue(TEXT("P17 양팔 재계산"), FWeaponOperationResolver::Resolve(Profile, Operator, Operation, OperationError));
+		TestTrue(TEXT("P17 선택 부위만 몸 상태에 반영"), CalculateBodyStateModifiers(Operator, *OperationSkill, Operation.PartIds, Body));
+		TestTrue(TEXT("P17 봉 반대팔 손상·골절 무시 / 칼 최악 상태 한 번"), FMath::IsNearlyEqual(Body.DamageMultiplier, bSword ? 0.45 : 1.0));
+		Operator.Parts[0].Fracture.RemainingActivations = 2;
+		TestTrue(TEXT("P17 양팔 골절 보정"), CalculateBodyStateModifiers(Operator, *OperationSkill, Operation.PartIds, Body));
+		TestTrue(TEXT("P17 복수 골절도 한 번"), FMath::IsNearlyEqual(Body.DamageMultiplier, bSword ? 0.45 : 0.9));
+		Operator.Parts[0].State = EPartState::Disabled;
+		Operator.Parts[0].Fracture.RemainingActivations = 0;
+		Operator.Parts[1].State = EPartState::Severed;
+		TestTrue(TEXT("P17 무력화 운용"), FWeaponOperationResolver::Resolve(Profile, Operator, Operation, OperationError));
+		TestTrue(TEXT("P17 무력화 보정"), CalculateBodyStateModifiers(Operator, *OperationSkill, Operation.PartIds, Body));
+		TestEqual(TEXT("P17 기본 무력화"), Body.DamageMultiplier, 0.75);
+		OperationSkill->bOverrideBodyStatePenalties = true;
+		OperationSkill->DisabledPenalty = {0.8f, -8.0f};
+		TestTrue(TEXT("P17 기존 스킬 재정의 사용"), CalculateBodyStateModifiers(Operator, *OperationSkill, Operation.PartIds, Body));
+		TestTrue(TEXT("P17 무력화 재정의"), FMath::IsNearlyEqual(Body.DamageMultiplier, 0.8, 0.000001));
+		TestEqual(TEXT("P17 타격 정책 미적용"), Body.HitCount, 1);
+
+		FWeaponOperationProfile InvalidProfile = Profile;
+		InvalidProfile.PrimaryPartIds.Add(RightId);
+		TestFalse(TEXT("P17 중복 Profile 거절"), FWeaponOperationResolver::Resolve(InvalidProfile, Operator, Operation, OperationError));
+		TestTrue(TEXT("P17 실패 출력 초기화"), Operation.State == EWeaponOperationState::Unavailable && Operation.PartIds.IsEmpty() && !OperationError.IsEmpty());
+		InvalidProfile = Profile;
+		InvalidProfile.PrimaryPartIds[0] = TEXT("UnknownPart");
+		TestFalse(TEXT("P17 없는 ID를 절단으로 숨기지 않음"), FWeaponOperationResolver::Resolve(InvalidProfile, Operator, Operation, OperationError));
+		Operator.Parts.RemoveAt(0);
+		TestFalse(TEXT("P17 Runtime 부위 누락"), FWeaponOperationResolver::Resolve(Profile, Operator, Operation, OperationError));
+		TestFalse(TEXT("P17 몸 상태 부위 누락"), CalculateBodyStateModifiers(Operator, *OperationSkill, Profile.PrimaryPartIds, Body));
+		TestTrue(TEXT("P17 몸 상태 실패 출력 초기화"), Body.SourcePartId.IsNone() && Body.RemainingPartCount == 0);
+	}
 	return true;
 }
 #endif

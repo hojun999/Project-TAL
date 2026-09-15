@@ -61,23 +61,35 @@ bool UEquipmentDefinition::ValidateDefinition(FString& OutError) const
 	{
 		return Fail(TEXT("무기는 MainHand와 WeaponClassId, 유효한 AttackType과 보정값이 필요합니다."));
 	}
-	const FWeaponOperationProfile& Profile = WeaponData.OperationProfile;
-	if (!HasValidPartIds(Profile.PrimaryPartIds)
-		|| Profile.MinimumRequiredPartCount < 1
-		|| Profile.NormalRequiredPartCount < Profile.MinimumRequiredPartCount
-		|| Profile.NormalRequiredPartCount > Profile.PrimaryPartIds.Num()
-		|| !IsValidEquipmentMagnitude(Profile.MinimumDamageMultiplier)
-		|| !FMath::IsFinite(Profile.MinimumAccuracyModifier))
+	FString ProfileError;
+	if (!WeaponData.OperationProfile.Validate(ProfileError))
 	{
-		return Fail(TEXT("주 운용 부위는 None/중복 없이 최소 개수 >= 1, 최소 <= 정상 <= 부위 수여야 하며 보정값이 유효해야 합니다."));
+		return Fail(*ProfileError);
 	}
-	if (Profile.bAlternativeAllowed
-		&& (!HasValidPartIds(Profile.AlternativePartIds)
-			|| Profile.AlternativePartIds.Num() < Profile.MinimumRequiredPartCount
-			|| !IsValidEquipmentMagnitude(Profile.AlternativeDamageMultiplier)
-			|| !FMath::IsFinite(Profile.AlternativeAccuracyModifier)))
+	return true;
+}
+
+bool FWeaponOperationProfile::Validate(FString& OutError) const
+{
+	OutError.Reset();
+	if (!HasValidPartIds(PrimaryPartIds)
+		|| MinimumRequiredPartCount < 1
+		|| NormalRequiredPartCount < MinimumRequiredPartCount
+		|| NormalRequiredPartCount > PrimaryPartIds.Num()
+		|| !IsValidEquipmentMagnitude(MinimumDamageMultiplier)
+		|| !FMath::IsFinite(MinimumAccuracyModifier))
 	{
-		return Fail(TEXT("대체 운용 부위는 None/중복 없이 최소 개수 이상이어야 하며 보정값이 유효해야 합니다."));
+		OutError = TEXT("주 운용 부위는 None/중복 없이 최소 개수 >= 1, 최소 <= 정상 <= 부위 수여야 하며 보정값이 유효해야 합니다.");
+		return false;
+	}
+	if (bAlternativeAllowed
+		&& (!HasValidPartIds(AlternativePartIds)
+			|| AlternativePartIds.Num() < MinimumRequiredPartCount
+			|| !IsValidEquipmentMagnitude(AlternativeDamageMultiplier)
+			|| !FMath::IsFinite(AlternativeAccuracyModifier)))
+	{
+		OutError = TEXT("대체 운용 부위는 None/중복 없이 최소 개수 이상이어야 하며 보정값이 유효해야 합니다.");
+		return false;
 	}
 	return true;
 }

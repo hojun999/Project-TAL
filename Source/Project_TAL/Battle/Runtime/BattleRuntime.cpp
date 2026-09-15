@@ -31,6 +31,48 @@ struct FSkillExecutionContext
 	FRandomStream RandomAfterExecution;
 };
 
+bool CalculateBodyStateModifiers(const FBattleUnitRuntime& Unit, const USkillDefinition& Skill,
+	TConstArrayView<FName> PartIds, FBodyStateModifierResult& OutResult)
+{
+	OutResult = FBodyStateModifierResult();
+	FBodyStateModifierResult Result;
+	bool bHasFracture = false;
+	for (const FName PartId : PartIds)
+	{
+		const FPartRuntime* Part = Unit.FindPart(PartId);
+		if (!Part)
+		{
+			return false;
+		}
+		if (Part->State != EPartState::Severed)
+		{
+			++Result.RemainingPartCount;
+			bHasFracture |= Part->Fracture.RemainingActivations > 0;
+			if (Result.SourcePartId.IsNone() || Part->State > Result.WorstState)
+			{
+				Result.WorstState = Part->State;
+				Result.SourcePartId = PartId;
+			}
+		}
+	}
+	if (Result.WorstState == EPartState::Disabled || Result.WorstState == EPartState::Damaged)
+	{
+		const bool bDamaged = Result.WorstState == EPartState::Damaged;
+		const FPartStatePenalty Penalty = Skill.bOverrideBodyStatePenalties
+			? (bDamaged ? Skill.DamagedPenalty : Skill.DisabledPenalty)
+			: (bDamaged ? FPartStatePenalty{0.50f, -20.0f} : FPartStatePenalty{0.75f, -10.0f});
+		Result.DamageMultiplier = Penalty.DamageMultiplier;
+		Result.AccuracyModifier = Penalty.AccuracyModifier;
+	}
+	if (bHasFracture)
+	{
+		Result.DamageMultiplier *= 0.9;
+		Result.AccuracyModifier -= 5.0f;
+	}
+	OutResult = Result;
+	return true;
+}
+
 namespace
 {
 	struct FHitCheckInput
@@ -115,31 +157,11 @@ namespace
 			return ESkillExecutionFailure::InvalidDefinition;
 		}
 		FBodyStateModifierResult& BodyState = OutContext.BodyStateResult;
-		bool bHasFracture = false;
-		for (const FName PartId : Request.Skill->UsageParts.PartIds)
-		{
-			const FPartRuntime* Part = Unit->FindPart(PartId);
-			if (!Part)
-			{
-				return ESkillExecutionFailure::UsagePartsUnavailable;
-			}
-			if (Part->State != EPartState::Severed)
-			{
-				++BodyState.RemainingPartCount;
-				bHasFracture |= Part->Fracture.RemainingActivations > 0;
-				if (BodyState.SourcePartId.IsNone() || Part->State > BodyState.WorstState)
-				{
-					BodyState.WorstState = Part->State;
-					BodyState.SourcePartId = PartId;
-				}
-			}
-			else if (!Request.Skill->UsageParts.bAllowPartialUsage)
-			{
-				return ESkillExecutionFailure::UsagePartsUnavailable;
-			}
-		}
-		if (Request.Skill->UsageParts.bAllowPartialUsage
-			&& BodyState.RemainingPartCount < Request.Skill->UsageParts.MinimumRemainingCount)
+		if (!CalculateBodyStateModifiers(*Unit, *Request.Skill, Request.Skill->UsageParts.PartIds, BodyState)
+			|| (!Request.Skill->UsageParts.bAllowPartialUsage
+				&& BodyState.RemainingPartCount != Request.Skill->UsageParts.PartIds.Num())
+			|| (Request.Skill->UsageParts.bAllowPartialUsage
+				&& BodyState.RemainingPartCount < Request.Skill->UsageParts.MinimumRemainingCount))
 		{
 			return ESkillExecutionFailure::UsagePartsUnavailable;
 		}
@@ -148,21 +170,6 @@ namespace
 		{
 			BodyState.HitCount = MimicRecord->HitCount;
 		}
-		if (BodyState.WorstState == EPartState::Disabled || BodyState.WorstState == EPartState::Damaged)
-		{
-			const bool bDamaged = BodyState.WorstState == EPartState::Damaged;
-			const FPartStatePenalty Penalty = Request.Skill->bOverrideBodyStatePenalties
-				? (bDamaged ? Request.Skill->DamagedPenalty : Request.Skill->DisabledPenalty)
-				: (bDamaged ? FPartStatePenalty{0.50f, -20.0f} : FPartStatePenalty{0.75f, -10.0f});
-			BodyState.DamageMultiplier = Penalty.DamageMultiplier;
-			BodyState.AccuracyModifier = Penalty.AccuracyModifier;
-		}
-		if (bHasFracture)
-		{
-			BodyState.DamageMultiplier *= 0.9;
-			BodyState.AccuracyModifier -= 5.0f;
-		}
-
 		const FBattleUnitRuntime* Target = Runtime.FindUnitRuntime(Request.TargetUnitInstanceId);
 		if (!Target || !Target->Definition || Target->IsDead() || Target->SlotId.Side == Unit->SlotId.Side)
 		{
