@@ -843,6 +843,320 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("P13 전투 종료 상태 조회"), Runtime->GetUnitRuntime(EnemyId, UnitView));
 	TestTrue(TEXT("P13 전투 종료 출혈 정리"), UnitView.Bleeds.IsEmpty());
 	TestEqual(TEXT("P13 전투 종료 골절 정리"), UnitView.Parts[0].Fracture.RemainingActivations, 0);
+
+	// P14: 비활성 Weight는 정의에 남길 수 있고 런타임 후보에서만 제외한다.
+	Ally = MakeUnit(HandId, 10000, 10000, 100.0f);
+	Ally->Accuracy = 100.0f;
+	Ally->Parts.Add(MakePart(OtherHandId, 10000));
+	Enemy = MakeUnit(RootId, 10000, 10000, 0.0f);
+	Enemy->bUsesActionPoints = false;
+	Enemy->MaxActionPoints = 0;
+	Enemy->InitialActionPoints = 0;
+	Enemy->Accuracy = 100.0f;
+	USkillDefinition* MimicSkill = MakeSkill(RootId, EAttackType::Blunt, 999.0f);
+	MimicSkill->HitChanceModifier = 99.0f;
+	MimicSkill->bAlwaysHits = true;
+	MimicSkill->bOverrideBodyStatePenalties = true;
+	MimicSkill->DisabledPenalty = {0.75f, -1.0f};
+	MimicSkill->DamagedPenalty = {0.50f, -2.0f};
+	FAIActionDefinition MimicAction;
+	MimicAction.Source = EAIActionSource::Mimic;
+	MimicAction.Skill = MimicSkill;
+	MimicAction.Weight = 20;
+	Enemy->AIActionOptions.Add(MimicAction);
+	FString P14Error;
+	TestTrue(TEXT("P14 AI 정의 유효"), Enemy->ValidateDefinition(P14Error));
+	Enemy->AIActionOptions[0].Weight = 0;
+	TestTrue(TEXT("P14 Weight 0 비활성 허용"), Enemy->ValidateDefinition(P14Error));
+	Enemy->AIActionOptions[0].Weight = -1;
+	TestTrue(TEXT("P14 음수 Weight 비활성 허용"), Enemy->ValidateDefinition(P14Error));
+	Enemy->AIActionOptions[0].Weight = 20;
+	Enemy->AIActionOptions[0].RemainingUsagePartCountWeights.Add(1, 0);
+	TestTrue(TEXT("P14 명시 Override 0 비활성 허용"), Enemy->ValidateDefinition(P14Error));
+	Enemy->AIActionOptions[0].RemainingUsagePartCountWeights.Add(2, 1);
+	TestFalse(TEXT("P14 사용 부위 수 밖 Weight 키 거절"), Enemy->ValidateDefinition(P14Error));
+	Enemy->AIActionOptions[0].RemainingUsagePartCountWeights.Reset();
+
+	// 마지막 사용 예정 타격 수 2를 같은 정의 위치에서 1로 갱신하고 모방한다.
+	USkillDefinition* RecordedSkill = MakeSkill(HandId, EAttackType::Slash, 100.0f);
+	RecordedSkill->UsageParts.PartIds.Add(OtherHandId);
+	RecordedSkill->UsageParts.bAllowPartialUsage = true;
+	RecordedSkill->UsageParts.MinimumRemainingCount = 1;
+	RecordedSkill->UsageParts.bUseRemainingPartCountAsHitCount = true;
+	RecordedSkill->HitChanceModifier = -100.0f;
+	RecordedSkill->bAlwaysHits = true;
+	RecordedSkill->bEndsActivation = false;
+	const int32 P14Seed = 43;
+	Runtime = StartRuntime(Ally, Enemy, P14Seed, AllyId, EnemyId);
+	if (!TestNotNull(TEXT("P14 모방 전투 시작"), Runtime)
+		|| !TestTrue(TEXT("P14 플레이어 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber)))
+	{
+		return false;
+	}
+	TestTrue(TEXT("P14 모방 머리 손상 준비"), Runtime->SetPartState(EnemyId, RootId, EPartState::Damaged));
+	FSkillExecutionResult P14PlayerResult;
+	TestTrue(TEXT("P14 두 팔 공격 기록"), Execute(Runtime, RecordedSkill, AllyId, RoundNumber,
+		EnemyId, RootId, P14PlayerResult));
+	if (!TestEqual(TEXT("P14 첫 기록 한 건"), Runtime->GetRecordedPlayerAttacks().Num(), 1))
+	{
+		return false;
+	}
+	TestEqual(TEXT("P14 예정 타격 수 2 기록"), Runtime->GetRecordedPlayerAttacks()[0].HitCount, 2);
+	TestTrue(TEXT("P14 플레이어 한 팔 절단"), Runtime->SetPartState(AllyId, OtherHandId, EPartState::Severed));
+	TestTrue(TEXT("P14 같은 스킬 한 팔 재사용"), Execute(Runtime, RecordedSkill, AllyId, RoundNumber,
+		EnemyId, RootId, P14PlayerResult));
+	TestEqual(TEXT("P14 같은 정의 한 건 유지"), Runtime->GetRecordedPlayerAttacks().Num(), 1);
+	TestEqual(TEXT("P14 예정 타격 수 1 갱신"), Runtime->GetRecordedPlayerAttacks()[0].HitCount, 1);
+	FBattleActionRequest P14EndRequest;
+	P14EndRequest.UnitInstanceId = AllyId;
+	P14EndRequest.ExpectedRoundNumber = RoundNumber;
+	P14EndRequest.Type = EBattleActionType::EndActivation;
+	FActionCommitResult P14EndResult;
+	TestTrue(TEXT("P14 플레이어 차례 종료"), Runtime->ExecuteBasicAction(P14EndRequest, P14EndResult));
+	TestTrue(TEXT("P14 적 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+	FAIActionDecision P14Decision;
+	TestTrue(TEXT("P14 모방 실행"), Runtime->RunEnemyActivation(EnemyId, RoundNumber, P14Decision));
+	TestEqual(TEXT("P14 Decision 공격자 ID"), P14Decision.UnitInstanceId, EnemyId);
+	TestEqual(TEXT("P14 모방 원본 식별"), P14Decision.MimickedDefinition.Get(), RecordedSkill);
+	if (TestEqual(TEXT("P14 갱신 HitCount 1 사용"), P14Decision.SkillResult.DirectResults.Num(), 1))
+	{
+		TestEqual(TEXT("P14 플레이어 명중·필중 미복사"),
+			P14Decision.SkillResult.DirectResults[0].HitCheckResult.HitChance, 95.0f);
+		if (P14Decision.SkillResult.DirectResults[0].Outcome == ESkillTargetOutcome::Hit)
+		{
+			TestEqual(TEXT("P14 기록 피해 80% 뒤 머리 보정"),
+				P14Decision.SkillResult.DirectResults[0].DirectDamageResult.FinalDamage, 40);
+		}
+	}
+	TestEqual(TEXT("P14 자신의 머리 최악 상태"), P14Decision.SkillResult.BodyStateResult.WorstState, EPartState::Damaged);
+	TestEqual(TEXT("P14 자신의 머리 피해 보정"), P14Decision.SkillResult.BodyStateResult.DamageMultiplier, 0.5);
+	FRandomStream P14Expected(P14Seed);
+	P14Expected.RandRange(1, 8);
+	P14Expected.RandRange(1, 8);
+	P14Expected.RandRange(1, 100);
+	P14Expected.RandRange(1, 100);
+	P14Expected.RandRange(1, 100);
+	TestEqual(TEXT("P14 행동 난수 순서"), P14Decision.ActionRoll, P14Expected.RandRange(1, 20));
+	TestEqual(TEXT("P14 기록 난수 순서"), P14Decision.MimicRecordRoll, P14Expected.RandRange(0, 0));
+	TestEqual(TEXT("P14 유닛 난수 순서"), P14Decision.TargetUnitRoll, P14Expected.RandRange(0, 0));
+	TestEqual(TEXT("P14 부위 난수 순서"), P14Decision.TargetPartRoll, P14Expected.RandRange(0, 0));
+	if (!P14Decision.SkillResult.DirectResults.IsEmpty())
+	{
+		TestEqual(TEXT("P14 선택 뒤 기존 명중 난수"),
+			P14Decision.SkillResult.DirectResults[0].HitCheckResult.Roll, P14Expected.RandRange(1, 100));
+	}
+	Runtime = StartRuntime(Ally, Enemy, P14Seed, AllyId, EnemyId);
+	if (!TestNotNull(TEXT("P14 새 전투 시작"), Runtime))
+	{
+		return false;
+	}
+	TestTrue(TEXT("P14 새 전투 기록 비움"), Runtime->GetRecordedPlayerAttacks().IsEmpty());
+
+	// 기록이 없으면 모방을 제외하고 Wait한다.
+	Ally = MakeUnit(HandId, 100, 100, 0.0f);
+	Enemy = MakeUnit(RootId, 100, 100, 100.0f);
+	Enemy->bUsesActionPoints = false;
+	Enemy->MaxActionPoints = 0;
+	Enemy->InitialActionPoints = 0;
+	Enemy->AIActionOptions.Add(MimicAction);
+	Runtime = StartRuntime(Ally, Enemy, 44, AllyId, EnemyId);
+	if (!TestNotNull(TEXT("P14 무기록 전투"), Runtime)
+		|| !TestTrue(TEXT("P14 무기록 적 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber)))
+	{
+		return false;
+	}
+	TestTrue(TEXT("P14 무기록 Wait"), Runtime->RunEnemyActivation(EnemyId, RoundNumber, P14Decision));
+	TestTrue(TEXT("P14 무기록 후보 제외"), P14Decision.bWaited);
+	TestEqual(TEXT("P14 Wait 공격자 ID"), P14Decision.UnitInstanceId, EnemyId);
+
+	// 같은 정의의 적 둘은 공용 기록을 읽되 각 런타임 부위 상태와 공격자 ID를 유지한다.
+	Ally = MakeUnit(HandId, 1000, 1000, 100.0f);
+	Enemy = MakeUnit(RootId, 1000, 1000, 0.0f);
+	Enemy->Parts.Add(MakePart(OtherHandId, 1000));
+	Enemy->bUsesActionPoints = false;
+	Enemy->MaxActionPoints = 0;
+	Enemy->InitialActionPoints = 0;
+	MimicSkill = MakeSkill(RootId, EAttackType::Slash, 0.0f);
+	MimicAction.Skill = MimicSkill;
+	Enemy->AIActionOptions.Add(MimicAction);
+	UBattleRuntime* SharedRuntime = NewObject<UBattleRuntime>();
+	FBattleParticipantInput P14AllyInput;
+	P14AllyInput.Definition = Ally;
+	FBattleParticipantInput P14EnemyInput;
+	P14EnemyInput.Definition = Enemy;
+	if (!TestTrue(TEXT("P14 동일 정의 적 둘 전투"),
+		SharedRuntime->StartBattle({P14AllyInput}, {P14EnemyInput, P14EnemyInput}, 4))
+		|| !TestEqual(TEXT("P14 적 둘 생성"), SharedRuntime->GetEnemies().Num(), 2))
+	{
+		return false;
+	}
+	AllyId = SharedRuntime->GetAllies()[0].UnitInstanceId;
+	const FGuid EnemyOneId = SharedRuntime->GetEnemies()[0].UnitInstanceId;
+	const FGuid EnemyTwoId = SharedRuntime->GetEnemies()[1].UnitInstanceId;
+	USkillDefinition* FirstRecordSkill = MakeSkill(HandId, EAttackType::Slash, 0.0f);
+	USkillDefinition* SecondRecordSkill = MakeSkill(HandId, EAttackType::Slash, 0.0f);
+	FirstRecordSkill->bEndsActivation = false;
+	SecondRecordSkill->bEndsActivation = false;
+	TestTrue(TEXT("P14 공용 기록 플레이어 차례"), SharedRuntime->BeginCurrentActivation(ActiveId, RoundNumber));
+	TestTrue(TEXT("P14 첫 스킬 기록"), Execute(SharedRuntime, FirstRecordSkill, AllyId, RoundNumber,
+		EnemyOneId, RootId, P14PlayerResult));
+	TestTrue(TEXT("P14 둘째 스킬 기록"), Execute(SharedRuntime, SecondRecordSkill, AllyId, RoundNumber,
+		EnemyOneId, RootId, P14PlayerResult));
+	TestTrue(TEXT("P14 첫 스킬 반복 갱신"), Execute(SharedRuntime, FirstRecordSkill, AllyId, RoundNumber,
+		EnemyOneId, RootId, P14PlayerResult));
+	TestEqual(TEXT("P14 반복 사용도 기록 두 건"), SharedRuntime->GetRecordedPlayerAttacks().Num(), 2);
+	P14EndRequest.UnitInstanceId = AllyId;
+	P14EndRequest.ExpectedRoundNumber = RoundNumber;
+	TestTrue(TEXT("P14 기록 차례 종료"), SharedRuntime->ExecuteBasicAction(P14EndRequest, P14EndResult));
+	TestTrue(TEXT("P14 첫 적 팔 절단"), SharedRuntime->SetPartState(EnemyOneId, OtherHandId, EPartState::Severed));
+	TestTrue(TEXT("P14 첫 적 차례"), SharedRuntime->BeginCurrentActivation(ActiveId, RoundNumber));
+	FAIActionDecision EnemyOneDecision;
+	TestTrue(TEXT("P14 첫 적 모방"), SharedRuntime->RunEnemyActivation(EnemyOneId, RoundNumber, EnemyOneDecision));
+	TestTrue(TEXT("P14 둘째 적 차례"), SharedRuntime->BeginCurrentActivation(ActiveId, RoundNumber));
+	FAIActionDecision EnemyTwoDecision;
+	TestTrue(TEXT("P14 둘째 적 모방"), SharedRuntime->RunEnemyActivation(EnemyTwoId, RoundNumber, EnemyTwoDecision));
+	TestEqual(TEXT("P14 첫 적 Decision ID"), EnemyOneDecision.UnitInstanceId, EnemyOneId);
+	TestEqual(TEXT("P14 둘째 적 Decision ID"), EnemyTwoDecision.UnitInstanceId, EnemyTwoId);
+	TestEqual(TEXT("P14 첫 적 기록 Roll"), EnemyOneDecision.MimicRecordRoll, 0);
+	TestEqual(TEXT("P14 둘째 적 기록 Roll"), EnemyTwoDecision.MimicRecordRoll, 1);
+	TestNotEqual(TEXT("P14 실제 다른 기록 선택"), EnemyOneDecision.MimickedDefinition.Get(),
+		EnemyTwoDecision.MimickedDefinition.Get());
+	TestTrue(TEXT("P14 반복 기록이 모방 Weight를 늘리지 않음"),
+		EnemyOneDecision.ActionRoll >= 1 && EnemyOneDecision.ActionRoll <= 20
+		&& EnemyTwoDecision.ActionRoll >= 1 && EnemyTwoDecision.ActionRoll <= 20);
+	TestEqual(TEXT("P14 적 실행은 공용 기록을 쓰지 않음"), SharedRuntime->GetRecordedPlayerAttacks().Num(), 2);
+	TestTrue(TEXT("P14 첫 적 상태 조회"), SharedRuntime->GetUnitRuntime(EnemyOneId, UnitView));
+	const FPartRuntime* EnemyOneArm = UnitView.FindPart(OtherHandId);
+	TestTrue(TEXT("P14 첫 적 팔만 절단"), EnemyOneArm && EnemyOneArm->State == EPartState::Severed);
+	TestTrue(TEXT("P14 둘째 적 상태 조회"), SharedRuntime->GetUnitRuntime(EnemyTwoId, UnitView));
+	const FPartRuntime* EnemyTwoArm = UnitView.FindPart(OtherHandId);
+	TestTrue(TEXT("P14 둘째 적 팔은 정상"), EnemyTwoArm && EnemyTwoArm->State == EPartState::Normal);
+
+	// 사망 유닛, 절단 부위, 보호된 Single 기점을 제외하고 Horizontal 보호 기점은 허용한다.
+	UUnitDefinition* Recorder = MakeUnit(HandId, 100, 100, 300.0f);
+	UUnitDefinition* ValidTarget = MakeUnit(RootId, 100, 100, 200.0f);
+	ValidTarget->Parts.Add(MakePart(ChildId, 100));
+	ValidTarget->Parts.Add(MakePart(GrandchildId, 100));
+	ValidTarget->Parts[0].bProtectedByDefault = true;
+	UUnitDefinition* DeadTarget = MakeUnit(HandId, 100, 100, 0.0f);
+	Enemy = MakeUnit(RootId, 100, 100, 100.0f);
+	Enemy->bUsesActionPoints = false;
+	Enemy->MaxActionPoints = 0;
+	Enemy->InitialActionPoints = 0;
+	MimicSkill = MakeSkill(RootId, EAttackType::Slash, 0.0f);
+	MimicAction.Skill = MimicSkill;
+	Enemy->AIActionOptions.Add(MimicAction);
+	UBattleRuntime* TargetRuntime = NewObject<UBattleRuntime>();
+	TArray<FBattleParticipantInput> P14TargetAllies;
+	for (UUnitDefinition* Definition : {Recorder, ValidTarget, DeadTarget})
+	{
+		FBattleParticipantInput TargetInput;
+		TargetInput.Definition = Definition;
+		P14TargetAllies.Add(TargetInput);
+	}
+	P14EnemyInput.Definition = Enemy;
+	if (!TestTrue(TEXT("P14 대상 필터 전투"), TargetRuntime->StartBattle(P14TargetAllies, {P14EnemyInput}, 22)))
+	{
+		return false;
+	}
+	const FGuid RecorderId = TargetRuntime->GetAllies()[0].UnitInstanceId;
+	const FGuid ValidTargetId = TargetRuntime->GetAllies()[1].UnitInstanceId;
+	const FGuid DeadTargetId = TargetRuntime->GetAllies()[2].UnitInstanceId;
+	EnemyId = TargetRuntime->GetEnemies()[0].UnitInstanceId;
+	USkillDefinition* HorizontalRecord = MakeSkill(HandId, EAttackType::Slash, 0.0f);
+	HorizontalRecord->TargetMode = ESkillTargetMode::Horizontal;
+	HorizontalRecord->bEndsActivation = true;
+	TestTrue(TEXT("P14 대상 필터 기록자 차례"), TargetRuntime->BeginCurrentActivation(ActiveId, RoundNumber));
+	TestTrue(TEXT("P14 Horizontal 기록"), Execute(TargetRuntime, HorizontalRecord, RecorderId, RoundNumber,
+		EnemyId, RootId, P14PlayerResult));
+	TestTrue(TEXT("P14 기록자 유일 부위 절단"), TargetRuntime->SetPartState(RecorderId, HandId, EPartState::Severed));
+	TestTrue(TEXT("P14 사망 대상 준비"), TargetRuntime->ChangeTotalHP(DeadTargetId, -100));
+	TestTrue(TEXT("P14 유효 대상 절단 부위 준비"), TargetRuntime->SetPartState(ValidTargetId, GrandchildId, EPartState::Severed));
+	TestTrue(TEXT("P14 유효 아군 차례"), TargetRuntime->BeginCurrentActivation(ActiveId, RoundNumber));
+	P14EndRequest.UnitInstanceId = ValidTargetId;
+	P14EndRequest.ExpectedRoundNumber = RoundNumber;
+	TestTrue(TEXT("P14 유효 아군 차례 종료"), TargetRuntime->ExecuteBasicAction(P14EndRequest, P14EndResult));
+	TestTrue(TEXT("P14 대상 필터 적 차례"), TargetRuntime->BeginCurrentActivation(ActiveId, RoundNumber));
+	TestTrue(TEXT("P14 대상 필터 모방"), TargetRuntime->RunEnemyActivation(EnemyId, RoundNumber, P14Decision));
+	TestEqual(TEXT("P14 사망·절단 대상 제외"), P14Decision.TargetUnitInstanceId, ValidTargetId);
+	TestEqual(TEXT("P14 Horizontal 보호 기점 허용"), P14Decision.TargetPartId, RootId);
+	TestNotEqual(TEXT("P14 절단 부위 제외"), P14Decision.TargetPartId, GrandchildId);
+
+	// 45/35/20 구간은 정의 순서대로 선택한다.
+	Ally = MakeUnit(HandId, 100, 100, 0.0f);
+	Enemy = MakeUnit(RootId, 100, 100, 100.0f);
+	Enemy->bUsesActionPoints = false;
+	Enemy->MaxActionPoints = 0;
+	Enemy->InitialActionPoints = 0;
+	USkillDefinition* WeightSkills[3] = {
+		MakeSkill(RootId, EAttackType::Slash, 0.0f),
+		MakeSkill(RootId, EAttackType::Slash, 0.0f),
+		MakeSkill(RootId, EAttackType::Slash, 0.0f)};
+	const int32 Weights[3] = {45, 35, 20};
+	const int32 WeightSeeds[3] = {1, 6, 8};
+	const int32 ExpectedRolls[3] = {7, 62, 84};
+	for (int32 ActionIndex = 0; ActionIndex < 3; ++ActionIndex)
+	{
+		FAIActionDefinition Action;
+		Action.Skill = WeightSkills[ActionIndex];
+		Action.Weight = Weights[ActionIndex];
+		Enemy->AIActionOptions.Add(Action);
+	}
+	for (int32 ExpectedIndex = 0; ExpectedIndex < 3; ++ExpectedIndex)
+	{
+		Runtime = StartRuntime(Ally, Enemy, WeightSeeds[ExpectedIndex], AllyId, EnemyId);
+		if (!TestNotNull(TEXT("P14 Weight 구간 전투"), Runtime)
+			|| !TestTrue(TEXT("P14 Weight 구간 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber)))
+		{
+			return false;
+		}
+		TestTrue(TEXT("P14 Weight 구간 실행"), Runtime->RunEnemyActivation(EnemyId, RoundNumber, P14Decision));
+		TestEqual(TEXT("P14 Weight Roll 계약"), P14Decision.ActionRoll, ExpectedRolls[ExpectedIndex]);
+		TestEqual(TEXT("P14 Weight 구간 선택"), P14Decision.Skill.Get(), WeightSkills[ExpectedIndex]);
+	}
+
+	// 기본 0, 음수, 명시 Override 0은 모두 제외되어 Wait한다.
+	Enemy->AIActionOptions.Reset();
+	for (const int32 Weight : {0, -5})
+	{
+		FAIActionDefinition Action;
+		Action.Skill = WeightSkills[0];
+		Action.Weight = Weight;
+		Enemy->AIActionOptions.Add(Action);
+	}
+	FAIActionDefinition OverrideZeroAction;
+	OverrideZeroAction.Skill = WeightSkills[0];
+	OverrideZeroAction.Weight = 45;
+	OverrideZeroAction.RemainingUsagePartCountWeights.Add(1, 0);
+	Enemy->AIActionOptions.Add(OverrideZeroAction);
+	TestTrue(TEXT("P14 모두 비활성 정의 허용"), Enemy->ValidateDefinition(P14Error));
+	Runtime = StartRuntime(Ally, Enemy, 51, AllyId, EnemyId);
+	if (!TestNotNull(TEXT("P14 모두 비활성 전투"), Runtime)
+		|| !TestTrue(TEXT("P14 모두 비활성 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber)))
+	{
+		return false;
+	}
+	TestTrue(TEXT("P14 모두 비활성 Wait"), Runtime->RunEnemyActivation(EnemyId, RoundNumber, P14Decision));
+	TestTrue(TEXT("P14 명시 Override 0 후보 제외"), P14Decision.bWaited);
+
+	// 실현 가능한 Weight 합이 int32를 넘으면 난수 없이 현재 차례를 끝낸다.
+	Enemy->AIActionOptions.Reset();
+	for (int32 Index = 0; Index < 2; ++Index)
+	{
+		FAIActionDefinition Action;
+		Action.Skill = WeightSkills[Index];
+		Action.Weight = MAX_int32;
+		Enemy->AIActionOptions.Add(Action);
+	}
+	Runtime = StartRuntime(Ally, Enemy, 53, AllyId, EnemyId);
+	if (!TestNotNull(TEXT("P14 Weight overflow 전투"), Runtime)
+		|| !TestTrue(TEXT("P14 Weight overflow 차례"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber)))
+	{
+		return false;
+	}
+	TestFalse(TEXT("P14 Weight overflow 거절"), Runtime->RunEnemyActivation(EnemyId, RoundNumber, P14Decision));
+	TestTrue(TEXT("P14 Weight overflow 차례 종료"), P14Decision.BasicActionResult.bActivationEnded);
+	TestFalse(TEXT("P14 Weight overflow 반복 행동 방지"), Runtime->CanUnitAct(EnemyId));
 	return true;
 }
 #endif

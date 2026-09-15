@@ -21,6 +21,13 @@ struct FSkillExecutionContext
 	TArray<FName> TargetPartIds;
 	TArray<FPlannedDirectTarget> DirectTargets;
 	FBodyStateModifierResult BodyStateResult;
+	EAttackType AttackType = EAttackType::Blunt;
+	ESkillTargetMode TargetMode = ESkillTargetMode::Single;
+	float BaseDamage = 0.0f;
+	float HitChanceModifier = 0.0f;
+	float FractureChance = 0.0f;
+	float BleedingChance = 0.0f;
+	bool bAlwaysHits = false;
 	FRandomStream RandomAfterExecution;
 };
 
@@ -60,12 +67,22 @@ namespace
 
 	ESkillExecutionFailure ValidateSkillRequest(const UBattleRuntime& Runtime,
 		const FSkillExecutionRequest& Request, FSkillExecutionContext& OutContext,
-		FActionCommitResult& OutCommitResult)
+		FActionCommitResult& OutCommitResult, const FRecordedPlayerAttack* MimicRecord)
 	{
 		OutContext = FSkillExecutionContext();
 		OutCommitResult = FActionCommitResult();
 		FString DefinitionError;
 		if (!Request.Skill || !Request.Skill->ValidateDefinition(DefinitionError))
+		{
+			return ESkillExecutionFailure::InvalidDefinition;
+		}
+		if (MimicRecord && (!MimicRecord->Definition
+			|| (MimicRecord->AttackType != EAttackType::Blunt && MimicRecord->AttackType != EAttackType::Slash)
+			|| MimicRecord->TargetMode < ESkillTargetMode::Single || MimicRecord->TargetMode > ESkillTargetMode::All
+			|| !FMath::IsFinite(MimicRecord->BaseDamage) || MimicRecord->BaseDamage < 0.0f
+			|| !FMath::IsFinite(MimicRecord->FractureChance) || MimicRecord->FractureChance < 0.0f || MimicRecord->FractureChance > 1.0f
+			|| !FMath::IsFinite(MimicRecord->BleedingChance) || MimicRecord->BleedingChance < 0.0f || MimicRecord->BleedingChance > 1.0f
+			|| MimicRecord->HitCount < 1))
 		{
 			return ESkillExecutionFailure::InvalidDefinition;
 		}
@@ -76,9 +93,16 @@ namespace
 		}
 		OutContext.ActionRequest.UnitInstanceId = Request.UnitInstanceId;
 		OutContext.ActionRequest.ExpectedRoundNumber = Request.ExpectedRoundNumber;
-		OutContext.ActionRequest.Type = Request.Skill->ActionType;
-		OutContext.ActionRequest.ActionPointCost = Request.Skill->ActionPointCost;
-		OutContext.ActionRequest.bEndsActivation = Request.Skill->bEndsActivation;
+		OutContext.ActionRequest.Type = MimicRecord ? EBattleActionType::Skill : Request.Skill->ActionType;
+		OutContext.ActionRequest.ActionPointCost = MimicRecord ? 0 : Request.Skill->ActionPointCost;
+		OutContext.ActionRequest.bEndsActivation = MimicRecord ? false : Request.Skill->bEndsActivation;
+		OutContext.AttackType = MimicRecord ? MimicRecord->AttackType : Request.Skill->AttackType;
+		OutContext.TargetMode = MimicRecord ? MimicRecord->TargetMode : Request.Skill->TargetMode;
+		OutContext.BaseDamage = MimicRecord ? MimicRecord->BaseDamage * 0.8f : Request.Skill->BaseDamage;
+		OutContext.HitChanceModifier = MimicRecord ? 0.0f : Request.Skill->HitChanceModifier;
+		OutContext.bAlwaysHits = MimicRecord ? false : Request.Skill->bAlwaysHits;
+		OutContext.FractureChance = MimicRecord ? MimicRecord->FractureChance : Request.Skill->FractureChance;
+		OutContext.BleedingChance = MimicRecord ? MimicRecord->BleedingChance : Request.Skill->BleedingChance;
 		OutCommitResult.Failure = Runtime.CanExecuteAction(OutContext.ActionRequest);
 		if (OutCommitResult.Failure != EBattleActionFailure::None)
 		{
@@ -120,6 +144,10 @@ namespace
 			return ESkillExecutionFailure::UsagePartsUnavailable;
 		}
 		BodyState.HitCount = Request.Skill->UsageParts.bUseRemainingPartCountAsHitCount ? BodyState.RemainingPartCount : 1;
+		if (MimicRecord)
+		{
+			BodyState.HitCount = MimicRecord->HitCount;
+		}
 		if (BodyState.WorstState == EPartState::Disabled || BodyState.WorstState == EPartState::Damaged)
 		{
 			const bool bDamaged = BodyState.WorstState == EPartState::Damaged;
@@ -157,7 +185,7 @@ namespace
 			{
 				continue;
 			}
-			const ESkillTargetMode Mode = Request.Skill->TargetMode;
+			const ESkillTargetMode Mode = OutContext.TargetMode;
 			if (Mode == ESkillTargetMode::All
 				|| (Mode == ESkillTargetMode::Horizontal && DefinitionPart.HorizontalLayer == TargetPartDefinition->HorizontalLayer)
 				|| ((Mode == ESkillTargetMode::Single || Mode == ESkillTargetMode::Connected)
@@ -241,6 +269,59 @@ namespace
 
 		return true;
 	}
+
+	struct FAITargetCandidate
+	{
+		const FBattleUnitRuntime* Unit = nullptr;
+		TArray<FName> PartIds;
+	};
+
+	bool FindValidAITargets(const UBattleRuntime& Runtime, const FGuid& UnitInstanceId,
+		const int32 ExpectedRoundNumber, USkillDefinition* Skill, const FRecordedPlayerAttack* MimicRecord,
+		TArray<FAITargetCandidate>& OutTargets, int32& OutRemainingPartCount)
+	{
+		OutTargets.Reset();
+		OutRemainingPartCount = 0;
+		for (const FBattleUnitRuntime& Target : Runtime.GetAllies())
+		{
+			if (!Target.Definition)
+			{
+				continue;
+			}
+			FAITargetCandidate Candidate;
+			Candidate.Unit = &Target;
+			for (const FPartDefinition& Part : Target.Definition->Parts)
+			{
+				FSkillExecutionRequest Request;
+				Request.Skill = Skill;
+				Request.UnitInstanceId = UnitInstanceId;
+				Request.ExpectedRoundNumber = ExpectedRoundNumber;
+				Request.TargetUnitInstanceId = Target.UnitInstanceId;
+				Request.TargetPartId = Part.PartId;
+				FSkillExecutionContext Context;
+				FActionCommitResult CommitResult;
+				if (ValidateSkillRequest(Runtime, Request, Context, CommitResult, MimicRecord)
+					== ESkillExecutionFailure::None)
+				{
+					Candidate.PartIds.Add(Part.PartId);
+					OutRemainingPartCount = Context.BodyStateResult.RemainingPartCount;
+				}
+			}
+			Candidate.PartIds.Sort(FNameLexicalLess());
+			if (!Candidate.PartIds.IsEmpty())
+			{
+				OutTargets.Add(MoveTemp(Candidate));
+			}
+		}
+		return !OutTargets.IsEmpty();
+	}
+
+	struct FAIActionCandidate
+	{
+		const FAIActionDefinition* Action = nullptr;
+		int32 Weight = 0;
+		TArray<const FRecordedPlayerAttack*> Records;
+	};
 }
 
 bool UBattleRuntime::StartBattle(const TArray<FBattleParticipantInput>& AllyParticipants,
@@ -542,6 +623,7 @@ void UBattleRuntime::Reset()
 	CachedEndResult = FBattleEndResult();
 	Allies.Reset();
 	Enemies.Reset();
+	RecordedPlayerAttacks.Reset();
 	RoundState = FBattleRoundState();
 	PendingActionId.Invalidate();
 	PendingAction = FBattleActionRequest();
@@ -1203,9 +1285,10 @@ bool UBattleRuntime::ExecuteBasicAction(const FBattleActionRequest& Request, FAc
 }
 
 ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecutionRequest& Request,
-	FSkillExecutionContext& OutContext, FActionCommitResult& OutCommitResult) const
+	FSkillExecutionContext& OutContext, FActionCommitResult& OutCommitResult,
+	const FRecordedPlayerAttack* MimicRecord) const
 {
-	const ESkillExecutionFailure Failure = ValidateSkillRequest(*this, Request, OutContext, OutCommitResult);
+	const ESkillExecutionFailure Failure = ValidateSkillRequest(*this, Request, OutContext, OutCommitResult, MimicRecord);
 	if (Failure != ESkillExecutionFailure::None)
 	{
 		return Failure;
@@ -1253,13 +1336,13 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 			float TypeMultiplier;
 			float GuardReduction;
 			if (!Target->Definition->GetPartBaseDefense(PartId, Defense)
-				|| !Target->Definition->GetPartDamageMultiplier(PartId, Request.Skill->AttackType, TypeMultiplier)
+				|| !Target->Definition->GetPartDamageMultiplier(PartId, OutContext.AttackType, TypeMultiplier)
 				|| !Preview->GetGuardReduction(Request.TargetUnitInstanceId, GuardReduction))
 			{
 				return ESkillExecutionFailure::InvalidDefinition;
 			}
 			FDirectDamageInput Input;
-			Input.SkillDamage = Request.Skill->BaseDamage;
+			Input.SkillDamage = OutContext.BaseDamage;
 			Input.BodyStateModifier = OutContext.BodyStateResult.DamageMultiplier;
 			// ponytail: 공격자/장비/무기 운용 공급 전 나머지 배율은 기존 기본값 1이다.
 			Input.EffectiveDefense = Defense;
@@ -1267,14 +1350,14 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 			Input.GuardReduction = GuardReduction;
 			Input.TargetUnitInstanceId = Request.TargetUnitInstanceId;
 			Input.TargetPartId = PartId;
-			Input.AttackType = Request.Skill->AttackType;
+			Input.AttackType = OutContext.AttackType;
 			FDirectDamageResult Damage;
 			if (!FBattleDamageCalculator::CalculateDirectDamage(Input, Damage))
 			{
 				return ESkillExecutionFailure::InvalidRequest;
 			}
-			const FPartTypeDefinition* TypeDefinition = Definition->AttackTypes.Find(Request.Skill->AttackType);
-			const int32* Accumulation = Part->TypeAccumulations.Find(Request.Skill->AttackType);
+			const FPartTypeDefinition* TypeDefinition = Definition->AttackTypes.Find(OutContext.AttackType);
+			const int32* Accumulation = Part->TypeAccumulations.Find(OutContext.AttackType);
 			if (!TypeDefinition || !Accumulation)
 			{
 				return ESkillExecutionFailure::InvalidDefinition;
@@ -1292,12 +1375,12 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 
 			FHitCheckInput HitInput;
 			HitInput.Accuracy = Actor->Definition->Accuracy;
-			HitInput.SkillModifier = Request.Skill->HitChanceModifier;
+			HitInput.SkillModifier = OutContext.HitChanceModifier;
 			HitInput.PartStateModifier = OutContext.BodyStateResult.AccuracyModifier;
 			// ponytail: 무기 명중 보정은 P18 공급 전까지 기존 값 0이다.
 			HitInput.Evasion = Target->Definition->EvasionRate;
 			HitInput.PartEvasionModifier = Definition->PartEvasionModifier;
-			HitInput.bAlwaysHits = Request.Skill->bAlwaysHits;
+			HitInput.bAlwaysHits = OutContext.bAlwaysHits;
 			TargetResult.HitCheckResult = ResolveDirectHit(HitInput, Request.TargetUnitInstanceId, PartId,
 				OutContext.RandomAfterExecution);
 			TargetResult.Stages.Add(ESkillExecutionStage::HitCalculated);
@@ -1328,22 +1411,22 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 			{
 				FStatusEffectApplyResult& Effect = TargetResult.StatusEffectResults.AddDefaulted_GetRef();
 				Effect.SourcePartId = PartId;
-				if (Request.Skill->AttackType == EAttackType::Blunt)
+				if (OutContext.AttackType == EAttackType::Blunt)
 				{
 					Effect.bFractureRolled = true;
 					Effect.FractureRoll = OutContext.RandomAfterExecution.FRand();
-					Effect.bFractureApplied = Effect.FractureRoll < Request.Skill->FractureChance;
+					Effect.bFractureApplied = Effect.FractureRoll < OutContext.FractureChance;
 				}
-				if (Request.Skill->AttackType == EAttackType::Slash && Target->Definition->bCanBleed)
+				if (OutContext.AttackType == EAttackType::Slash && Target->Definition->bCanBleed)
 				{
 					Effect.bBleedingRolled = true;
 					Effect.BleedingRoll = OutContext.RandomAfterExecution.FRand();
-					Effect.bBleedingApplied = Effect.BleedingRoll < Request.Skill->BleedingChance;
+					Effect.bBleedingApplied = Effect.BleedingRoll < OutContext.BleedingChance;
 				}
 			}
 			Preview->ApplyStatusEffects(Request.TargetUnitInstanceId, TargetResult.StatusEffectResults);
 			TargetResult.Stages.Add(ESkillExecutionStage::StatusEffectCalculated);
-			if (Request.Skill->TargetMode == ESkillTargetMode::Connected
+			if (OutContext.TargetMode == ESkillTargetMode::Connected
 				&& Target->FindPart(Request.TargetPartId)->State != EPartState::Severed)
 			{
 				const FPartDefinition* Origin = Target->Definition->FindPartDefinition(Request.TargetPartId);
@@ -1383,9 +1466,21 @@ ESkillExecutionFailure UBattleRuntime::CanExecuteSkill(const FSkillExecutionRequ
 
 bool UBattleRuntime::ExecuteSkill(const FSkillExecutionRequest& Request, FSkillExecutionResult& OutResult)
 {
+	return ExecuteSkillInternal(Request, OutResult, nullptr);
+}
+
+bool UBattleRuntime::ExecuteMimickedSkill(const FSkillExecutionRequest& Request,
+	const FRecordedPlayerAttack& Record, FSkillExecutionResult& OutResult)
+{
+	return ExecuteSkillInternal(Request, OutResult, &Record);
+}
+
+bool UBattleRuntime::ExecuteSkillInternal(const FSkillExecutionRequest& Request,
+	FSkillExecutionResult& OutResult, const FRecordedPlayerAttack* MimicRecord)
+{
 	OutResult = FSkillExecutionResult();
 	FSkillExecutionContext Context;
-	OutResult.Failure = BuildSkillExecutionPlan(Request, Context, OutResult.CommitResult);
+	OutResult.Failure = BuildSkillExecutionPlan(Request, Context, OutResult.CommitResult, MimicRecord);
 	if (OutResult.Failure != ESkillExecutionFailure::None)
 	{
 		return false;
@@ -1419,7 +1514,7 @@ bool UBattleRuntime::ExecuteSkill(const FSkillExecutionRequest& Request, FSkillE
 		OutResult.Stages.Append(TargetResult.Stages);
 	}
 	RandomStream = Context.RandomAfterExecution;
-	if (Request.Skill->TargetMode == ESkillTargetMode::Single || Request.Skill->TargetMode == ESkillTargetMode::Connected)
+	if (Context.TargetMode == ESkillTargetMode::Single || Context.TargetMode == ESkillTargetMode::Connected)
 	{
 		const FSkillDirectTargetResult& Origin = OutResult.DirectResults[0];
 		OutResult.HitCheckResult = Origin.HitCheckResult;
@@ -1433,7 +1528,159 @@ bool UBattleRuntime::ExecuteSkill(const FSkillExecutionRequest& Request, FSkillE
 	}
 	OutResult.bEffectsCalculated = true;
 	OutResult.Stages.Add(ESkillExecutionStage::ActionCommitted);
+	const FBattleUnitRuntime* Actor = FindUnitRuntime(Request.UnitInstanceId);
+	if (!MimicRecord && Actor && Actor->SlotId.Side == EBattleSide::Ally)
+	{
+		RecordPlayerAttack(Request.Skill, Context.BodyStateResult.HitCount);
+	}
 	return true;
+}
+
+bool UBattleRuntime::RunEnemyActivation(const FGuid& UnitInstanceId, const int32 ExpectedRoundNumber,
+	FAIActionDecision& OutDecision)
+{
+	OutDecision = FAIActionDecision();
+	OutDecision.UnitInstanceId = UnitInstanceId;
+	const FBattleUnitRuntime* Unit = FindUnitRuntime(UnitInstanceId);
+	FBattleActionRequest WaitRequest;
+	WaitRequest.UnitInstanceId = UnitInstanceId;
+	WaitRequest.ExpectedRoundNumber = ExpectedRoundNumber;
+	WaitRequest.Type = EBattleActionType::Wait;
+	if (!Unit || !Unit->Definition || Unit->SlotId.Side != EBattleSide::Enemy
+		|| Unit->Definition->bUsesActionPoints || CanExecuteAction(WaitRequest) != EBattleActionFailure::None)
+	{
+		return false;
+	}
+
+	TArray<FAIActionCandidate> Candidates;
+	int64 TotalWeight = 0;
+	for (const FAIActionDefinition& Action : Unit->Definition->AIActionOptions)
+	{
+		if (!Action.Skill)
+		{
+			continue;
+		}
+
+		FAIActionCandidate Candidate;
+		Candidate.Action = &Action;
+		int32 RemainingPartCount = 0;
+		TArray<FAITargetCandidate> ValidTargets;
+		if (Action.Source == EAIActionSource::Mimic)
+		{
+			for (const FRecordedPlayerAttack& Record : RecordedPlayerAttacks)
+			{
+				if (FindValidAITargets(*this, UnitInstanceId, ExpectedRoundNumber, Action.Skill,
+					&Record, ValidTargets, RemainingPartCount))
+				{
+					Candidate.Records.Add(&Record);
+				}
+			}
+			if (Candidate.Records.IsEmpty())
+			{
+				continue;
+			}
+		}
+		else if (Action.Source != EAIActionSource::OwnSkill
+			|| !FindValidAITargets(*this, UnitInstanceId, ExpectedRoundNumber, Action.Skill,
+				nullptr, ValidTargets, RemainingPartCount))
+		{
+			continue;
+		}
+		const int32* OverrideWeight = Action.RemainingUsagePartCountWeights.Find(RemainingPartCount);
+		Candidate.Weight = OverrideWeight ? *OverrideWeight : Action.Weight;
+		if (Candidate.Weight <= 0)
+		{
+			continue;
+		}
+		if (TotalWeight > static_cast<int64>(MAX_int32) - Candidate.Weight)
+		{
+			WaitRequest.Type = EBattleActionType::EndActivation;
+			ExecuteBasicAction(WaitRequest, OutDecision.BasicActionResult);
+			return false;
+		}
+		TotalWeight += Candidate.Weight;
+		Candidates.Add(MoveTemp(Candidate));
+	}
+
+	if (Candidates.IsEmpty())
+	{
+		OutDecision.bWaited = true;
+		return ExecuteBasicAction(WaitRequest, OutDecision.BasicActionResult);
+	}
+	OutDecision.ActionRoll = RandomStream.RandRange(1, static_cast<int32>(TotalWeight));
+	int32 RemainingRoll = OutDecision.ActionRoll;
+	const FAIActionCandidate* Selected = nullptr;
+	for (const FAIActionCandidate& Candidate : Candidates)
+	{
+		RemainingRoll -= Candidate.Weight;
+		if (RemainingRoll <= 0)
+		{
+			Selected = &Candidate;
+			break;
+		}
+	}
+	check(Selected && Selected->Action && Selected->Action->Skill);
+	OutDecision.Source = Selected->Action->Source;
+	OutDecision.Skill = Selected->Action->Skill;
+
+	const FRecordedPlayerAttack* MimicRecord = nullptr;
+	if (Selected->Action->Source == EAIActionSource::Mimic)
+	{
+		OutDecision.MimicRecordRoll = RandomStream.RandRange(0, Selected->Records.Num() - 1);
+		MimicRecord = Selected->Records[OutDecision.MimicRecordRoll];
+		OutDecision.MimickedDefinition = MimicRecord->Definition;
+	}
+
+	TArray<FAITargetCandidate> ValidTargets;
+	int32 RemainingPartCount = 0;
+	if (!FindValidAITargets(*this, UnitInstanceId, ExpectedRoundNumber, Selected->Action->Skill,
+		MimicRecord, ValidTargets, RemainingPartCount))
+	{
+		WaitRequest.Type = EBattleActionType::EndActivation;
+		ExecuteBasicAction(WaitRequest, OutDecision.BasicActionResult);
+		return false;
+	}
+	OutDecision.TargetUnitRoll = RandomStream.RandRange(0, ValidTargets.Num() - 1);
+	const FAITargetCandidate& Target = ValidTargets[OutDecision.TargetUnitRoll];
+	OutDecision.TargetPartRoll = RandomStream.RandRange(0, Target.PartIds.Num() - 1);
+	OutDecision.TargetUnitInstanceId = Target.Unit->UnitInstanceId;
+	OutDecision.TargetPartId = Target.PartIds[OutDecision.TargetPartRoll];
+
+	FSkillExecutionRequest SkillRequest;
+	SkillRequest.Skill = Selected->Action->Skill;
+	SkillRequest.UnitInstanceId = UnitInstanceId;
+	SkillRequest.ExpectedRoundNumber = ExpectedRoundNumber;
+	SkillRequest.TargetUnitInstanceId = OutDecision.TargetUnitInstanceId;
+	SkillRequest.TargetPartId = OutDecision.TargetPartId;
+	const bool bExecuted = MimicRecord
+		? ExecuteMimickedSkill(SkillRequest, *MimicRecord, OutDecision.SkillResult)
+		: ExecuteSkill(SkillRequest, OutDecision.SkillResult);
+	if (!bExecuted && CanUnitAct(UnitInstanceId))
+	{
+		WaitRequest.Type = EBattleActionType::EndActivation;
+		ExecuteBasicAction(WaitRequest, OutDecision.BasicActionResult);
+	}
+	return bExecuted;
+}
+
+void UBattleRuntime::RecordPlayerAttack(USkillDefinition* Skill, const int32 HitCount)
+{
+	check(Skill);
+	FRecordedPlayerAttack* Record = RecordedPlayerAttacks.FindByPredicate([Skill](const FRecordedPlayerAttack& Candidate)
+	{
+		return Candidate.Definition == Skill;
+	});
+	if (!Record)
+	{
+		Record = &RecordedPlayerAttacks.AddDefaulted_GetRef();
+		Record->Definition = Skill;
+	}
+	Record->AttackType = Skill->AttackType;
+	Record->TargetMode = Skill->TargetMode;
+	Record->BaseDamage = Skill->BaseDamage;
+	Record->FractureChance = Skill->FractureChance;
+	Record->BleedingChance = Skill->BleedingChance;
+	Record->HitCount = HitCount;
 }
 bool UBattleRuntime::CommitPreparedAction(const FGuid& ActionId, FActionCommitResult& OutResult)
 {
