@@ -1,5 +1,17 @@
 # Project TAL 아키텍처
 
+## 장비 데이터 (TAL-P15)
+
+- 상세 설계·검증·에디터 인계: [TAL-P15 노션 업무](https://app.notion.com/p/3b77cdeaf1ce813abf68fc954e261bdb).
+- `Equipment/EquipmentDefinition.h/.cpp`의 `UEquipmentDefinition` 하나가 무기와 방어구의 정적 값을 소유한다. 공통 `EquipSlot`은 MainHand와 신체 6개 슬롯을 구분하며 타입에 맞는 데이터만 검사한다.
+- `Equipment/EquipmentTypes.h`는 장비 타입·슬롯, 무기·방어구 값, 정적 운용 프로필, `FEquipmentInstance`를 정의한다. 인스턴스 생성은 Definition 검증 후 GUID와 Definition 참조만 반환한다.
+- `UUnitDefinition`의 허용 무기·방어구 클래스 목록은 빈 배열을 허용하고 배열 내부 None·중복을 거절한다. `USkillDefinition::IsWeaponClassAllowed()`는 요구 클래스가 없거나 전달된 클래스와 같을 때 true를 반환한다.
+- 장비는 스킬·소유자·장착 상태를 보관하지 않는다. 현재 클래스 비교는 전달된 값만 검사하며 전투 실행에서 호출하지 않는다. 기존 전투 Snapshot과 피해 계산은 그대로다.
+- 에디터 Data Validation과 인스턴스 생성은 같은 `ValidateDefinition()`을 사용한다. 개발 자동화 검사는 `EquipmentDefinition.cpp`에 포함되어 있다.
+- 실제 자산 루트는 `/Game/DataAssets`다. `EquipmentDefinition/Weapon`에는 `DA_Equipment_Staff`, `DA_Equipment_Sword`, `EquipmentDefinition/Armor`에는 머리·몸통·좌우 팔·좌우 다리의 `DA_Armor_*` 6개가 있다.
+- `UnitDefinition/Ally/UDA_Dolsoe`는 `staff`, `UnitDefinition/Ally/UDA_Musa`는 `sword`를 허용한다. 두 유닛은 방어구 클래스 `head`, `torso`, `right_arm`, `left_arm`, `right_leg`, `left_leg`를 허용한다. 적 정의는 `UnitDefinition/Enemy/UDA_Jangsan`이다.
+- `SkillDefinition/Active/DA_Skill_HorizontalSlash`는 `sword`를 요구한다. 장비·스킬·유닛은 클래스 ID와 실제 부위 ID로 연결하며 폴더 이름으로 판정하지 않는다.
+
 ## 전투
 
 - 정적 정의: `UUnitDefinition`, `FPartDefinition`, `FDeathConditionDefinition`

@@ -52,6 +52,13 @@ class PROJECT_TAL_API USkillDefinition : public UDataAsset
 	GENERATED_BODY()
 
 public:
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Equipment")
+	FName RequiredWeaponClassId = NAME_None;
+
+	// 실제 장착 클래스 공급은 P18에서 연결한다.
+	UFUNCTION(BlueprintPure, Category = "Equipment")
+	bool IsWeaponClassAllowed(FName WeaponClassId) const;
+
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill")
 	FName SkillId = NAME_None;
 

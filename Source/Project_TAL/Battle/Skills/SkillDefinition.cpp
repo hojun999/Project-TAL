@@ -4,6 +4,11 @@
 #include "Misc/DataValidation.h"
 #endif
 
+bool USkillDefinition::IsWeaponClassAllowed(const FName WeaponClassId) const
+{
+	return RequiredWeaponClassId.IsNone() || RequiredWeaponClassId == WeaponClassId;
+}
+
 bool USkillDefinition::ValidateDefinition(FString& OutError) const
 {
 	OutError.Reset();

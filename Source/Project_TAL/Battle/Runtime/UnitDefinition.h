@@ -109,6 +109,13 @@ class PROJECT_TAL_API UUnitDefinition : public UDataAsset
 	// - 김돌쇠, 박무사, 장산범은 동일 클래스의 서로 다른 DataAsset 인스턴스로 정의
 
 public:
+	// 빈 목록은 해당 종류의 장비를 허용하지 않는다. 장착 판정은 P16에서 수행한다.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Equipment")
+	TArray<FName> AllowedWeaponClassIds;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Equipment")
+	TArray<FName> AllowedArmorClassIds;
+
 	// 유닛 표시 이름
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unit")
 	FText DisplayName;
