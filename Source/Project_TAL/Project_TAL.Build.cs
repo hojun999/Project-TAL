@@ -19,6 +19,7 @@ public class Project_TAL : ModuleRules
 			"StateTreeModule",
 			"GameplayStateTreeModule",
 			"Niagara",
+			"Paper2D",
 			"UMG",
 			"Slate"
 		});
