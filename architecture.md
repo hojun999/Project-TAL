@@ -1,5 +1,17 @@
 # Project TAL 아키텍처
 
+## 전투 진입 장비 Snapshot (TAL-P18)
+
+- 상세 설계·설정·검증: [TAL-P18 문서](Docs/Design/TAL-P18-Equipment-Snapshot.md).
+- `FBattleParticipantInput`은 아군의 `PartyEquipmentState`와 `CharacterId`를 전달한다. `StartBattle()`은 같은 파티의 Inventory를 한 번 읽고 등록 정의·캐릭터 ID·복원 Stage ID를 검사한다. 외부 Snapshot 입력은 없으며 하나라도 실패하면 전체 초기화를 취소한다.
+- `Battle/Equipment/EquipmentSnapshotBuilder.h/.cpp`의 일반 C++ `FEquipmentSnapshotBuilder`가 소유 Instance·장착 슬롯·Definition·허용 클래스를 검증하고 `bool + OutSnapshot + OutError`로 완성된 값만 반환한다. 상태·객체 참조나 별도 결과 관리자를 소유하지 않는다.
+- `FEquipmentSnapshot`은 무기 Instance/Definition ID·Class·AttackType·피해/명중 보정·복사된 운용 Profile·부위별 방어 Map을 가진다. 각 `FBattleUnitRuntime`이 값 복사본을 소유한다. 전투 중 Inventory·Character Equipment State·장비 Definition을 재조회하지 않으며 다음 진입에서 새 값을 복사한다.
+- `UUnitDefinition::EquipmentSlotPartIds`는 신체 6개 슬롯을 실제 Part ID에 대응한다. 잘못된 슬롯·없는 부위·중복 부위를 거절한다. 방어는 피격자의 기본/Override 방어에 해당 부위 Snapshot 방어를 더한다.
+- 아군 무기 기본공격과 요구 무기 클래스가 있는 스킬은 Snapshot으로 기존 클래스 검사·P17 운용을 수행한다. P17이 선택한 팔의 P12/P13 보정을 한 번 사용하고 장비/운용 값을 P08/P09에 전달한다. 적 행동·모방은 무기 보정에서 제외한다.
+- 무기 없는 아군은 기본공격만 허용한다. 오른팔→왼팔 중 비절단 팔마다 한 번 공격하며 해당 팔의 상태·골절을 그 타격 명중에만 반영한다. Single·Blunt·스킬명중0·필중false·적중 직접피해1·골절1%·출혈0%이며 AP+2와 차례당1회는 행동 전체에 한 번 적용한다. 실제 해결 Context를 모방 기록에 저장하며 모방은 기존 자기 몸 상태와 피해×0.8 규칙을 유지한다.
+- 승인된 기본공격 자산은 `/Game/DataAssets/SkillDefinition/Active/DA_Skill_StaffBasicAttack`(`staff_basic_attack`), `DA_Skill_SwordBasicAttack`(`sword_basic_attack`)이다. 무기2종 일반명중0·피해배율1, 방어구6종 해당 부위 방어+5와 두 아군 슬롯 맵을 저장했다.
+- 기존 `PartStateResolver.cpp` 자동화에 Snapshot 독립성·갱신·실패 경계·실제 무기/방어/맨손/모방 검증을 추가했다. 기존 장비 정의·파티 상태 자동화와 함께 3/3 통과했고 Editor/Game 빌드와 대표 PIE를 검증했다. 실행 명령·로그 한계는 상세 문서에 기록한다.
+
 ## 무기 운용 계산 (TAL-P17)
 
 - 상세 설계·검증·인계: [TAL-P17 문서](Docs/Design/TAL-P17-Weapon-Operation.md).
@@ -7,7 +19,7 @@
 - `FWeaponOperationResult`는 상태·선택 부위 ID·피해 배율·명중 보정만 반환한다. 객체나 실행 상태를 보관하지 않는다. Blueprint 공개 API는 없다.
 - `FWeaponOperationProfile::Validate()`를 Definition 검증과 Resolver가 함께 사용한다. 기존 필드·검증 규칙을 유지하며 비활성 Alternative 잔여값은 무시한다.
 - `SkillExecutionTypes.h`에서 선언하고 `BattleRuntime.cpp`에서 구현한 `CalculateBodyStateModifiers()`가 지정한 비절단 부위의 최악 상태·골절 보정을 한 번 계산한다. 기존 스킬 검증은 UsageParts를 전달하며 최소 개수·타격 수·모방 정책은 호출부가 유지한다.
-- P17 자동화는 선택 운용 팔을 이 공통 함수에 전달하고 P09의 운용·몸 상태 입력을 결합한다. 현재 실제 스킬 실행에는 장착 Profile 공급과 무기 운용 결과 연결이 없으며 기존 Snapshot은 `bIsSet`만 가진다.
+- P17 자동화는 선택 운용 팔을 이 공통 함수에 전달하고 P09의 운용·몸 상태 입력을 결합한다. P18은 실제 아군 무기 실행에 Snapshot의 Profile과 장비 값을 공급하고 선택 운용 팔을 공통 몸 상태 함수에 연결한다.
 
 ## 인벤토리·장착 상태 (TAL-P16)
 
@@ -16,10 +28,12 @@
 - `FPartyInventory.Equipment`는 GUID와 장비 Definition 참조를 보관한다. `FCharacterEquipmentState`는 캐릭터 GUID, 등록 시 고정한 UnitDefinition 참조, 슬롯별 장비 GUID를 보관한다. 내부 상태와 정의 참조는 `UPROPERTY`로 추적된다.
 - `CreateAndAddEquipment()`는 P15 인스턴스 생성 함수를 재사용하고, C++ `AddEquipment()`는 무효·중복 인스턴스를 거절한다. `RegisterCharacter()`는 유효한 GUID·정의를 한 번 연결하며 중복 등록으로 정의를 바꾸지 않는다.
 - `TryEquip()`은 소유·정의·클래스·슬롯·중복 검사를 통과한 뒤 슬롯만 변경한다. `AlreadyEquipped`와 `EquippedByOtherCharacter`를 구분한다. `TryUnequip()`은 슬롯 연결만 제거하며 소유 장비는 유지한다.
-- `GetInventory()`와 `GetCharacterState()`는 복사본을 반환한다. 전투 Runtime과 별개 UObject이며 GameInstance 보관·맵 전환 유지·최초 전투 ID 연결은 구현되어 있지 않다.
+- `GetInventory()`와 `GetCharacterState()`는 복사본을 반환한다. 전투 Runtime과 별개 UObject다. P18이 CharacterId를 전투 ID와 연결하며 GameInstance 보관·맵 전환 유지는 구현하지 않았다.
 - Editor/Game 빌드와 `ProjectTAL.P15.EquipmentDefinition`, `ProjectTAL.P16.PartyEquipmentState` 자동화 2개가 통과했다. 검사는 기존 `EquipmentDefinition.cpp`에 있다.
-- `/Game/Debug/BP/BP_EquipmentStateDebug`의 BeginPlay가 상태 객체 생성, 두 캐릭터 GUID 1회 저장·등록, 봉·칼 생성·소유 등록·MainHand 장착, 조회 복사본 갱신을 실행한다. 변수는 `EquipmentState`, `DolsoeEquipment`, `MusaEquipment`, `DolsoeCharacterId`, `MusaCharacterId`, `StaffInstance`, `SwordInstance` 7개다.
+- `/Game/Debug/BP/BP_EquipmentStateDebug`의 BeginPlay가 상태 객체 생성, 두 캐릭터 GUID 1회 저장·등록, 봉·칼 생성·소유 등록·MainHand 장착, 조회 복사본 갱신을 실행한다. 기존 `EquipmentState`, `DolsoeEquipment`, `MusaEquipment`, `DolsoeCharacterId`, `MusaCharacterId`, `StaffInstance`, `SwordInstance` 7개 변수를 유지한다.
+- P18의 `P18RunBattleDebug`, `P18ExecuteRepresentativeAttack`은 기존 장착 완료 뒤 두 아군과 장산범으로 seed1 전투를 시작하고 실제 활성 ID에 맞는 기본공격을 실행한다. 추가 변수는 `P18BattleRuntime`, `P18DolsoeRuntime`, `P18MusaRuntime`, `P18AttackResult`, `P18BattleStarted`, `P18AttackExecuted`, `P18EnemyRuntimeId`다. 별도 디버그 C++·새 BP·새 맵은 없다.
 - `/Game/TAL/Maps/L_For_Debug`에는 `BP_EquipmentStateDebug_C_0` 한 개가 배치되어 있다. BP Compile·BP/맵 저장 후 dirty=false를 확인했고, PIE의 두 캐릭터와 장비 GUID·정의·MainHand 대응 및 Details 화면 표시를 검증했다. 개발용 입력은 게임 초기 지급 구성이 아니다.
+- P18 대표 PIE에서도 두 독립 Snapshot과 캐릭터 ID를 조회했다. 무사의 `sword_basic_attack`은 명중85/Roll44로 적중해 `j_body`에 최종15·AP+2를 반환했다. 기존 TopDownController의 별도 빈 배열 오류는 P18 결과와 구분한다.
 
 ## 장비 데이터 (TAL-P15)
 
@@ -27,7 +41,7 @@
 - `Equipment/EquipmentDefinition.h/.cpp`의 `UEquipmentDefinition` 하나가 무기와 방어구의 정적 값을 소유한다. 공통 `EquipSlot`은 MainHand와 신체 6개 슬롯을 구분하며 타입에 맞는 데이터만 검사한다.
 - `Equipment/EquipmentTypes.h`는 장비 타입·슬롯, 무기·방어구 값, 정적 운용 프로필, `FEquipmentInstance`를 정의한다. 인스턴스 생성은 Definition 검증 후 GUID와 Definition 참조만 반환한다.
 - `UUnitDefinition`의 허용 무기·방어구 클래스 목록은 빈 배열을 허용하고 배열 내부 None·중복을 거절한다. `USkillDefinition::IsWeaponClassAllowed()`는 요구 클래스가 없거나 전달된 클래스와 같을 때 true를 반환한다.
-- 장비는 스킬·소유자·장착 상태를 보관하지 않는다. 현재 클래스 비교는 전달된 값만 검사하며 전투 실행에서 호출하지 않는다. 기존 전투 Snapshot과 피해 계산은 그대로다.
+- 장비는 스킬·소유자·장착 상태를 보관하지 않는다. 클래스 비교는 전달된 값만 검사하며 P18 전투 실행이 Snapshot의 무기 클래스를 공급한다. 전투 계산은 원본 장비 대신 Snapshot 값을 읽는다.
 - 에디터 Data Validation과 인스턴스 생성은 같은 `ValidateDefinition()`을 사용한다. 개발 자동화 검사는 `EquipmentDefinition.cpp`에 포함되어 있다.
 - 실제 자산 루트는 `/Game/DataAssets`다. `EquipmentDefinition/Weapon`에는 `DA_Equipment_Staff`, `DA_Equipment_Sword`, `EquipmentDefinition/Armor`에는 머리·몸통·좌우 팔·좌우 다리의 `DA_Armor_*` 6개가 있다.
 - `UnitDefinition/Ally/UDA_Dolsoe`는 `staff`, `UnitDefinition/Ally/UDA_Musa`는 `sword`를 허용한다. 두 유닛은 방어구 클래스 `head`, `torso`, `right_arm`, `left_arm`, `right_leg`, `left_leg`를 허용한다. 적 정의는 `UnitDefinition/Enemy/UDA_Jangsan`이다.
@@ -126,7 +140,7 @@
 
 - 상세 설계·검증·선택적 에디터 설정: [TAL-P08](Docs/Design/TAL-P08.md).
 - `FPartDefinition::PartEvasionModifier`는 정적 부위 회피 보정이며 기본값은 0이다. `UUnitDefinition::ValidateDefinition()`이 명중·회피의 유한한 비음수와 부위 보정의 유한성을 검사한다.
-- `BattleRuntime.cpp` 내부 `FHitCheckInput`과 순수 계산 함수가 명중 공식을 double로 합산한 뒤 일반 5~95, 필중 100을 계산한다. 부위 상태 입력은 P12 결과를 사용하고 무기 보정 입력은 현재 0이다.
+- `BattleRuntime.cpp` 내부 `FHitCheckInput`과 순수 계산 함수가 명중 공식을 double로 합산한 뒤 일반 5~95, 필중 100을 계산한다. 부위 상태 입력은 P12 결과를 사용하고 아군 무기 행동의 장비·운용 명중 입력은 P18 Snapshot과 P17 결과에서 얻는다. 맨손은 해당 타격 팔의 명중 보정만 사용한다.
 - `ResolveDirectHit()`은 기존 전투 `FRandomStream`에서 정수 1~100을 한 번 뽑는다. 필중도 한 번 뽑으며 `Roll <= HitChance`로 판정한다.
 - `FSkillExecutionResult::HitCheckResult`는 Single·Connected 기점의 Unit/Part ID, 명중률, Roll, 적중 여부를 계속 제공한다. P11의 다중 결과는 `DirectResults`에서 같은 결과 타입을 읽는다. 단계 값 2는 `HitCalculated`다.
 - Miss는 후속 계산을 건너뛰고 공통 행동 정산을 실행한다. 사전 조회·거절 요청은 명중 난수를 소비하지 않는다. HP·누적·부위 상태는 그대로 유지한다.
@@ -135,7 +149,7 @@
 
 - 상세 설계·검증·에디터 안내: [TAL-P09](Docs/Design/TAL-P09.md).
 - `Battle/Damage/BattleDamageCalculator.h/.cpp`: 일반 C++ 계산기 `FBattleDamageCalculator`와 값 타입 `FDirectDamageInput`, `FDirectDamageResult`, `FSecondaryDamageInput`, `FSecondaryDamageAllocation`, `FSecondaryDamageResult`를 정의한다. 상태나 Inventory를 소유하지 않는다.
-- 직접 계산: 기본 피해 → 공격자 → 장비 → 무기 운용 → 몸 상태 배율 → `100 / (100 + max(0, Defense))` → 공격 타입 배율 → Guard 경감 → 소수점 버림 → 최소 1. 중간값은 double, 최종값은 int32다. 몸 상태 배율은 P12 결과를 사용하고 공급자가 없는 공격자·장비·무기 운용 배율은 1, 추가 장비 방어는 0이다.
+- 직접 계산: 기본 피해 → 공격자 → 장비 → 무기 운용 → 몸 상태 배율 → `100 / (100 + max(0, Defense))` → 공격 타입 배율 → Guard 경감 → 소수점 버림 → 최소 1. 중간값은 double, 최종값은 int32다. P18이 장비·운용 배율과 피격 부위 방어구 값을 공급하고 몸 상태는 P12/P13 결과를 사용한다. 별도 공급자가 없는 공격자 배율은1이다. 맨손은 기존 계산기에 기본피해1·배율1·계산 방어0/Guard0을 전달하여 적중 직접피해1을 유지한다.
 - P11의 `BuildSkillExecutionPlan()`이 기존 방어·타입 Override와 각 피해 시점의 Guard로 호출 내부 Context를 준비한다. 피해·누적이 int32 범위를 넘으면 AP·원본 명중 난수·HP 변경 전에 거절한다.
 - 적중하면 `UBattleRuntime`의 private `ApplyDirectDamage()`가 기존 HP·타입 누적 변경 함수를 호출한다. HP는 0에서 멈추며 파괴 가능한 타입 누적에는 최종 피해 전체를 더한다. HP 0 비절단 부위 재공격도 같은 규칙을 사용한다.
 - `FSkillExecutionResult::DirectDamageResult`가 대상 ID·타입·단계별 수치·최종 피해를 읽기 전용으로 제공한다. 단계 숫자 3은 `DamageCalculated`이며 전체 효과 완료 여부는 P13까지 포함한 실행 결과에서 제공한다.
@@ -169,7 +183,7 @@
 - 기존 `FSkillPartRequirement::bUseRemainingPartCountAsHitCount`는 기본 false다. 부분 사용 허용과 별도로 남은 부위 개수를 타격 수로 선택하며, 기존 스킬은 1회 타격을 유지한다.
 - `USkillDefinition`의 `FPartStatePenalty`가 무력화·손상 보정을 정의한다. 기본은 0.75/-10과 0.50/-20, 정상은 1/0 고정이다. 재정의는 유한한 값만 허용하며 무력화의 두 값은 정상보다 낮고, 손상의 두 값은 무력화보다 낮아야 한다. 피해 배율은 양수다. 런타임과 Data Validation이 같은 검증을 쓴다.
 - 기존 공통 사용 부위 검사에서 절단만 남은 개수에서 제외하고, 남은 관련 부위 중 최악 상태 하나만 선택한다. `FBodyStateModifierResult`는 상태·원인 ID·보정·남은 개수·타격 수를 기록하며 이번 호출의 Context와 실행 결과에만 둔다. 새 계산기 객체나 상태 저장소는 없다.
-- 실행 계획은 타격 번호를 바깥 순서로 두며 A·B의 2회 공격은 A1→B1→A2→B2다. 기본 피해는 매 타격 전체 적용하고, 동일한 공격자 보정을 P08/P09에 한 번씩 공급한다. 직접 대상의 현재 Guard·절단·사망과 타격별 명중은 매 시점 반영한다.
+- 실행 계획은 타격 번호를 바깥 순서로 두며 A·B의 2회 공격은 A1→B1→A2→B2다. 기본 피해는 매 타격 전체 적용하고, 일반 스킬·무기 행동은 동일한 공격자 보정을 P08/P09에 한 번씩 공급한다. P18 맨손은 각 타격에 해당 팔의 명중 보정을 사용한다. 직접 대상의 현재 Guard·절단·사망과 타격별 명중은 매 시점 반영한다.
 - `FPlannedDirectTarget`이 해당 타격의 연결 피해 배열을 가진다. 임시 검증과 실제 실행은 직접 피해→상태→해당 타격 연결 피해 순서가 같으며, 뒤쪽 수치 오류도 원본 변경 전에 거부한다. `SecondaryResults`에는 매 타격 결과를 순서대로 추가한다.
 - `DirectResults.HitIndex`는 0부터 시작한다. Single·Connected의 기존 단일 결과는 첫 타격 기점 결과이며 Horizontal·All은 기본값이다. AP·기본 공격 횟수·승패는 행동 전체에서 한 번 정산한다.
 - 기존 `PartStateResolver.cpp` 자동화에 P12 회귀 검증을 추가했다. 실제 장산범 스킬 DataAsset·AI 연결·PIE는 P24 콘텐츠 업무로 인계한다.
@@ -189,7 +203,7 @@
 
 - 상세 설계·검증·에디터 인계: [TAL-P14](Docs/Design/TAL-P14.md).
 - `Battle/AI/BattleAITypes.h`의 `FAIActionDefinition`은 자체 스킬·모방 Source, 스킬 참조, 기본 Weight와 남은 사용 부위 수별 `RemainingUsagePartCountWeights`를 정의한다. `UUnitDefinition::AIActionOptions`가 소유하고 사용 부위 ID·스킬·재정의 키를 검증한다. 0 이하 Weight는 정의에 허용하되 실행 후보에서 제외한다.
-- `UBattleRuntime::RecordedPlayerAttacks`는 전투 공용 `FRecordedPlayerAttack` 배열이다. Ally 공격 실행·정산 성공 후 정의 객체별 허용 공격 값과 마지막 예정 Hit 수를 추가·갱신한다. 원본 참조는 동일성·식별용이며 모방 계산은 저장값을 읽는다. 목록은 UPROPERTY로 추적하고 Stage에 내보내지 않는다. Reset은 private, 새 전투는 새 Runtime을 사용한다.
+- `UBattleRuntime::RecordedPlayerAttacks`는 전투 공용 `FRecordedPlayerAttack` 배열이다. Ally 공격 실행·정산 성공 후 정의 객체별로 실제 실행 Context의 해결된 공격 타입·피해·확률과 예정 Hit 수를 추가·갱신한다. 원본 참조는 동일성·식별용이며 모방 계산은 저장값을 읽는다. 맨손도 실제 Blunt·피해1·골절0.01·타격 수를 기록한다. 목록은 UPROPERTY로 추적하고 Stage에 내보내지 않는다. Reset은 private, 새 전투는 새 Runtime을 사용한다.
 - `RunEnemyActivation()`은 외부 차례 시작 성공 뒤 현재 적 ID·라운드로 요청한다. `BattleRuntime.cpp` 내부 `FindValidAITargets()`가 기존 `ValidateSkillRequest()`를 재사용해 후보·대상·부위를 찾는다. 별도 AI 객체·Actor·StateTree는 없다.
 - 후보 검사에는 난수를 쓰지 않는다. 선택은 행동 Weight→모방일 때 기록 균등 선택→유효 생존 Ally→유효 부위 순이다. 정의·기록·아군 배열 순서와 부위 ID 사전순을 사용한다. 명시 Override 0은 기본 Weight로 되돌리지 않으며 모방 기록 수는 행동 Weight를 늘리지 않는다.
 - 기존 공개 Skill 요청과 API를 유지하고 내부 `ExecuteSkillInternal()`·공통 Context에서 모방 허용 값을 공급한다. BaseDamage×0.8과 기록된 예정 Hit 수를 사용하며 모방 자신의 머리 P12/P13 보정을 적용한다. AP 비용 0·스킬 명중 보정 0·필중 false로 실행하고 플레이어 AP·사용 부위·장비·운용·몸 상태를 복사하지 않는다.

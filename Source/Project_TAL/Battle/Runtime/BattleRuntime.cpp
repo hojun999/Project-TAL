@@ -1,7 +1,10 @@
 #include "BattleRuntime.h"
 
 #include "Battle/Damage/BattleDamageCalculator.h"
+#include "Battle/Equipment/EquipmentSnapshotBuilder.h"
+#include "Battle/Equipment/WeaponOperationResolver.h"
 #include "Battle/Parts/PartStateResolver.h"
+#include "Equipment/PartyEquipmentState.h"
 #include "UnitDefinition.h"
 #include "Project_TAL.h"
 #include "UObject/StrongObjectPtr.h"
@@ -21,12 +24,18 @@ struct FSkillExecutionContext
 	TArray<FName> TargetPartIds;
 	TArray<FPlannedDirectTarget> DirectTargets;
 	FBodyStateModifierResult BodyStateResult;
+	TArray<FBodyStateModifierResult> HitBodyStateResults;
 	EAttackType AttackType = EAttackType::Blunt;
 	ESkillTargetMode TargetMode = ESkillTargetMode::Single;
 	float BaseDamage = 0.0f;
 	float HitChanceModifier = 0.0f;
 	float FractureChance = 0.0f;
 	float BleedingChance = 0.0f;
+	float EquipmentDamageMultiplier = 1.0f;
+	float WeaponOperationDamageMultiplier = 1.0f;
+	float EquipmentAccuracyModifier = 0.0f;
+	float WeaponOperationAccuracyModifier = 0.0f;
+	bool bUnarmed = false;
 	bool bAlwaysHits = false;
 	FRandomStream RandomAfterExecution;
 };
@@ -157,18 +166,90 @@ namespace
 			return ESkillExecutionFailure::InvalidDefinition;
 		}
 		FBodyStateModifierResult& BodyState = OutContext.BodyStateResult;
-		if (!CalculateBodyStateModifiers(*Unit, *Request.Skill, Request.Skill->UsageParts.PartIds, BodyState)
-			|| (!Request.Skill->UsageParts.bAllowPartialUsage
-				&& BodyState.RemainingPartCount != Request.Skill->UsageParts.PartIds.Num())
-			|| (Request.Skill->UsageParts.bAllowPartialUsage
-				&& BodyState.RemainingPartCount < Request.Skill->UsageParts.MinimumRemainingCount))
+		const bool bAlly = Unit->SlotId.Side == EBattleSide::Ally;
+		const bool bBasicAttack = Request.Skill->ActionType == EBattleActionType::BasicAttack;
+		const bool bWeaponAttack = bAlly && !MimicRecord
+			&& (bBasicAttack || !Request.Skill->RequiredWeaponClassId.IsNone());
+		if (bAlly && !MimicRecord && !Unit->EquipmentSnapshot.WeaponInstanceId.IsValid() && !bBasicAttack)
 		{
 			return ESkillExecutionFailure::UsagePartsUnavailable;
 		}
-		BodyState.HitCount = Request.Skill->UsageParts.bUseRemainingPartCountAsHitCount ? BodyState.RemainingPartCount : 1;
-		if (MimicRecord)
+		if (bWeaponAttack && !Unit->EquipmentSnapshot.WeaponInstanceId.IsValid())
 		{
-			BodyState.HitCount = MimicRecord->HitCount;
+			if (!bBasicAttack)
+			{
+				return ESkillExecutionFailure::UsagePartsUnavailable;
+			}
+			OutContext.bUnarmed = true;
+			OutContext.AttackType = EAttackType::Blunt;
+			OutContext.TargetMode = ESkillTargetMode::Single;
+			OutContext.BaseDamage = 1.0f;
+			OutContext.HitChanceModifier = 0.0f;
+			OutContext.bAlwaysHits = false;
+			OutContext.FractureChance = 0.01f;
+			OutContext.BleedingChance = 0.0f;
+			for (const EEquipmentSlot Slot : {EEquipmentSlot::RightArm, EEquipmentSlot::LeftArm})
+			{
+				const FName* PartId = Unit->Definition->EquipmentSlotPartIds.Find(Slot);
+				FBodyStateModifierResult HitBodyState;
+				if (!PartId || !CalculateBodyStateModifiers(*Unit, *Request.Skill,
+					MakeArrayView(PartId, 1), HitBodyState))
+				{
+					return ESkillExecutionFailure::InvalidDefinition;
+				}
+				if (HitBodyState.RemainingPartCount > 0)
+				{
+					OutContext.HitBodyStateResults.Add(HitBodyState);
+				}
+			}
+			if (OutContext.HitBodyStateResults.IsEmpty())
+			{
+				return ESkillExecutionFailure::UsagePartsUnavailable;
+			}
+			BodyState.RemainingPartCount = OutContext.HitBodyStateResults.Num();
+			BodyState.HitCount = OutContext.HitBodyStateResults.Num();
+		}
+		else
+		{
+			TArray<FName> OperationPartIds;
+			TConstArrayView<FName> UsagePartIds = Request.Skill->UsageParts.PartIds;
+			if (bWeaponAttack)
+			{
+				if (!Request.Skill->IsWeaponClassAllowed(Unit->EquipmentSnapshot.WeaponClassId))
+				{
+					return ESkillExecutionFailure::UsagePartsUnavailable;
+				}
+				FWeaponOperationResult Operation;
+				if (!FWeaponOperationResolver::Resolve(Unit->EquipmentSnapshot.WeaponOperationProfile,
+					*Unit, Operation, DefinitionError))
+				{
+					return ESkillExecutionFailure::InvalidDefinition;
+				}
+				if (Operation.State == EWeaponOperationState::Unavailable)
+				{
+					return ESkillExecutionFailure::UsagePartsUnavailable;
+				}
+				OperationPartIds = MoveTemp(Operation.PartIds);
+				UsagePartIds = OperationPartIds;
+				OutContext.EquipmentDamageMultiplier = Unit->EquipmentSnapshot.WeaponDamageMultiplier;
+				OutContext.WeaponOperationDamageMultiplier = Operation.DamageMultiplier;
+				OutContext.EquipmentAccuracyModifier = Unit->EquipmentSnapshot.WeaponAccuracyModifier;
+				OutContext.WeaponOperationAccuracyModifier = Operation.AccuracyModifier;
+			}
+			if (!CalculateBodyStateModifiers(*Unit, *Request.Skill, UsagePartIds, BodyState)
+				|| (!bWeaponAttack && !Request.Skill->UsageParts.bAllowPartialUsage
+					&& BodyState.RemainingPartCount != Request.Skill->UsageParts.PartIds.Num())
+				|| (!bWeaponAttack && Request.Skill->UsageParts.bAllowPartialUsage
+					&& BodyState.RemainingPartCount < Request.Skill->UsageParts.MinimumRemainingCount))
+			{
+				return ESkillExecutionFailure::UsagePartsUnavailable;
+			}
+			BodyState.HitCount = !bWeaponAttack && Request.Skill->UsageParts.bUseRemainingPartCountAsHitCount
+				? BodyState.RemainingPartCount : 1;
+			if (MimicRecord)
+			{
+				BodyState.HitCount = MimicRecord->HitCount;
+			}
 		}
 		const FBattleUnitRuntime* Target = Runtime.FindUnitRuntime(Request.TargetUnitInstanceId);
 		if (!Target || !Target->Definition || Target->IsDead() || Target->SlotId.Side == Unit->SlotId.Side)
@@ -341,10 +422,31 @@ bool UBattleRuntime::StartBattle(const TArray<FBattleParticipantInput>& AllyPart
 
 	Reset();
 	RandomStream.Initialize(RandomSeed);
+	UPartyEquipmentState* PartyEquipmentState = AllyParticipants[0].PartyEquipmentState;
+	if (!PartyEquipmentState)
+	{
+		Reset();
+		return false;
+	}
+	const FPartyInventory Inventory = PartyEquipmentState->GetInventory();
 	for (const FBattleParticipantInput& Participant : AllyParticipants)
 	{
-		if (!CreateAllyRuntime(Participant.Definition, Participant.StageState, Participant.EquipmentSnapshot).IsValid())
+		FCharacterEquipmentState CharacterState;
+		FEquipmentSnapshot Snapshot;
+		FString SnapshotError;
+		if (!Participant.Definition || Participant.PartyEquipmentState != PartyEquipmentState || !Participant.CharacterId.IsValid()
+			|| (Participant.StageState.UnitInstanceId.IsValid()
+				&& Participant.StageState.UnitInstanceId != Participant.CharacterId)
+			|| !PartyEquipmentState->GetCharacterState(Participant.CharacterId, CharacterState)
+			|| !FEquipmentSnapshotBuilder::Build(Inventory, CharacterState, *Participant.Definition,
+				Snapshot, SnapshotError)
+			|| !CreateAllyRuntime(Participant.Definition, Participant.StageState, Snapshot,
+				Participant.CharacterId).IsValid())
 		{
+			if (!SnapshotError.IsEmpty())
+			{
+				UE_LOG(LogProject_TAL, Error, TEXT("Equipment snapshot failed: %s"), *SnapshotError);
+			}
 			Reset();
 			return false;
 		}
@@ -352,7 +454,7 @@ bool UBattleRuntime::StartBattle(const TArray<FBattleParticipantInput>& AllyPart
 
 	for (const FBattleParticipantInput& Participant : EnemyParticipants)
 	{
-		if (!CreateEnemyRuntime(Participant.Definition, Participant.StageState, Participant.EquipmentSnapshot).IsValid())
+		if (!CreateEnemyRuntime(Participant.Definition, Participant.StageState, FEquipmentSnapshot()).IsValid())
 		{
 			Reset();
 			return false;
@@ -638,9 +740,9 @@ void UBattleRuntime::Reset()
 }
 
 FGuid UBattleRuntime::CreateAllyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
-	const FEquipmentSnapshot& EquipmentSnapshot)
+	const FEquipmentSnapshot& EquipmentSnapshot, const FGuid& CharacterId)
 {
-	return CreateUnitRuntime(Definition, StageState, EquipmentSnapshot, EBattleSide::Ally, Allies);
+	return CreateUnitRuntime(Definition, StageState, EquipmentSnapshot, EBattleSide::Ally, Allies, CharacterId);
 }
 
 FGuid UBattleRuntime::CreateEnemyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
@@ -650,7 +752,8 @@ FGuid UBattleRuntime::CreateEnemyRuntime(UUnitDefinition* Definition, const FSta
 }
 
 FGuid UBattleRuntime::CreateUnitRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
-	const FEquipmentSnapshot& EquipmentSnapshot, const EBattleSide Side, TArray<FBattleUnitRuntime>& TargetUnits)
+	const FEquipmentSnapshot& EquipmentSnapshot, const EBattleSide Side, TArray<FBattleUnitRuntime>& TargetUnits,
+	const FGuid& FixedUnitInstanceId)
 {
 	if (!Definition)
 	{
@@ -670,7 +773,8 @@ FGuid UBattleRuntime::CreateUnitRuntime(UUnitDefinition* Definition, const FStag
 		return FGuid();
 	}
 
-	const FGuid UnitInstanceId = bRestoreStageState ? StageState.UnitInstanceId : FGuid::NewGuid();
+	const FGuid UnitInstanceId = FixedUnitInstanceId.IsValid() ? FixedUnitInstanceId
+		: (bRestoreStageState ? StageState.UnitInstanceId : FGuid::NewGuid());
 	if (FindUnitRuntime(UnitInstanceId))
 	{
 		return FGuid();
@@ -1350,11 +1454,14 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 			}
 			FDirectDamageInput Input;
 			Input.SkillDamage = OutContext.BaseDamage;
-			Input.BodyStateModifier = OutContext.BodyStateResult.DamageMultiplier;
-			// ponytail: 공격자/장비/무기 운용 공급 전 나머지 배율은 기존 기본값 1이다.
-			Input.EffectiveDefense = Defense;
-			Input.AttackTypeMultiplier = TypeMultiplier;
-			Input.GuardReduction = GuardReduction;
+			Input.EquipmentModifier = OutContext.EquipmentDamageMultiplier;
+			Input.WeaponOperationModifier = OutContext.WeaponOperationDamageMultiplier;
+			Input.BodyStateModifier = OutContext.bUnarmed ? 1.0
+				: OutContext.BodyStateResult.DamageMultiplier;
+			Input.EffectiveDefense = OutContext.bUnarmed ? 0.0
+				: Defense + Target->EquipmentSnapshot.ArmorDefenseModifiers.FindRef(PartId);
+			Input.AttackTypeMultiplier = OutContext.bUnarmed ? 1.0 : TypeMultiplier;
+			Input.GuardReduction = OutContext.bUnarmed ? 0.0 : GuardReduction;
 			Input.TargetUnitInstanceId = Request.TargetUnitInstanceId;
 			Input.TargetPartId = PartId;
 			Input.AttackType = OutContext.AttackType;
@@ -1383,8 +1490,11 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 			FHitCheckInput HitInput;
 			HitInput.Accuracy = Actor->Definition->Accuracy;
 			HitInput.SkillModifier = OutContext.HitChanceModifier;
-			HitInput.PartStateModifier = OutContext.BodyStateResult.AccuracyModifier;
-			// ponytail: 무기 명중 보정은 P18 공급 전까지 기존 값 0이다.
+			HitInput.WeaponModifier = OutContext.EquipmentAccuracyModifier
+				+ OutContext.WeaponOperationAccuracyModifier;
+			HitInput.PartStateModifier = OutContext.bUnarmed
+				? OutContext.HitBodyStateResults[HitIndex].AccuracyModifier
+				: OutContext.BodyStateResult.AccuracyModifier;
 			HitInput.Evasion = Target->Definition->EvasionRate;
 			HitInput.PartEvasionModifier = Definition->PartEvasionModifier;
 			HitInput.bAlwaysHits = OutContext.bAlwaysHits;
@@ -1538,7 +1648,7 @@ bool UBattleRuntime::ExecuteSkillInternal(const FSkillExecutionRequest& Request,
 	const FBattleUnitRuntime* Actor = FindUnitRuntime(Request.UnitInstanceId);
 	if (!MimicRecord && Actor && Actor->SlotId.Side == EBattleSide::Ally)
 	{
-		RecordPlayerAttack(Request.Skill, Context.BodyStateResult.HitCount);
+		RecordPlayerAttack(Request.Skill, Context);
 	}
 	return true;
 }
@@ -1670,7 +1780,7 @@ bool UBattleRuntime::RunEnemyActivation(const FGuid& UnitInstanceId, const int32
 	return bExecuted;
 }
 
-void UBattleRuntime::RecordPlayerAttack(USkillDefinition* Skill, const int32 HitCount)
+void UBattleRuntime::RecordPlayerAttack(USkillDefinition* Skill, const FSkillExecutionContext& Context)
 {
 	check(Skill);
 	FRecordedPlayerAttack* Record = RecordedPlayerAttacks.FindByPredicate([Skill](const FRecordedPlayerAttack& Candidate)
@@ -1682,12 +1792,12 @@ void UBattleRuntime::RecordPlayerAttack(USkillDefinition* Skill, const int32 Hit
 		Record = &RecordedPlayerAttacks.AddDefaulted_GetRef();
 		Record->Definition = Skill;
 	}
-	Record->AttackType = Skill->AttackType;
-	Record->TargetMode = Skill->TargetMode;
-	Record->BaseDamage = Skill->BaseDamage;
-	Record->FractureChance = Skill->FractureChance;
-	Record->BleedingChance = Skill->BleedingChance;
-	Record->HitCount = HitCount;
+	Record->AttackType = Context.AttackType;
+	Record->TargetMode = Context.TargetMode;
+	Record->BaseDamage = Context.BaseDamage;
+	Record->FractureChance = Context.FractureChance;
+	Record->BleedingChance = Context.BleedingChance;
+	Record->HitCount = Context.BodyStateResult.HitCount;
 }
 bool UBattleRuntime::CommitPreparedAction(const FGuid& ActionId, FActionCommitResult& OutResult)
 {
