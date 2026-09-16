@@ -42,6 +42,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Skill Execution")
 	ESkillExecutionFailure CanExecuteSkill(const FSkillExecutionRequest& Request) const;
 
+	UFUNCTION(BlueprintPure, Category = "Skill Execution")
+	ESkillExecutionFailure QuerySkillAvailability(const FSkillExecutionRequest& Request,
+		EBattleActionFailure& OutActionFailure) const;
+
+	// 실행 가능 여부와 독립적이다. 모방은 실제 선택한 기록을 전달한 경우에만 조회한다.
+	bool GetSkillAttackType(const FGuid& UnitInstanceId, const USkillDefinition* Skill,
+		EAttackType& OutType, const FRecordedPlayerAttack* MimicRecord = nullptr) const;
+
 	UFUNCTION(BlueprintCallable, Category = "Skill Execution")
 	bool ExecuteSkill(const FSkillExecutionRequest& Request, FSkillExecutionResult& OutResult);
 

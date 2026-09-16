@@ -84,6 +84,17 @@ bool CalculateBodyStateModifiers(const FBattleUnitRuntime& Unit, const USkillDef
 
 namespace
 {
+	EAttackType ResolveAttackType(const FBattleUnitRuntime& Unit, const USkillDefinition& Skill,
+		const FRecordedPlayerAttack* MimicRecord)
+	{
+		if (MimicRecord)
+		{
+			return MimicRecord->AttackType;
+		}
+		return Unit.SlotId.Side == EBattleSide::Ally && Skill.ActionType == EBattleActionType::BasicAttack
+			&& !Unit.EquipmentSnapshot.WeaponInstanceId.IsValid() ? EAttackType::Blunt : Skill.AttackType;
+	}
+
 	struct FHitCheckInput
 	{
 		double Accuracy = 0.0;
@@ -147,7 +158,6 @@ namespace
 		OutContext.ActionRequest.Type = MimicRecord ? EBattleActionType::Skill : Request.Skill->ActionType;
 		OutContext.ActionRequest.ActionPointCost = MimicRecord ? 0 : Request.Skill->ActionPointCost;
 		OutContext.ActionRequest.bEndsActivation = MimicRecord ? false : Request.Skill->bEndsActivation;
-		OutContext.AttackType = MimicRecord ? MimicRecord->AttackType : Request.Skill->AttackType;
 		OutContext.TargetMode = MimicRecord ? MimicRecord->TargetMode : Request.Skill->TargetMode;
 		OutContext.BaseDamage = MimicRecord ? MimicRecord->BaseDamage * 0.8f : Request.Skill->BaseDamage;
 		OutContext.HitChanceModifier = MimicRecord ? 0.0f : Request.Skill->HitChanceModifier;
@@ -161,6 +171,7 @@ namespace
 		}
 
 		const FBattleUnitRuntime* Unit = Runtime.FindUnitRuntime(Request.UnitInstanceId);
+		OutContext.AttackType = ResolveAttackType(*Unit, *Request.Skill, MimicRecord);
 		if (!Unit->Definition->ValidateDefinition(DefinitionError))
 		{
 			return ESkillExecutionFailure::InvalidDefinition;
@@ -181,7 +192,6 @@ namespace
 				return ESkillExecutionFailure::UsagePartsUnavailable;
 			}
 			OutContext.bUnarmed = true;
-			OutContext.AttackType = EAttackType::Blunt;
 			OutContext.TargetMode = ESkillTargetMode::Single;
 			OutContext.BaseDamage = 1.0f;
 			OutContext.HitChanceModifier = 0.0f;
@@ -1613,9 +1623,38 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 
 ESkillExecutionFailure UBattleRuntime::CanExecuteSkill(const FSkillExecutionRequest& Request) const
 {
+	EBattleActionFailure ActionFailure;
+	return QuerySkillAvailability(Request, ActionFailure);
+}
+
+ESkillExecutionFailure UBattleRuntime::QuerySkillAvailability(const FSkillExecutionRequest& Request,
+	EBattleActionFailure& OutActionFailure) const
+{
 	FSkillExecutionContext Context;
 	FActionCommitResult CommitResult;
-	return BuildSkillExecutionPlan(Request, Context, CommitResult);
+	const ESkillExecutionFailure Failure = BuildSkillExecutionPlan(Request, Context, CommitResult);
+	OutActionFailure = CommitResult.Failure;
+	return Failure;
+}
+
+bool UBattleRuntime::GetSkillAttackType(const FGuid& UnitInstanceId, const USkillDefinition* Skill,
+	EAttackType& OutType, const FRecordedPlayerAttack* MimicRecord) const
+{
+	OutType = EAttackType::Blunt;
+	const FBattleUnitRuntime* Unit = FindUnitRuntime(UnitInstanceId);
+	FString Error;
+	if (!Unit || !Unit->Definition || !Skill || !Skill->ValidateDefinition(Error)
+		|| (MimicRecord && (!MimicRecord->Definition || !IsValidAttackType(MimicRecord->AttackType))))
+	{
+		return false;
+	}
+	if (!MimicRecord && Unit->Definition->AIActionOptions.ContainsByPredicate([Skill](const FAIActionDefinition& Action)
+		{ return Action.Skill == Skill && Action.Source == EAIActionSource::Mimic; }))
+	{
+		return false;
+	}
+	OutType = ResolveAttackType(*Unit, *Skill, MimicRecord);
+	return true;
 }
 
 bool UBattleRuntime::ExecuteSkill(const FSkillExecutionRequest& Request, FSkillExecutionResult& OutResult)

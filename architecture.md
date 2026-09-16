@@ -1,5 +1,13 @@
 # Project TAL 아키텍처
 
+## 최소 전투 HUD (TAL-P21)
+
+- `Battle/UI/BattleHUDTypes.h`는 UObject 참조 없는 표시 값을 정의한다. `UBattleHUDLibrary`가 기존 Runtime 조회·GUID·부위 ID·후보 스킬을 `FBattleHUDFrame` 복사본으로 바꾸고 실제 실행 결과를 피드백 문구로 변환한다.
+- `UBattleHUDWidget`은 표시 값·텍스트·진행 바만 소유한다. Runtime·View·정의 객체를 보관하지 않으며 전투 상태를 변경하지 않는다. 현재 차례/AP·아군 HP·선택 적/부위·파괴 누적·순서/속도·행동 불가·Snapshot을 스크롤 영역에 표시한다.
+- `UBattleRuntime::QuerySkillAvailability()`는 기존 실행 계획과 행동 실패 원인을 재사용한다. `GetSkillAttackType()`과 실제 실행은 맨손/모방 타입 결정 함수를 공유한다. 선택 타입 우선, 파괴 불가·미선택 시 누적/Threshold 최대, 동률 타격 규칙을 표시에 사용한다.
+- 기존 `/Game/Debug/BP/BP_EquipmentStateDebug`가 native Widget을 전투 시작 전에 생성하고 `P21RefreshHUD`에 현재 GUID·기존 적 ID·`j_body`·후보 스킬·실제 결과를 공급한다. EndPlay에서 Widget을 제거한 뒤 기존 Presentation을 종료한다. 새 Content 자산은 없다.
+- Editor 빌드·HUD 임시 자동화·기존 P10 회귀·BP Compile/Save·Data Validation·Stage2 NullRHI PIE를 검증했다. 실제 화면 가독성은 아직 수동 확인이 필요하다. 상세 결과와 재현은 [P21 문서](Docs/Design/TAL-P21-Minimal-Battle-HUD.md)에 기록한다.
+
 ## 전투 View 연결 (TAL-P20)
 
 - `Battle/View/BattlePresentation.h/.cpp`의 `UBattlePresentation`이 Runtime ID별 View Registry, 슬롯·정의 선검증, Deferred Spawn, 초기 부위 상태 적용과 Focus 조회를 제공한다. 입력·실패 값은 `BattlePresentationTypes.h`에 있다.
