@@ -1,5 +1,15 @@
 # Project TAL 아키텍처
 
+## 2.5D 유닛 표현 (TAL-P19)
+
+- 상세 입력값·검증·재현: [TAL-P19 문서](Docs/Design/TAL-P19-Unit-View.md).
+- `Battle/View/UnitVisualTypes.h`와 `UUnitVisualDefinition`은 시각 파츠 ID·게임플레이 매핑·부모 계층·상대 변환·6종 Flipbook·대표 Focus를 정의한다. 기존 `UUnitDefinition`을 정적으로 참조하고 양쪽 `VisualPartIds` 일치, 부모 순환, 유효한 재생 길이와 대표 Focus를 공통 검증한다.
+- `ABattleUnitViewActor`는 외부 GUID·정의·SlotTransform으로 한 번 초기화한다. 단일 `UPROPERTY` 맵이 복수 `UPaperFlipbookComponent`를 보관한다. 생성 후 계층을 연결하며 Actor Tick·충돌 없이 고정 Facing을 유지한다. Runtime 참조와 전투 상태 쓰기 경로는 없다.
+- 상태 입력은 Normal/Disabled/Damaged를 표시한다. 절단은 직접 매핑과 전체 시각 자손을 영구 숨기되 게임플레이 상태는 변경하지 않는다. 명시 대표 Component의 월드 Focus를 반환하며 없거나 숨겨지면 Identity와 실패를 반환한다.
+- 일회성 표현은 사망 > 피격 > 공격 순서로 하나만 재생한다. 공격/피격 뒤 최신 상태를 복원하고 사망은 마지막 프레임을 유지한다. 수락한 명령은 완료 또는 취소를 한 번 알린다. 정상 완료 콜백의 다음 재생은 허용하고 교체 취소 중 재진입은 거절한다.
+- `/Game/TAL/Debug/UnitView`의 임시 도형 자산16개와 기존 유닛 정의3개 매핑으로 돌쇠6·무사7·장산범6 파츠를 검증했다. 모두 MaskedUnlit·RenderLayer0이며 비제로 Layer의 겹침 정렬은 검증 범위가 아니다.
+- 기존 `L_For_Debug`의 Simulate 월드에 직접 주입하여 3종 표시·상태 색·1:N 절단을 확인했다. 새 BP/맵이나 영구 배치 View는 없다. 최종 Editor 기본 DLL 빌드 및 P10/P15/P16/P19 자동화4개가 통과했다.
+
 ## 전투 진입 장비 Snapshot (TAL-P18)
 
 - 상세 설계·설정·검증: [TAL-P18 문서](Docs/Design/TAL-P18-Equipment-Snapshot.md).
