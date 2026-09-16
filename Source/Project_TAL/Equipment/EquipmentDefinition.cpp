@@ -61,23 +61,35 @@ bool UEquipmentDefinition::ValidateDefinition(FString& OutError) const
 	{
 		return Fail(TEXT("무기는 MainHand와 WeaponClassId, 유효한 AttackType과 보정값이 필요합니다."));
 	}
-	const FWeaponOperationProfile& Profile = WeaponData.OperationProfile;
-	if (!HasValidPartIds(Profile.PrimaryPartIds)
-		|| Profile.MinimumRequiredPartCount < 1
-		|| Profile.NormalRequiredPartCount < Profile.MinimumRequiredPartCount
-		|| Profile.NormalRequiredPartCount > Profile.PrimaryPartIds.Num()
-		|| !IsValidEquipmentMagnitude(Profile.MinimumDamageMultiplier)
-		|| !FMath::IsFinite(Profile.MinimumAccuracyModifier))
+	FString ProfileError;
+	if (!WeaponData.OperationProfile.Validate(ProfileError))
 	{
-		return Fail(TEXT("주 운용 부위는 None/중복 없이 최소 개수 >= 1, 최소 <= 정상 <= 부위 수여야 하며 보정값이 유효해야 합니다."));
+		return Fail(*ProfileError);
 	}
-	if (Profile.bAlternativeAllowed
-		&& (!HasValidPartIds(Profile.AlternativePartIds)
-			|| Profile.AlternativePartIds.Num() < Profile.MinimumRequiredPartCount
-			|| !IsValidEquipmentMagnitude(Profile.AlternativeDamageMultiplier)
-			|| !FMath::IsFinite(Profile.AlternativeAccuracyModifier)))
+	return true;
+}
+
+bool FWeaponOperationProfile::Validate(FString& OutError) const
+{
+	OutError.Reset();
+	if (!HasValidPartIds(PrimaryPartIds)
+		|| MinimumRequiredPartCount < 1
+		|| NormalRequiredPartCount < MinimumRequiredPartCount
+		|| NormalRequiredPartCount > PrimaryPartIds.Num()
+		|| !IsValidEquipmentMagnitude(MinimumDamageMultiplier)
+		|| !FMath::IsFinite(MinimumAccuracyModifier))
 	{
-		return Fail(TEXT("대체 운용 부위는 None/중복 없이 최소 개수 이상이어야 하며 보정값이 유효해야 합니다."));
+		OutError = TEXT("주 운용 부위는 None/중복 없이 최소 개수 >= 1, 최소 <= 정상 <= 부위 수여야 하며 보정값이 유효해야 합니다.");
+		return false;
+	}
+	if (bAlternativeAllowed
+		&& (!HasValidPartIds(AlternativePartIds)
+			|| AlternativePartIds.Num() < MinimumRequiredPartCount
+			|| !IsValidEquipmentMagnitude(AlternativeDamageMultiplier)
+			|| !FMath::IsFinite(AlternativeAccuracyModifier)))
+	{
+		OutError = TEXT("대체 운용 부위는 None/중복 없이 최소 개수 이상이어야 하며 보정값이 유효해야 합니다.");
+		return false;
 	}
 	return true;
 }
@@ -118,7 +130,9 @@ EDataValidationResult UEquipmentDefinition::IsDataValid(FDataValidationContext& 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Battle/Runtime/UnitDefinition.h"
 #include "Battle/Skills/SkillDefinition.h"
+#include "PartyEquipmentState.h"
 #include "Misc/AutomationTest.h"
+#include "UObject/GarbageCollection.h"
 #include <limits>
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEquipmentDefinitionTest, "ProjectTAL.P15.EquipmentDefinition",
@@ -250,6 +264,159 @@ bool FEquipmentDefinitionTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("필요 클래스 일치"), Skill->IsWeaponClassAllowed(TEXT("Staff")));
 	TestFalse(TEXT("필요 클래스 불일치"), Skill->IsWeaponClassAllowed(TEXT("Sword")));
 	TestFalse(TEXT("필요 클래스 있으나 입력 None"), Skill->IsWeaponClassAllowed(NAME_None));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPartyEquipmentStateTest, "ProjectTAL.P16.PartyEquipmentState",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPartyEquipmentStateTest::RunTest(const FString& Parameters)
+{
+	UPartyEquipmentState* State = NewObject<UPartyEquipmentState>();
+	State->AddToRoot();
+	UUnitDefinition* StaffUnit = NewObject<UUnitDefinition>();
+	StaffUnit->AllowedWeaponClassIds = {TEXT("Staff")};
+	StaffUnit->AllowedArmorClassIds = {TEXT("LightArmor")};
+	UUnitDefinition* SwordUnit = NewObject<UUnitDefinition>();
+	SwordUnit->AllowedWeaponClassIds = {TEXT("Sword")};
+	SwordUnit->AllowedArmorClassIds = {TEXT("LightArmor")};
+
+	const auto MakeEquipment = [](const EEquipmentType Type, const EEquipmentSlot Slot, const FName ClassId)
+	{
+		UEquipmentDefinition* Definition = NewObject<UEquipmentDefinition>();
+		Definition->EquipmentId = FName(*FString::Printf(TEXT("Test_%d_%d"), static_cast<int32>(Type), static_cast<int32>(Slot)));
+		Definition->DisplayName = FText::FromString(TEXT("P16 검증 장비"));
+		Definition->EquipmentType = Type;
+		Definition->EquipSlot = Slot;
+		if (Type == EEquipmentType::Weapon)
+		{
+			Definition->WeaponData.WeaponClassId = ClassId;
+			Definition->WeaponData.OperationProfile.PrimaryPartIds = {TEXT("RightArm")};
+		}
+		else
+		{
+			Definition->ArmorData.ArmorClassId = ClassId;
+		}
+		return Definition;
+	};
+	const auto AddInstance = [this, State](UEquipmentDefinition* Definition, FEquipmentInstance& OutInstance)
+	{
+		FString Error;
+		return TestTrue(TEXT("유효 장비 인스턴스 생성"),
+			FEquipmentInstance::CreateEquipmentInstance(Definition, OutInstance, Error))
+			&& TestTrue(TEXT("파티 인벤토리에 장비 추가"), State->AddEquipment(OutInstance));
+	};
+
+	UEquipmentDefinition* StaffDefinition = MakeEquipment(EEquipmentType::Weapon, EEquipmentSlot::MainHand, TEXT("Staff"));
+	UEquipmentDefinition* SwordDefinition = MakeEquipment(EEquipmentType::Weapon, EEquipmentSlot::MainHand, TEXT("Sword"));
+	FEquipmentInstance FirstStaff, SecondStaff, Sword;
+	TestTrue(TEXT("공개 API가 P15 생성 후 장비 추가"), State->CreateAndAddEquipment(StaffDefinition, FirstStaff));
+	AddInstance(StaffDefinition, SecondStaff);
+	AddInstance(SwordDefinition, Sword);
+	TestTrue(TEXT("동일 정의 복수 GUID"), FirstStaff.EquipmentInstanceId != SecondStaff.EquipmentInstanceId
+		&& FirstStaff.Definition == SecondStaff.Definition);
+
+	TArray<FEquipmentInstance> ArmorInstances;
+	for (int32 SlotIndex = static_cast<int32>(EEquipmentSlot::Head);
+		SlotIndex <= static_cast<int32>(EEquipmentSlot::RightLeg); ++SlotIndex)
+	{
+		FEquipmentInstance& Armor = ArmorInstances.AddDefaulted_GetRef();
+		AddInstance(MakeEquipment(EEquipmentType::Armor, static_cast<EEquipmentSlot>(SlotIndex), TEXT("LightArmor")), Armor);
+	}
+	const int32 OwnedCount = State->GetInventory().Equipment.Num();
+	FEquipmentInstance InvalidInstance;
+	TestFalse(TEXT("공개 API가 무효 정의 거절"), State->CreateAndAddEquipment(nullptr, InvalidInstance));
+	InvalidInstance.Definition = StaffDefinition;
+	TestFalse(TEXT("무효 GUID 장비 추가 거절"), State->AddEquipment(InvalidInstance));
+	TestFalse(TEXT("중복 GUID 장비 추가 거절"), State->AddEquipment(FirstStaff));
+	UEquipmentDefinition* InvalidDefinition = MakeEquipment(EEquipmentType::Armor, EEquipmentSlot::MainHand, TEXT("LightArmor"));
+	InvalidInstance.EquipmentInstanceId = FGuid::NewGuid();
+	InvalidInstance.Definition = InvalidDefinition;
+	TestFalse(TEXT("잘못된 클래스/슬롯 정의 장비 추가 거절"), State->AddEquipment(InvalidInstance));
+	TestEqual(TEXT("장비 추가 실패 상태 보존"), State->GetInventory().Equipment.Num(), OwnedCount);
+
+	const FGuid FirstCharacter = FGuid::NewGuid();
+	const FGuid SecondCharacter = FGuid::NewGuid();
+	TestTrue(TEXT("첫 캐릭터 등록"), State->RegisterCharacter(FirstCharacter, StaffUnit));
+	TestTrue(TEXT("둘째 캐릭터 등록"), State->RegisterCharacter(SecondCharacter, SwordUnit));
+	TestFalse(TEXT("중복 캐릭터 등록 거절"), State->RegisterCharacter(FirstCharacter, SwordUnit));
+	TestFalse(TEXT("무효 캐릭터 GUID 등록 거절"), State->RegisterCharacter(FGuid(), StaffUnit));
+	TestFalse(TEXT("무효 유닛 정의 등록 거절"), State->RegisterCharacter(FGuid::NewGuid(), nullptr));
+	FCharacterEquipmentState RegisteredState;
+	TestTrue(TEXT("등록 정의 고정"), State->GetCharacterState(FirstCharacter, RegisteredState)
+		&& RegisteredState.UnitDefinition == StaffUnit);
+
+	TestTrue(TEXT("주무기 장착"), State->TryEquip(FirstCharacter, EEquipmentSlot::MainHand,
+		FirstStaff.EquipmentInstanceId).bSuccess);
+	for (int32 Index = 0; Index < ArmorInstances.Num(); ++Index)
+	{
+		TestTrue(TEXT("방어구 슬롯 장착"), State->TryEquip(FirstCharacter,
+			static_cast<EEquipmentSlot>(Index + 1), ArmorInstances[Index].EquipmentInstanceId).bSuccess);
+	}
+	FCharacterEquipmentState BeforeFailures;
+	State->GetCharacterState(FirstCharacter, BeforeFailures);
+	TestEqual(TEXT("7개 슬롯 보관"), BeforeFailures.EquippedInstanceIds.Num(), 7);
+	TestEqual(TEXT("미등록 캐릭터"), State->TryEquip(FGuid::NewGuid(), EEquipmentSlot::MainHand,
+		SecondStaff.EquipmentInstanceId).Failure, EEquipmentEquipFailure::UnknownCharacter);
+	TestEqual(TEXT("무효 캐릭터 GUID"), State->TryEquip(FGuid(), EEquipmentSlot::MainHand,
+		SecondStaff.EquipmentInstanceId).Failure, EEquipmentEquipFailure::InvalidCharacterId);
+	TestEqual(TEXT("무효 장비 GUID"), State->TryEquip(FirstCharacter, EEquipmentSlot::MainHand,
+		FGuid()).Failure, EEquipmentEquipFailure::InvalidEquipmentInstanceId);
+	TestEqual(TEXT("미소유 장비"), State->TryEquip(FirstCharacter, EEquipmentSlot::MainHand,
+		FGuid::NewGuid()).Failure, EEquipmentEquipFailure::EquipmentNotOwned);
+	TestEqual(TEXT("무효 슬롯"), State->TryEquip(FirstCharacter, static_cast<EEquipmentSlot>(255),
+		SecondStaff.EquipmentInstanceId).Failure, EEquipmentEquipFailure::InvalidSlot);
+	TestEqual(TEXT("슬롯 불일치"), State->TryEquip(FirstCharacter, EEquipmentSlot::Head,
+		SecondStaff.EquipmentInstanceId).Failure, EEquipmentEquipFailure::SlotMismatch);
+	TestEqual(TEXT("같은 캐릭터 중복 요청"), State->TryEquip(FirstCharacter, EEquipmentSlot::MainHand,
+		FirstStaff.EquipmentInstanceId).Failure, EEquipmentEquipFailure::AlreadyEquipped);
+	TestEqual(TEXT("다른 캐릭터 선점 요청"), State->TryEquip(SecondCharacter, EEquipmentSlot::MainHand,
+		FirstStaff.EquipmentInstanceId).Failure, EEquipmentEquipFailure::EquippedByOtherCharacter);
+	TestEqual(TEXT("허용하지 않은 클래스"), State->TryEquip(FirstCharacter, EEquipmentSlot::MainHand,
+		Sword.EquipmentInstanceId).Failure, EEquipmentEquipFailure::ClassNotAllowed);
+	FCharacterEquipmentState AfterFailures;
+	State->GetCharacterState(FirstCharacter, AfterFailures);
+	TestTrue(TEXT("장착 실패 상태 보존"), BeforeFailures.EquippedInstanceIds.OrderIndependentCompareEqual(
+		AfterFailures.EquippedInstanceIds));
+
+	TestTrue(TEXT("슬롯 교체"), State->TryEquip(FirstCharacter, EEquipmentSlot::MainHand,
+		SecondStaff.EquipmentInstanceId).bSuccess);
+	State->GetCharacterState(FirstCharacter, AfterFailures);
+	TestEqual(TEXT("교체한 GUID"), AfterFailures.EquippedInstanceIds[EEquipmentSlot::MainHand],
+		SecondStaff.EquipmentInstanceId);
+	TestTrue(TEXT("슬롯 해제"), State->TryUnequip(FirstCharacter, EEquipmentSlot::MainHand).bSuccess);
+	TestEqual(TEXT("빈 슬롯 해제"), State->TryUnequip(FirstCharacter, EEquipmentSlot::MainHand).Failure,
+		EEquipmentEquipFailure::EmptySlot);
+	TestEqual(TEXT("미등록 캐릭터 해제"), State->TryUnequip(FGuid::NewGuid(), EEquipmentSlot::MainHand).Failure,
+		EEquipmentEquipFailure::UnknownCharacter);
+	TestEqual(TEXT("교체/해제 후 소유 수 보존"), State->GetInventory().Equipment.Num(), OwnedCount);
+	TestTrue(TEXT("둘째 캐릭터 허용 무기 장착"), State->TryEquip(SecondCharacter,
+		EEquipmentSlot::MainHand, Sword.EquipmentInstanceId).bSuccess);
+
+	FCharacterEquipmentState Copy;
+	State->GetCharacterState(FirstCharacter, Copy);
+	Copy.EquippedInstanceIds.Reset();
+	State->GetCharacterState(FirstCharacter, AfterFailures);
+	TestEqual(TEXT("조회 복사본 독립"), AfterFailures.EquippedInstanceIds.Num(), 6);
+	FCharacterEquipmentState SecondState;
+	TestTrue(TEXT("두 캐릭터 독립 상태"), State->GetCharacterState(SecondCharacter, SecondState)
+		&& SecondState.EquippedInstanceIds.Num() == 1 && AfterFailures.EquippedInstanceIds.Num() == 6);
+	for (int32 SlotIndex = static_cast<int32>(EEquipmentSlot::Head);
+		SlotIndex <= static_cast<int32>(EEquipmentSlot::RightLeg); ++SlotIndex)
+	{
+		TestTrue(TEXT("방어구 슬롯 해제"), State->TryUnequip(FirstCharacter,
+			static_cast<EEquipmentSlot>(SlotIndex)).bSuccess);
+	}
+	State->GetCharacterState(FirstCharacter, AfterFailures);
+	TestTrue(TEXT("첫 캐릭터 7개 슬롯 해제 완료"), AfterFailures.EquippedInstanceIds.IsEmpty());
+	TestEqual(TEXT("전체 해제 뒤 소유 수 보존"), State->GetInventory().Equipment.Num(), OwnedCount);
+
+	const TWeakObjectPtr<UUnitDefinition> WeakUnit = StaffUnit;
+	const TWeakObjectPtr<UEquipmentDefinition> WeakEquipment = StaffDefinition;
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+	TestTrue(TEXT("상태의 UPROPERTY가 유닛 정의 GC 참조 유지"), WeakUnit.IsValid());
+	TestTrue(TEXT("인벤토리의 UPROPERTY가 장비 정의 GC 참조 유지"), WeakEquipment.IsValid());
+	State->RemoveFromRoot();
 	return true;
 }
 #endif

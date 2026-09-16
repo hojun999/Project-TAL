@@ -27,6 +27,11 @@ EPartState FPartStateResolver::Resolve(const FPartStateTransitionInput& Input)
 #include "Battle/Runtime/BattleRuntime.h"
 #include "Battle/Runtime/UnitDefinition.h"
 #include "Battle/Skills/SkillDefinition.h"
+#include "Battle/Equipment/WeaponOperationResolver.h"
+#include "Battle/Equipment/EquipmentSnapshotBuilder.h"
+#include "Equipment/EquipmentDefinition.h"
+#include "Equipment/EquipmentTypes.h"
+#include "Equipment/PartyEquipmentState.h"
 #include "Misc/AutomationTest.h"
 #include <limits>
 
@@ -69,12 +74,41 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 		Skill->bAlwaysHits = bAlwaysHits;
 		return Skill;
 	};
+	const auto EquipTestWeapon = [](UPartyEquipmentState* PartyState, const FGuid CharacterId,
+		UUnitDefinition* Unit)
+	{
+		const FName ClassId(TEXT("P18TestWeapon"));
+		Unit->AllowedWeaponClassIds.AddUnique(ClassId);
+		UEquipmentDefinition* Weapon = NewObject<UEquipmentDefinition>(PartyState);
+		Weapon->EquipmentId = TEXT("P18TestWeapon");
+		Weapon->DisplayName = FText::FromString(TEXT("P18 Test Weapon"));
+		Weapon->WeaponData.WeaponClassId = ClassId;
+		Weapon->WeaponData.DamageMultiplier = 1.0f;
+		Weapon->WeaponData.AccuracyModifier = 0.0f;
+		Weapon->WeaponData.OperationProfile.PrimaryPartIds = {Unit->Parts[0].PartId};
+		FEquipmentInstance Instance;
+		return PartyState->CreateAndAddEquipment(Weapon, Instance)
+			&& PartyState->TryEquip(CharacterId, EEquipmentSlot::MainHand,
+				Instance.EquipmentInstanceId).bSuccess;
+	};
 	const auto StartRuntime = [&](UUnitDefinition* Ally, UUnitDefinition* Enemy, const int32 Seed,
 		FGuid& OutAllyId, FGuid& OutEnemyId)
 	{
 		UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+		UPartyEquipmentState* PartyState = NewObject<UPartyEquipmentState>(Runtime);
+		const FGuid CharacterId = FGuid::NewGuid();
+		if (!PartyState->RegisterCharacter(CharacterId, Ally))
+		{
+			return static_cast<UBattleRuntime*>(nullptr);
+		}
+		if (!EquipTestWeapon(PartyState, CharacterId, Ally))
+		{
+			return static_cast<UBattleRuntime*>(nullptr);
+		}
 		FBattleParticipantInput AllyInput;
 		AllyInput.Definition = Ally;
+		AllyInput.PartyEquipmentState = PartyState;
+		AllyInput.CharacterId = CharacterId;
 		FBattleParticipantInput EnemyInput;
 		EnemyInput.Definition = Enemy;
 		if (!Runtime->StartBattle({AllyInput}, {EnemyInput}, Seed))
@@ -805,7 +839,12 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	TArray<FBattleParticipantInput> AllyInputs;
 	TArray<FBattleParticipantInput> EnemyInputs;
 	FBattleParticipantInput Participant;
+	UPartyEquipmentState* MultiPartyState = NewObject<UPartyEquipmentState>();
 	Participant.Definition = Ally;
+	Participant.PartyEquipmentState = MultiPartyState;
+	Participant.CharacterId = FGuid::NewGuid();
+	TestTrue(TEXT("P13 다수 전투 아군 등록"), MultiPartyState->RegisterCharacter(Participant.CharacterId, Ally));
+	TestTrue(TEXT("P13 다수 전투 아군 무기"), EquipTestWeapon(MultiPartyState, Participant.CharacterId, Ally));
 	AllyInputs.Add(Participant);
 	Participant.Definition = Enemy;
 	EnemyInputs.Add(Participant);
@@ -982,6 +1021,12 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	UBattleRuntime* SharedRuntime = NewObject<UBattleRuntime>();
 	FBattleParticipantInput P14AllyInput;
 	P14AllyInput.Definition = Ally;
+	P14AllyInput.PartyEquipmentState = NewObject<UPartyEquipmentState>(SharedRuntime);
+	P14AllyInput.CharacterId = FGuid::NewGuid();
+	TestTrue(TEXT("P14 동일 정의 아군 등록"),
+		P14AllyInput.PartyEquipmentState->RegisterCharacter(P14AllyInput.CharacterId, Ally));
+	TestTrue(TEXT("P14 동일 정의 아군 무기"),
+		EquipTestWeapon(P14AllyInput.PartyEquipmentState, P14AllyInput.CharacterId, Ally));
 	FBattleParticipantInput P14EnemyInput;
 	P14EnemyInput.Definition = Enemy;
 	if (!TestTrue(TEXT("P14 동일 정의 적 둘 전투"),
@@ -1047,11 +1092,18 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	MimicAction.Skill = MimicSkill;
 	Enemy->AIActionOptions.Add(MimicAction);
 	UBattleRuntime* TargetRuntime = NewObject<UBattleRuntime>();
+	UPartyEquipmentState* TargetPartyState = NewObject<UPartyEquipmentState>(TargetRuntime);
 	TArray<FBattleParticipantInput> P14TargetAllies;
 	for (UUnitDefinition* Definition : {Recorder, ValidTarget, DeadTarget})
 	{
 		FBattleParticipantInput TargetInput;
 		TargetInput.Definition = Definition;
+		TargetInput.PartyEquipmentState = TargetPartyState;
+		TargetInput.CharacterId = FGuid::NewGuid();
+		TestTrue(TEXT("P14 대상 필터 아군 등록"),
+			TargetPartyState->RegisterCharacter(TargetInput.CharacterId, Definition));
+		TestTrue(TEXT("P14 대상 필터 아군 무기"),
+			EquipTestWeapon(TargetPartyState, TargetInput.CharacterId, Definition));
 		P14TargetAllies.Add(TargetInput);
 	}
 	P14EnemyInput.Definition = Enemy;
@@ -1157,6 +1209,446 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("P14 Weight overflow 거절"), Runtime->RunEnemyActivation(EnemyId, RoundNumber, P14Decision));
 	TestTrue(TEXT("P14 Weight overflow 차례 종료"), P14Decision.BasicActionResult.bActivationEnded);
 	TestFalse(TEXT("P14 Weight overflow 반복 행동 방지"), Runtime->CanUnitAct(EnemyId));
+
+	// P17: 양팔 상태 16조합을 봉·칼에 각각 적용한다. 전투 Snapshot 연결은 P18이다.
+	for (const bool bSword : {false, true})
+	{
+		const FName RightId(bSword ? TEXT("m_arm_right") : TEXT("d_arm_right"));
+		const FName LeftId(bSword ? TEXT("m_arm_left") : TEXT("d_arm_left"));
+		UUnitDefinition* OperationUnit = MakeUnit(RightId, 100, 200, 1.0f);
+		OperationUnit->Parts.Add(MakePart(LeftId, 100));
+		FBattleUnitRuntime Operator;
+		Operator.Definition = OperationUnit;
+		for (const FName Id : {RightId, LeftId})
+		{
+			FPartRuntime& Part = Operator.Parts.AddDefaulted_GetRef();
+			Part.PartId = Id;
+			Part.CurrentHP = 100;
+		}
+		FWeaponOperationProfile Profile;
+		Profile.PrimaryPartIds = {RightId};
+		Profile.bAlternativeAllowed = !bSword;
+		Profile.AlternativePartIds = {LeftId};
+		Profile.AlternativeDamageMultiplier = 0.6f;
+		Profile.AlternativeAccuracyModifier = -15.0f;
+		if (bSword)
+		{
+			Profile.PrimaryPartIds.Add(LeftId);
+			Profile.NormalRequiredPartCount = 2;
+			Profile.MinimumDamageMultiplier = 0.6f;
+			Profile.MinimumAccuracyModifier = -10.0f;
+			Profile.AlternativePartIds = {TEXT("d_arm_left")}; // 비활성 잔여 ID는 무시한다.
+		}
+		FWeaponOperationResult Operation;
+		FString OperationError;
+		for (int32 RightState = 0; RightState < 4; ++RightState)
+		{
+			for (int32 LeftState = 0; LeftState < 4; ++LeftState)
+			{
+				Operator.Parts[0].State = static_cast<EPartState>(RightState);
+				Operator.Parts[1].State = static_cast<EPartState>(LeftState);
+				const FString Case = FString::Printf(TEXT("P17 %s 오른팔%d 왼팔%d"), bSword ? TEXT("칼") : TEXT("봉"), RightState, LeftState);
+				if (!TestTrue(Case, FWeaponOperationResolver::Resolve(Profile, Operator, Operation, OperationError)))
+				{
+					return false;
+				}
+				const bool bRight = RightState != 3;
+				const bool bLeft = LeftState != 3;
+				const EWeaponOperationState Expected = bSword
+					? (bRight && bLeft ? EWeaponOperationState::Normal : (bRight || bLeft ? EWeaponOperationState::Minimum : EWeaponOperationState::Unavailable))
+					: (bRight ? EWeaponOperationState::Normal : (bLeft ? EWeaponOperationState::Alternative : EWeaponOperationState::Unavailable));
+				TestEqual(Case + TEXT(" 운용 상태"), static_cast<uint8>(Operation.State), static_cast<uint8>(Expected));
+				TArray<FName> ExpectedParts;
+				if (bRight) ExpectedParts.Add(RightId);
+				if (bLeft && (bSword || !bRight)) ExpectedParts.Add(LeftId);
+				TestTrue(Case + TEXT(" 선택 부위·순서"), Operation.PartIds == ExpectedParts);
+				const bool bReduced = Expected == EWeaponOperationState::Minimum || Expected == EWeaponOperationState::Alternative;
+				TestTrue(Case + TEXT(" 피해 보정"), FMath::IsNearlyEqual(Operation.DamageMultiplier, bReduced ? 0.6 : 1.0, 0.000001));
+				TestEqual(Case + TEXT(" 명중 보정"), Operation.AccuracyModifier, bReduced ? (bSword ? -10.0f : -15.0f) : 0.0f);
+				TestTrue(Case + TEXT(" 원본 유지"), Operator.Parts[0].State == static_cast<EPartState>(RightState)
+					&& Operator.Parts[1].State == static_cast<EPartState>(LeftState)
+					&& Operator.Parts[0].CurrentHP == 100 && Profile.PrimaryPartIds[0] == RightId && OperationError.IsEmpty());
+			}
+		}
+
+		USkillDefinition* OperationSkill = MakeSkill(RightId, EAttackType::Blunt, 100.0f);
+		Operator.Parts[0].State = EPartState::Severed;
+		Operator.Parts[1].State = EPartState::Damaged;
+		TestTrue(TEXT("P17 축소·대체 계산"), FWeaponOperationResolver::Resolve(Profile, Operator, Operation, OperationError));
+		FBodyStateModifierResult Body;
+		TestTrue(TEXT("P17 기존 고정 오른팔 대신 선택 왼팔"), CalculateBodyStateModifiers(Operator, *OperationSkill, Operation.PartIds, Body));
+		TestEqual(TEXT("P17 왼팔 손상 보정"), Body.DamageMultiplier, 0.5);
+		TestEqual(TEXT("P17 손상 명중"), Body.AccuracyModifier, -20.0f);
+		TestEqual(TEXT("P17 보정 원인 왼팔"), Body.SourcePartId, LeftId);
+		FDirectDamageInput DamageInput;
+		DamageInput.SkillDamage = 100.0;
+		DamageInput.WeaponOperationModifier = Operation.DamageMultiplier;
+		DamageInput.BodyStateModifier = Body.DamageMultiplier;
+		FDirectDamageResult DamageResult;
+		TestTrue(TEXT("P17 기존 P09 계산"), FBattleDamageCalculator::CalculateDirectDamage(DamageInput, DamageResult));
+		TestTrue(TEXT("P17 운용 단계 60"), FMath::IsNearlyEqual(DamageResult.AfterWeaponOperationModifier, 60.0, 0.00001));
+		TestEqual(TEXT("P17 운용·손상 한 번씩 적용 30"), DamageResult.FinalDamage, 30);
+		Operator.Parts[1].Fracture.RemainingActivations = 2;
+		TestTrue(TEXT("P17 선택 팔 골절"), CalculateBodyStateModifiers(Operator, *OperationSkill, Operation.PartIds, Body));
+		DamageInput.EquipmentModifier = 2.0;
+		DamageInput.BodyStateModifier = Body.DamageMultiplier;
+		TestTrue(TEXT("P17 장비·운용·몸 상태·골절 결합"), FBattleDamageCalculator::CalculateDirectDamage(DamageInput, DamageResult));
+		TestEqual(TEXT("P17 장비 단계 200"), DamageResult.AfterEquipmentModifier, 200.0);
+		TestEqual(TEXT("P17 골절 포함 최종 54"), DamageResult.FinalDamage, 54);
+		TestEqual(TEXT("P17 운용과 몸 상태 명중 별도 합산"), Operation.AccuracyModifier + Body.AccuracyModifier, bSword ? -35.0f : -40.0f);
+
+		Operator.Parts[0].State = EPartState::Normal;
+		TestTrue(TEXT("P17 양팔 재계산"), FWeaponOperationResolver::Resolve(Profile, Operator, Operation, OperationError));
+		TestTrue(TEXT("P17 선택 부위만 몸 상태에 반영"), CalculateBodyStateModifiers(Operator, *OperationSkill, Operation.PartIds, Body));
+		TestTrue(TEXT("P17 봉 반대팔 손상·골절 무시 / 칼 최악 상태 한 번"), FMath::IsNearlyEqual(Body.DamageMultiplier, bSword ? 0.45 : 1.0));
+		Operator.Parts[0].Fracture.RemainingActivations = 2;
+		TestTrue(TEXT("P17 양팔 골절 보정"), CalculateBodyStateModifiers(Operator, *OperationSkill, Operation.PartIds, Body));
+		TestTrue(TEXT("P17 복수 골절도 한 번"), FMath::IsNearlyEqual(Body.DamageMultiplier, bSword ? 0.45 : 0.9));
+		Operator.Parts[0].State = EPartState::Disabled;
+		Operator.Parts[0].Fracture.RemainingActivations = 0;
+		Operator.Parts[1].State = EPartState::Severed;
+		TestTrue(TEXT("P17 무력화 운용"), FWeaponOperationResolver::Resolve(Profile, Operator, Operation, OperationError));
+		TestTrue(TEXT("P17 무력화 보정"), CalculateBodyStateModifiers(Operator, *OperationSkill, Operation.PartIds, Body));
+		TestEqual(TEXT("P17 기본 무력화"), Body.DamageMultiplier, 0.75);
+		OperationSkill->bOverrideBodyStatePenalties = true;
+		OperationSkill->DisabledPenalty = {0.8f, -8.0f};
+		TestTrue(TEXT("P17 기존 스킬 재정의 사용"), CalculateBodyStateModifiers(Operator, *OperationSkill, Operation.PartIds, Body));
+		TestTrue(TEXT("P17 무력화 재정의"), FMath::IsNearlyEqual(Body.DamageMultiplier, 0.8, 0.000001));
+		TestEqual(TEXT("P17 타격 정책 미적용"), Body.HitCount, 1);
+
+		FWeaponOperationProfile InvalidProfile = Profile;
+		InvalidProfile.PrimaryPartIds.Add(RightId);
+		TestFalse(TEXT("P17 중복 Profile 거절"), FWeaponOperationResolver::Resolve(InvalidProfile, Operator, Operation, OperationError));
+		TestTrue(TEXT("P17 실패 출력 초기화"), Operation.State == EWeaponOperationState::Unavailable && Operation.PartIds.IsEmpty() && !OperationError.IsEmpty());
+		InvalidProfile = Profile;
+		InvalidProfile.PrimaryPartIds[0] = TEXT("UnknownPart");
+		TestFalse(TEXT("P17 없는 ID를 절단으로 숨기지 않음"), FWeaponOperationResolver::Resolve(InvalidProfile, Operator, Operation, OperationError));
+		Operator.Parts.RemoveAt(0);
+		TestFalse(TEXT("P17 Runtime 부위 누락"), FWeaponOperationResolver::Resolve(Profile, Operator, Operation, OperationError));
+		TestFalse(TEXT("P17 몸 상태 부위 누락"), CalculateBodyStateModifiers(Operator, *OperationSkill, Profile.PrimaryPartIds, Body));
+		TestTrue(TEXT("P17 몸 상태 실패 출력 초기화"), Body.SourcePartId.IsNone() && Body.RemainingPartCount == 0);
+	}
+
+	// P18: P16 장착 상태를 값 Snapshot으로 복사하고 실제 맨손·방어·기록 흐름에 연결한다.
+	{
+		const FName RightArmId(TEXT("p18_arm_right"));
+		const FName LeftArmId(TEXT("p18_arm_left"));
+		const FName TargetId(TEXT("p18_body"));
+		UUnitDefinition* P18Ally = MakeUnit(RightArmId, 100, 100, 0.0f);
+		P18Ally->Parts.Add(MakePart(LeftArmId, 100));
+		P18Ally->Accuracy = 100.0f;
+		P18Ally->InitialActionPoints = 0;
+		P18Ally->EquipmentSlotPartIds = {
+			{EEquipmentSlot::RightArm, RightArmId}, {EEquipmentSlot::LeftArm, LeftArmId}};
+		UUnitDefinition* P18Enemy = MakeUnit(TargetId, 1000, 1000, 100.0f);
+		P18Enemy->Defense = 1000.0f;
+		P18Enemy->AttackTypeMultipliers[EAttackType::Blunt] = 10.0f;
+		P18Enemy->Guard.PartId = TargetId;
+		P18Enemy->Guard.BaseDamageReduction = 0.9f;
+
+		UPartyEquipmentState* P18Party = NewObject<UPartyEquipmentState>();
+		const FGuid P18CharacterId = FGuid::NewGuid();
+		TestTrue(TEXT("P18 맨손 캐릭터 등록"), P18Party->RegisterCharacter(P18CharacterId, P18Ally));
+		FBattleParticipantInput P18AllyInput;
+		P18AllyInput.Definition = P18Ally;
+		P18AllyInput.PartyEquipmentState = P18Party;
+		P18AllyInput.CharacterId = P18CharacterId;
+		FBattleParticipantInput P18EnemyInput;
+		P18EnemyInput.Definition = P18Enemy;
+		UBattleRuntime* P18Runtime = NewObject<UBattleRuntime>();
+		TestTrue(TEXT("P18 맨손 전투 진입"), P18Runtime->StartBattle({P18AllyInput}, {P18EnemyInput}, 73));
+		TestTrue(TEXT("P18 왼팔 손상"), P18Runtime->SetPartState(P18CharacterId, LeftArmId, EPartState::Damaged));
+		FGuid P18ActiveId;
+		int32 P18Round = 0;
+		TestTrue(TEXT("P18 적 차례 시작"), P18Runtime->BeginCurrentActivation(P18ActiveId, P18Round));
+		TestEqual(TEXT("P18 방어 준비 적 차례"), P18ActiveId, P18Runtime->GetEnemies()[0].UnitInstanceId);
+		USkillDefinition* P18Fracture = MakeSkill(TargetId, EAttackType::Blunt, 0.0f);
+		P18Fracture->FractureChance = 1.0f;
+		P18Fracture->bEndsActivation = false;
+		FSkillExecutionResult P18FractureResult;
+		TestTrue(TEXT("P18 왼팔 골절 적용"), Execute(P18Runtime, P18Fracture, P18ActiveId, P18Round,
+			P18CharacterId, LeftArmId, P18FractureResult));
+		FBattleActionRequest P18GuardRequest;
+		P18GuardRequest.UnitInstanceId = P18ActiveId;
+		P18GuardRequest.ExpectedRoundNumber = P18Round;
+		P18GuardRequest.Type = EBattleActionType::Guard;
+		FActionCommitResult P18GuardResult;
+		TestTrue(TEXT("P18 높은 Guard 준비"), P18Runtime->ExecuteBasicAction(P18GuardRequest, P18GuardResult));
+		TestTrue(TEXT("P18 아군 차례 시작"), P18Runtime->BeginCurrentActivation(P18ActiveId, P18Round));
+		TestEqual(TEXT("P18 아군 CharacterId 런타임 ID"), P18ActiveId, P18CharacterId);
+		FBattleUnitRuntime P18View;
+		TestTrue(TEXT("P18 왼팔 조회"), P18Runtime->GetUnitRuntime(P18CharacterId, P18View));
+		TestEqual(TEXT("P18 왼팔 골절 확인"), P18View.FindPart(LeftArmId)->Fracture.RemainingActivations, 2);
+		USkillDefinition* P18Basic = MakeSkill(RightArmId, EAttackType::Slash, 18.0f, true);
+		P18Basic->ActionType = EBattleActionType::BasicAttack;
+		P18Basic->ActionPointCost = 0;
+		P18Basic->HitChanceModifier = 3.0f;
+		P18Basic->FractureChance = 0.1f;
+		P18Basic->BleedingChance = 0.15f;
+		FSkillExecutionResult P18Attack;
+		TestTrue(TEXT("P18 맨손 기본공격"), Execute(P18Runtime, P18Basic, P18CharacterId, P18Round,
+			P18Runtime->GetEnemies()[0].UnitInstanceId, TargetId, P18Attack));
+		TestEqual(TEXT("P18 양팔 두 타격"), P18Attack.DirectResults.Num(), 2);
+		if (P18Attack.DirectResults.Num() == 2)
+		{
+			TestEqual(TEXT("P18 오른팔 HitIndex"), P18Attack.DirectResults[0].HitIndex, 0);
+			TestEqual(TEXT("P18 왼팔 HitIndex"), P18Attack.DirectResults[1].HitIndex, 1);
+			TestEqual(TEXT("P18 오른팔 정상 명중"), P18Attack.DirectResults[0].HitCheckResult.HitChance, 95.0f);
+			TestEqual(TEXT("P18 왼팔 손상+골절 명중"), P18Attack.DirectResults[1].HitCheckResult.HitChance, 75.0f);
+			int32 P18HitCount = 0;
+			for (const FSkillDirectTargetResult& Direct : P18Attack.DirectResults)
+			{
+				if (Direct.Outcome == ESkillTargetOutcome::Hit)
+				{
+					++P18HitCount;
+					TestEqual(TEXT("P18 방어·타입·Guard 무시 최종1"), Direct.DirectDamageResult.FinalDamage, 1);
+					TestEqual(TEXT("P18 P09 방어 뒤1"), Direct.DirectDamageResult.AfterDefense, 1.0);
+					TestEqual(TEXT("P18 P09 타입 뒤1"), Direct.DirectDamageResult.AfterAttackTypeMultiplier, 1.0);
+					TestEqual(TEXT("P18 P09 Guard 뒤1"), Direct.DirectDamageResult.AfterGuardReduction, 1.0);
+				}
+			}
+			TestTrue(TEXT("P18 피해1 실제 적중 존재"), P18HitCount > 0);
+		}
+		TestEqual(TEXT("P18 기본공격 AP 행동당 +2"), P18Attack.CommitResult.ActionPointDelta, 2);
+		const TArray<FRecordedPlayerAttack>& P18Records = P18Runtime->GetRecordedPlayerAttacks();
+		TestEqual(TEXT("P18 실제 Context 한 건 기록"), P18Records.Num(), 1);
+		if (P18Records.Num() == 1)
+		{
+			TestEqual(TEXT("P18 기록 Blunt"), P18Records[0].AttackType, EAttackType::Blunt);
+			TestEqual(TEXT("P18 기록 Single"), P18Records[0].TargetMode, ESkillTargetMode::Single);
+			TestEqual(TEXT("P18 기록 피해1"), P18Records[0].BaseDamage, 1.0f);
+			TestEqual(TEXT("P18 기록 골절1%"), P18Records[0].FractureChance, 0.01f);
+			TestEqual(TEXT("P18 기록 출혈0"), P18Records[0].BleedingChance, 0.0f);
+			TestEqual(TEXT("P18 기록 2타"), P18Records[0].HitCount, 2);
+		}
+		const int32 EnemyHPAfterAttack = P18Runtime->GetEnemies()[0].CurrentTotalHP;
+		FSkillExecutionResult RejectedAttack;
+		TestFalse(TEXT("P18 차례당 재공격 거절"), Execute(P18Runtime, P18Basic, P18CharacterId, P18Round,
+			P18Runtime->GetEnemies()[0].UnitInstanceId, TargetId, RejectedAttack));
+		TestEqual(TEXT("P18 재공격 HP 불변"), P18Runtime->GetEnemies()[0].CurrentTotalHP, EnemyHPAfterAttack);
+		TestTrue(TEXT("P18 재공격 AP 조회"), P18Runtime->GetUnitRuntime(P18CharacterId, P18View));
+		TestEqual(TEXT("P18 재공격 AP 불변"), P18View.CurrentActionPoints, 2);
+
+		USkillDefinition* P18Skill = MakeSkill(RightArmId, EAttackType::Blunt, 10.0f);
+		P18Skill->ActionPointCost = 0;
+		UBattleRuntime* SkillRejectRuntime = NewObject<UBattleRuntime>();
+		TestTrue(TEXT("P18 맨손 Skill 거절 전투"), SkillRejectRuntime->StartBattle({P18AllyInput}, {P18EnemyInput}, 74));
+		TestTrue(TEXT("P18 맨손 Skill 거절 적 차례"), SkillRejectRuntime->BeginCurrentActivation(P18ActiveId, P18Round));
+		FBattleActionRequest EndEnemy;
+		EndEnemy.UnitInstanceId = P18ActiveId;
+		EndEnemy.ExpectedRoundNumber = P18Round;
+		EndEnemy.Type = EBattleActionType::EndActivation;
+		TestTrue(TEXT("P18 맨손 Skill 거절 적 종료"), SkillRejectRuntime->ExecuteBasicAction(EndEnemy, P18GuardResult));
+		TestTrue(TEXT("P18 맨손 Skill 거절 아군 차례"), SkillRejectRuntime->BeginCurrentActivation(P18ActiveId, P18Round));
+		FSkillExecutionResult SkillRejected;
+		TestFalse(TEXT("P18 맨손은 일반 Skill 불가"), Execute(SkillRejectRuntime, P18Skill, P18CharacterId,
+			P18Round, SkillRejectRuntime->GetEnemies()[0].UnitInstanceId, TargetId, SkillRejected));
+		TestEqual(TEXT("P18 맨손 Skill 실패"), SkillRejected.Failure, ESkillExecutionFailure::UsagePartsUnavailable);
+
+		TestTrue(TEXT("P18 한 팔 절단 준비"), SkillRejectRuntime->SetPartState(P18CharacterId, RightArmId, EPartState::Severed));
+		P18Basic->ActionType = EBattleActionType::BasicAttack;
+		FSkillExecutionResult OneArmAttack;
+		TestTrue(TEXT("P18 한 팔 기본공격"), Execute(SkillRejectRuntime, P18Basic, P18CharacterId, P18Round,
+			SkillRejectRuntime->GetEnemies()[0].UnitInstanceId, TargetId, OneArmAttack));
+		TestEqual(TEXT("P18 한 팔 한 타격"), OneArmAttack.DirectResults.Num(), 1);
+
+		UBattleRuntime* NoArmRuntime = NewObject<UBattleRuntime>();
+		TestTrue(TEXT("P18 양팔 절단 전투"), NoArmRuntime->StartBattle({P18AllyInput}, {P18EnemyInput}, 75));
+		TestTrue(TEXT("P18 양팔 절단 적 차례"), NoArmRuntime->BeginCurrentActivation(P18ActiveId, P18Round));
+		EndEnemy.UnitInstanceId = P18ActiveId;
+		EndEnemy.ExpectedRoundNumber = P18Round;
+		TestTrue(TEXT("P18 양팔 절단 적 종료"), NoArmRuntime->ExecuteBasicAction(EndEnemy, P18GuardResult));
+		TestTrue(TEXT("P18 양팔 절단 아군 차례"), NoArmRuntime->BeginCurrentActivation(P18ActiveId, P18Round));
+		TestTrue(TEXT("P18 오른팔 절단"), NoArmRuntime->SetPartState(P18CharacterId, RightArmId, EPartState::Severed));
+		TestTrue(TEXT("P18 왼팔 절단"), NoArmRuntime->SetPartState(P18CharacterId, LeftArmId, EPartState::Severed));
+		FSkillExecutionRequest NoArmRequest;
+		NoArmRequest.Skill = P18Basic;
+		NoArmRequest.UnitInstanceId = P18CharacterId;
+		NoArmRequest.ExpectedRoundNumber = P18Round;
+		NoArmRequest.TargetUnitInstanceId = NoArmRuntime->GetEnemies()[0].UnitInstanceId;
+		NoArmRequest.TargetPartId = TargetId;
+		TestEqual(TEXT("P18 양팔 절단 공격불가"), NoArmRuntime->CanExecuteSkill(NoArmRequest),
+			ESkillExecutionFailure::UsagePartsUnavailable);
+
+		UEquipmentDefinition* SnapshotWeapon = NewObject<UEquipmentDefinition>(P18Party);
+		SnapshotWeapon->EquipmentId = TEXT("p18_snapshot_weapon");
+		SnapshotWeapon->DisplayName = FText::FromString(TEXT("P18 Snapshot Weapon"));
+		SnapshotWeapon->WeaponData.WeaponClassId = TEXT("p18_weapon");
+		SnapshotWeapon->WeaponData.DamageMultiplier = 1.0f;
+		SnapshotWeapon->WeaponData.OperationProfile.PrimaryPartIds = {RightArmId};
+		P18Ally->AllowedWeaponClassIds.Add(TEXT("p18_weapon"));
+		FEquipmentInstance SnapshotWeaponInstance;
+		TestTrue(TEXT("P18 Snapshot 무기 추가"), P18Party->CreateAndAddEquipment(SnapshotWeapon, SnapshotWeaponInstance));
+		TestTrue(TEXT("P18 Snapshot 무기 장착"), P18Party->TryEquip(P18CharacterId, EEquipmentSlot::MainHand,
+			SnapshotWeaponInstance.EquipmentInstanceId).bSuccess);
+		UEquipmentDefinition* SnapshotArmor = NewObject<UEquipmentDefinition>(P18Party);
+		SnapshotArmor->EquipmentId = TEXT("p18_snapshot_armor");
+		SnapshotArmor->DisplayName = FText::FromString(TEXT("P18 Snapshot Armor"));
+		SnapshotArmor->EquipmentType = EEquipmentType::Armor;
+		SnapshotArmor->EquipSlot = EEquipmentSlot::RightArm;
+		SnapshotArmor->ArmorData.ArmorClassId = TEXT("p18_armor");
+		SnapshotArmor->ArmorData.DefenseModifier = 5.0f;
+		P18Ally->AllowedArmorClassIds.Add(TEXT("p18_armor"));
+		FEquipmentInstance SnapshotArmorInstance;
+		TestTrue(TEXT("P18 Snapshot 방어구 추가"), P18Party->CreateAndAddEquipment(SnapshotArmor, SnapshotArmorInstance));
+		TestTrue(TEXT("P18 Snapshot 방어구 장착"), P18Party->TryEquip(P18CharacterId, EEquipmentSlot::RightArm,
+			SnapshotArmorInstance.EquipmentInstanceId).bSuccess);
+		UBattleRuntime* SnapshotRuntime = NewObject<UBattleRuntime>();
+		TestTrue(TEXT("P18 장착 Snapshot 진입"), SnapshotRuntime->StartBattle({P18AllyInput}, {P18EnemyInput}, 76));
+		TestTrue(TEXT("P18 장착 Snapshot 조회"), SnapshotRuntime->GetUnitRuntime(P18CharacterId, P18View));
+		TestEqual(TEXT("P18 무기 값복사"), P18View.EquipmentSnapshot.WeaponDamageMultiplier, 1.0f);
+		TestEqual(TEXT("P18 방어 값복사"), P18View.EquipmentSnapshot.ArmorDefenseModifiers.FindRef(RightArmId), 5.0f);
+		TestTrue(TEXT("P18 방어 실제 적 차례"), SnapshotRuntime->BeginCurrentActivation(P18ActiveId, P18Round));
+		USkillDefinition* ArmorAttack = MakeSkill(TargetId, EAttackType::Blunt, 100.0f);
+		FSkillExecutionResult ArmorAttackResult;
+		TestTrue(TEXT("P18 방어구 실제 공격"), Execute(SnapshotRuntime, ArmorAttack, P18ActiveId, P18Round,
+			P18CharacterId, RightArmId, ArmorAttackResult));
+		TestEqual(TEXT("P18 피격 부위 방어구 +5 최종95"), ArmorAttackResult.DirectDamageResult.FinalDamage, 95);
+		SnapshotWeapon->WeaponData.DamageMultiplier = 9.0f;
+		SnapshotArmor->ArmorData.DefenseModifier = 99.0f;
+		TestTrue(TEXT("P18 원본 변경 후 현재 조회"), SnapshotRuntime->GetUnitRuntime(P18CharacterId, P18View));
+		TestEqual(TEXT("P18 현재 전투 무기 독립"), P18View.EquipmentSnapshot.WeaponDamageMultiplier, 1.0f);
+		TestEqual(TEXT("P18 현재 전투 방어 독립"), P18View.EquipmentSnapshot.ArmorDefenseModifiers.FindRef(RightArmId), 5.0f);
+		UBattleRuntime* NextSnapshotRuntime = NewObject<UBattleRuntime>();
+		TestTrue(TEXT("P18 다음 진입 갱신"), NextSnapshotRuntime->StartBattle({P18AllyInput}, {P18EnemyInput}, 77));
+		TestTrue(TEXT("P18 다음 Snapshot 조회"), NextSnapshotRuntime->GetUnitRuntime(P18CharacterId, P18View));
+		TestEqual(TEXT("P18 다음 무기값 반영"), P18View.EquipmentSnapshot.WeaponDamageMultiplier, 9.0f);
+		TestEqual(TEXT("P18 다음 방어값 반영"), P18View.EquipmentSnapshot.ArmorDefenseModifiers.FindRef(RightArmId), 99.0f);
+		TestTrue(TEXT("P18 무기 실제 적 차례"), NextSnapshotRuntime->BeginCurrentActivation(P18ActiveId, P18Round));
+		EndEnemy.UnitInstanceId = P18ActiveId;
+		EndEnemy.ExpectedRoundNumber = P18Round;
+		TestTrue(TEXT("P18 무기 실제 적 종료"), NextSnapshotRuntime->ExecuteBasicAction(EndEnemy, P18GuardResult));
+		TestTrue(TEXT("P18 무기 실제 아군 차례"), NextSnapshotRuntime->BeginCurrentActivation(P18ActiveId, P18Round));
+		TestTrue(TEXT("P18 무기 사용팔 손상"), NextSnapshotRuntime->SetPartState(P18CharacterId, RightArmId, EPartState::Damaged));
+		USkillDefinition* WeaponSkill = MakeSkill(RightArmId, EAttackType::Slash, 10.0f, false);
+		WeaponSkill->RequiredWeaponClassId = TEXT("p18_weapon");
+		WeaponSkill->ActionPointCost = 0;
+		FSkillExecutionResult WeaponAttackResult;
+		TestTrue(TEXT("P18 장착 무기 실제 Skill"), Execute(NextSnapshotRuntime, WeaponSkill, P18CharacterId, P18Round,
+			NextSnapshotRuntime->GetEnemies()[0].UnitInstanceId, TargetId, WeaponAttackResult));
+		TestEqual(TEXT("P18 무기 명중+사용팔 몸상태"), WeaponAttackResult.HitCheckResult.HitChance, 80.0f);
+		TestTrue(TEXT("P18 무기 실제 적중"), WeaponAttackResult.HitCheckResult.bHit);
+		if (WeaponAttackResult.HitCheckResult.bHit)
+		{
+			TestEqual(TEXT("P18 장비 배율 단계90"), WeaponAttackResult.DirectDamageResult.AfterEquipmentModifier, 90.0);
+			TestEqual(TEXT("P18 P17 운용 단계90"), WeaponAttackResult.DirectDamageResult.AfterWeaponOperationModifier, 90.0);
+			TestEqual(TEXT("P18 P12 몸상태 단계45"), WeaponAttackResult.DirectDamageResult.AfterBodyStateModifier, 45.0);
+		}
+
+		UUnitDefinition* MimicEnemy = DuplicateObject(P18Enemy, GetTransientPackage());
+		MimicEnemy->Speed = 0.0f;
+		MimicEnemy->Accuracy = 100.0f;
+		MimicEnemy->bUsesActionPoints = false;
+		MimicEnemy->MaxActionPoints = 0;
+		MimicEnemy->InitialActionPoints = 0;
+		USkillDefinition* MimicDefinition = MakeSkill(TargetId, EAttackType::Slash, 999.0f);
+		FAIActionDefinition P18MimicAction;
+		P18MimicAction.Source = EAIActionSource::Mimic;
+		P18MimicAction.Skill = MimicDefinition;
+		P18MimicAction.Weight = 1;
+		MimicEnemy->AIActionOptions = {P18MimicAction};
+		P18Ally->Speed = 100.0f;
+		FBattleParticipantInput MimicEnemyInput;
+		MimicEnemyInput.Definition = MimicEnemy;
+		UPartyEquipmentState* MimicParty = NewObject<UPartyEquipmentState>();
+		const FGuid MimicCharacterId = FGuid::NewGuid();
+		TestTrue(TEXT("P18 모방 맨손 캐릭터 등록"), MimicParty->RegisterCharacter(MimicCharacterId, P18Ally));
+		FBattleParticipantInput MimicAllyInput;
+		MimicAllyInput.Definition = P18Ally;
+		MimicAllyInput.PartyEquipmentState = MimicParty;
+		MimicAllyInput.CharacterId = MimicCharacterId;
+		UBattleRuntime* MimicRuntime = NewObject<UBattleRuntime>();
+		TestTrue(TEXT("P18 맨손 모방 전투"), MimicRuntime->StartBattle({MimicAllyInput}, {MimicEnemyInput}, 81));
+		TestTrue(TEXT("P18 맨손 모방 아군 차례"), MimicRuntime->BeginCurrentActivation(P18ActiveId, P18Round));
+		FSkillExecutionResult MimicSourceAttack;
+		TestTrue(TEXT("P18 맨손 모방 원본 공격"), Execute(MimicRuntime, P18Basic, MimicCharacterId, P18Round,
+			MimicRuntime->GetEnemies()[0].UnitInstanceId, TargetId, MimicSourceAttack));
+		FBattleActionRequest MimicEnd;
+		MimicEnd.UnitInstanceId = MimicCharacterId;
+		MimicEnd.ExpectedRoundNumber = P18Round;
+		MimicEnd.Type = EBattleActionType::EndActivation;
+		TestTrue(TEXT("P18 맨손 모방 아군 종료"), MimicRuntime->ExecuteBasicAction(MimicEnd, P18GuardResult));
+		TestTrue(TEXT("P18 맨손 모방 적 차례"), MimicRuntime->BeginCurrentActivation(P18ActiveId, P18Round));
+		FAIActionDecision P18MimicDecision;
+		TestTrue(TEXT("P18 맨손 실제 모방"), MimicRuntime->RunEnemyActivation(P18ActiveId, P18Round, P18MimicDecision));
+		TestEqual(TEXT("P18 모방 Blunt"), P18MimicDecision.SkillResult.DirectDamageResult.AttackType, EAttackType::Blunt);
+		TestEqual(TEXT("P18 모방 기록 2타"), P18MimicDecision.SkillResult.DirectResults.Num(), 2);
+		if (!P18MimicDecision.SkillResult.DirectResults.IsEmpty())
+		{
+			TestTrue(TEXT("P18 모방 기존 0.8"), FMath::IsNearlyEqual(
+				P18MimicDecision.SkillResult.DirectResults[0].DirectDamageResult.SkillDamage, 0.8, 0.00001));
+		}
+
+		const FGuid P18CharacterTwoId = FGuid::NewGuid();
+		TestTrue(TEXT("P18 둘째 아군 등록"), P18Party->RegisterCharacter(P18CharacterTwoId, P18Ally));
+		UEquipmentDefinition* WeaponTwo = DuplicateObject(SnapshotWeapon, P18Party);
+		WeaponTwo->EquipmentId = TEXT("p18_snapshot_weapon_two");
+		WeaponTwo->WeaponData.DamageMultiplier = 2.0f;
+		FEquipmentInstance WeaponTwoInstance;
+		TestTrue(TEXT("P18 둘째 무기 추가"), P18Party->CreateAndAddEquipment(WeaponTwo, WeaponTwoInstance));
+		TestTrue(TEXT("P18 둘째 무기 장착"), P18Party->TryEquip(P18CharacterTwoId, EEquipmentSlot::MainHand,
+			WeaponTwoInstance.EquipmentInstanceId).bSuccess);
+		UEquipmentDefinition* ArmorTwo = DuplicateObject(SnapshotArmor, P18Party);
+		ArmorTwo->EquipmentId = TEXT("p18_snapshot_armor_two");
+		ArmorTwo->ArmorData.DefenseModifier = 7.0f;
+		FEquipmentInstance ArmorTwoInstance;
+		TestTrue(TEXT("P18 둘째 방어구 추가"), P18Party->CreateAndAddEquipment(ArmorTwo, ArmorTwoInstance));
+		TestTrue(TEXT("P18 둘째 방어구 장착"), P18Party->TryEquip(P18CharacterTwoId, EEquipmentSlot::RightArm,
+			ArmorTwoInstance.EquipmentInstanceId).bSuccess);
+		FBattleParticipantInput P18AllyTwoInput = P18AllyInput;
+		P18AllyTwoInput.CharacterId = P18CharacterTwoId;
+		UBattleRuntime* MultiSnapshotRuntime = NewObject<UBattleRuntime>();
+		TestTrue(TEXT("P18 복수 아군 진입"), MultiSnapshotRuntime->StartBattle(
+			{P18AllyInput, P18AllyTwoInput}, {P18EnemyInput}, 79));
+		FBattleUnitRuntime FirstSnapshotView;
+		FBattleUnitRuntime SecondSnapshotView;
+		TestTrue(TEXT("P18 첫째 Snapshot 조회"), MultiSnapshotRuntime->GetUnitRuntime(P18CharacterId, FirstSnapshotView));
+		TestTrue(TEXT("P18 둘째 Snapshot 조회"), MultiSnapshotRuntime->GetUnitRuntime(P18CharacterTwoId, SecondSnapshotView));
+		TestEqual(TEXT("P18 첫째 독립 무기값"), FirstSnapshotView.EquipmentSnapshot.WeaponDamageMultiplier, 9.0f);
+		TestEqual(TEXT("P18 둘째 독립 무기값"), SecondSnapshotView.EquipmentSnapshot.WeaponDamageMultiplier, 2.0f);
+		TestEqual(TEXT("P18 첫째 독립 방어값"), FirstSnapshotView.EquipmentSnapshot.ArmorDefenseModifiers.FindRef(RightArmId), 99.0f);
+		TestEqual(TEXT("P18 둘째 독립 방어값"), SecondSnapshotView.EquipmentSnapshot.ArmorDefenseModifiers.FindRef(RightArmId), 7.0f);
+		TestTrue(TEXT("P18 첫째 무기 해제"), P18Party->TryUnequip(P18CharacterId, EEquipmentSlot::MainHand).bSuccess);
+		TestTrue(TEXT("P18 첫째 방어구 해제"), P18Party->TryUnequip(P18CharacterId, EEquipmentSlot::RightArm).bSuccess);
+		WeaponTwo->WeaponData.OperationProfile.PrimaryPartIds = {LeftArmId};
+		TestTrue(TEXT("P18 장착 변경 후 현재 첫째 조회"), MultiSnapshotRuntime->GetUnitRuntime(P18CharacterId, FirstSnapshotView));
+		TestTrue(TEXT("P18 Profile 변경 후 현재 둘째 조회"), MultiSnapshotRuntime->GetUnitRuntime(P18CharacterTwoId, SecondSnapshotView));
+		TestTrue(TEXT("P18 현재 첫째 장착 유지"), FirstSnapshotView.EquipmentSnapshot.WeaponInstanceId.IsValid());
+		TestEqual(TEXT("P18 현재 첫째 방어 유지"), FirstSnapshotView.EquipmentSnapshot.ArmorDefenseModifiers.FindRef(RightArmId), 99.0f);
+		TestEqual(TEXT("P18 현재 둘째 Profile 배열 독립"), SecondSnapshotView.EquipmentSnapshot.WeaponOperationProfile.PrimaryPartIds[0], RightArmId);
+		UBattleRuntime* MultiNextRuntime = NewObject<UBattleRuntime>();
+		TestTrue(TEXT("P18 복수 아군 다음 진입"), MultiNextRuntime->StartBattle(
+			{P18AllyInput, P18AllyTwoInput}, {P18EnemyInput}, 80));
+		TestTrue(TEXT("P18 다음 첫째 조회"), MultiNextRuntime->GetUnitRuntime(P18CharacterId, FirstSnapshotView));
+		TestTrue(TEXT("P18 다음 둘째 조회"), MultiNextRuntime->GetUnitRuntime(P18CharacterTwoId, SecondSnapshotView));
+		TestFalse(TEXT("P18 다음 첫째 무기 해제 반영"), FirstSnapshotView.EquipmentSnapshot.WeaponInstanceId.IsValid());
+		TestEqual(TEXT("P18 다음 첫째 방어 해제 반영"), FirstSnapshotView.EquipmentSnapshot.ArmorDefenseModifiers.FindRef(RightArmId), 0.0f);
+		TestEqual(TEXT("P18 다음 둘째 Profile 변경 반영"), SecondSnapshotView.EquipmentSnapshot.WeaponOperationProfile.PrimaryPartIds[0], LeftArmId);
+
+		FBattleParticipantInput InvalidStageInput = P18AllyInput;
+		InvalidStageInput.StageState.UnitInstanceId = FGuid::NewGuid();
+		UBattleRuntime* InvalidRuntime = NewObject<UBattleRuntime>();
+		TestFalse(TEXT("P18 Stage CharacterId 불일치 전체 취소"),
+			InvalidRuntime->StartBattle({P18AllyInput, InvalidStageInput}, {P18EnemyInput}, 78));
+		TestTrue(TEXT("P18 실패 Allies 초기화"), InvalidRuntime->GetAllies().IsEmpty());
+		TestEqual(TEXT("P18 실패 Phase 초기화"), InvalidRuntime->GetBattlePhase(), EBattlePhase::NotStarted);
+
+		FPartyInventory InvalidInventory;
+		FCharacterEquipmentState InvalidCharacter;
+		InvalidCharacter.CharacterId = P18CharacterId;
+		InvalidCharacter.UnitDefinition = P18Ally;
+		InvalidCharacter.EquippedInstanceIds.Add(EEquipmentSlot::MainHand, FGuid::NewGuid());
+		FEquipmentSnapshot InvalidSnapshot;
+		FString SnapshotError;
+		TestFalse(TEXT("P18 없는 Instance GUID 거절"), FEquipmentSnapshotBuilder::Build(InvalidInventory,
+			InvalidCharacter, *P18Ally, InvalidSnapshot, SnapshotError));
+		TestTrue(TEXT("P18 Instance 오류 상세"), SnapshotError.Contains(TEXT("Slot 0")));
+		TestFalse(TEXT("P18 실패 Snapshot 미설정"), InvalidSnapshot.bIsSet);
+		UUnitDefinition* InvalidMapping = DuplicateObject(P18Ally, GetTransientPackage());
+		InvalidMapping->EquipmentSlotPartIds.Add(EEquipmentSlot::LeftArm, RightArmId);
+		FString DefinitionError;
+		TestFalse(TEXT("P18 슬롯 Part 중복 거절"), InvalidMapping->ValidateDefinition(DefinitionError));
+	}
 	return true;
 }
 #endif

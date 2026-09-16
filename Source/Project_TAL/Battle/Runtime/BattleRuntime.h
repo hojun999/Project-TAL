@@ -144,7 +144,7 @@ private:
 		FSkillExecutionResult& OutResult);
 	bool ExecuteSkillInternal(const FSkillExecutionRequest& Request, FSkillExecutionResult& OutResult,
 		const FRecordedPlayerAttack* MimicRecord);
-	void RecordPlayerAttack(USkillDefinition* Skill, int32 HitCount);
+	void RecordPlayerAttack(USkillDefinition* Skill, const FSkillExecutionContext& Context);
 	void ApplyDirectDamage(const FDirectDamageResult& Damage, bool bAccumulatesType,
 		int32 TypeAccumulationAfterDamage, FPartStateTransitionResult& OutTransition);
 	void EvaluatePartStateAfterDirectDamage(const FGuid& UnitInstanceId, FName PartId,
@@ -156,11 +156,12 @@ private:
 
 	void Reset();
 	FGuid CreateAllyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
-		const FEquipmentSnapshot& EquipmentSnapshot);
+		const FEquipmentSnapshot& EquipmentSnapshot, const FGuid& CharacterId);
 	FGuid CreateEnemyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
 		const FEquipmentSnapshot& EquipmentSnapshot);
 	FGuid CreateUnitRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,
-		const FEquipmentSnapshot& EquipmentSnapshot, EBattleSide Side, TArray<FBattleUnitRuntime>& TargetUnits);
+		const FEquipmentSnapshot& EquipmentSnapshot, EBattleSide Side, TArray<FBattleUnitRuntime>& TargetUnits,
+		const FGuid& FixedUnitInstanceId = FGuid());
 	bool StartNextRound();
 	void RemoveDeadUnitsFromRound();
 	FBattleUnitRuntime* FindMutableUnitRuntime(const FGuid& UnitInstanceId);

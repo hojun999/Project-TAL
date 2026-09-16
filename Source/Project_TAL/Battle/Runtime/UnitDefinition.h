@@ -6,6 +6,7 @@
 #include "Battle/Actions/BattleActionTypes.h"
 #include "Battle/AI/BattleAITypes.h"
 #include "Battle/Parts/PartRuntimeTypes.h"
+#include "Equipment/EquipmentTypes.h"
 #include "Engine/DataAsset.h"
 #include "UnitDefinition.generated.h"
 
@@ -115,6 +116,9 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Equipment")
 	TArray<FName> AllowedArmorClassIds;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Equipment")
+	TMap<EEquipmentSlot, FName> EquipmentSlotPartIds;
 
 	// 유닛 표시 이름
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unit")

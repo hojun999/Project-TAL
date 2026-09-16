@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Battle/Parts/PartRuntimeTypes.h"
 #include "Battle/Placement/BattleSlotTypes.h"
+#include "Equipment/EquipmentTypes.h"
 #include "BattleRuntimeTypes.generated.h"
 
 class UUnitDefinition;
@@ -102,6 +103,30 @@ struct PROJECT_TAL_API FEquipmentSnapshot
 	// P18이 Snapshot을 채울 때 true로 설정한다.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
 	bool bIsSet = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
+	FGuid WeaponInstanceId;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
+	FName WeaponDefinitionId = NAME_None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
+	FName WeaponClassId = NAME_None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
+	EAttackType WeaponAttackType = EAttackType::Blunt;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
+	float WeaponDamageMultiplier = 1.0f;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
+	float WeaponAccuracyModifier = 0.0f;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
+	FWeaponOperationProfile WeaponOperationProfile;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
+	TMap<FName, float> ArmorDefenseModifiers;
 };
 
 USTRUCT(BlueprintType)

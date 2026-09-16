@@ -5,6 +5,7 @@
 #include "BattleSessionTypes.generated.h"
 
 class UUnitDefinition;
+class UPartyEquipmentState;
 
 UENUM(BlueprintType)
 enum class EBattlePhase : uint8
@@ -32,10 +33,14 @@ struct PROJECT_TAL_API FBattleParticipantInput
 	TObjectPtr<UUnitDefinition> Definition = nullptr;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Battle Participant")
-	FStageUnitState StageState;
+	TObjectPtr<UPartyEquipmentState> PartyEquipmentState = nullptr;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Battle Participant")
-	FEquipmentSnapshot EquipmentSnapshot;
+	FGuid CharacterId;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Battle Participant")
+	FStageUnitState StageState;
+
 };
 
 USTRUCT(BlueprintType)

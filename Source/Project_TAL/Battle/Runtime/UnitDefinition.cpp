@@ -120,6 +120,16 @@ bool UUnitDefinition::ValidateDefinition(FString& OutError) const
 			Seen.Add(ClassId);
 		}
 	}
+	TSet<FName> MappedPartIds;
+	for (const TPair<EEquipmentSlot, FName>& Mapping : EquipmentSlotPartIds)
+	{
+		if (Mapping.Key < EEquipmentSlot::Head || Mapping.Key > EEquipmentSlot::RightLeg
+			|| Mapping.Value.IsNone() || !FindPartDefinition(Mapping.Value) || MappedPartIds.Contains(Mapping.Value))
+		{
+			return Fail(TEXT("EquipmentSlotPartIds must uniquely map armor slots to existing parts."));
+		}
+		MappedPartIds.Add(Mapping.Value);
+	}
 
 	if (MaxTotalHP < 1 || MaxActionPoints < 0)
 	{
