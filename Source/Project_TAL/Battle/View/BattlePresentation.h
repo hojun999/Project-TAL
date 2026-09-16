@@ -1,0 +1,69 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Battle/Runtime/BattleRuntimeTypes.h"
+#include "Battle/Runtime/BattleSessionTypes.h"
+#include "BattlePresentationTypes.h"
+#include "UObject/Object.h"
+#include "BattlePresentation.generated.h"
+
+class ABattleUnitViewActor;
+class UBattleRuntime;
+
+UCLASS(BlueprintType)
+class PROJECT_TAL_API UBattlePresentation : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	UFUNCTION(BlueprintCallable, Category = "Battle Presentation", meta = (WorldContext = "WorldContextObject"))
+	bool Initialize(UObject* WorldContextObject, UBattleRuntime* InRuntime,
+		const TArray<FBattleUnitViewSpawnRequest>& SpawnRequests, FBattlePresentationInitResult& OutResult);
+
+	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
+	void Shutdown();
+
+	UFUNCTION(BlueprintPure, Category = "Battle Presentation")
+	bool IsReady() const { return bReady; }
+
+	UFUNCTION(BlueprintPure, Category = "Battle Presentation")
+	ABattleUnitViewActor* GetUnitView(const FGuid& UnitInstanceId) const;
+
+	UFUNCTION(BlueprintPure, Category = "Battle Presentation")
+	bool GetUnitFocusTransform(const FGuid& UnitInstanceId, FTransform& OutWorldTransform) const;
+
+	UFUNCTION(BlueprintPure, Category = "Battle Presentation")
+	bool GetPartFocusTransform(const FGuid& UnitInstanceId, FName PartId, FTransform& OutWorldTransform) const;
+
+private:
+	UPROPERTY(Transient)
+	TObjectPtr<UBattleRuntime> Runtime;
+
+	TMap<FGuid, TWeakObjectPtr<ABattleUnitViewActor>> Registry;
+	TMap<FGuid, FDelegateHandle> PendingDeaths;
+	FDelegateHandle ActionPreparedHandle;
+	FDelegateHandle HitHandle;
+	FDelegateHandle PartStateHandle;
+	FDelegateHandle DeathHandle;
+	FDelegateHandle BattleEndedHandle;
+	bool bReady = false;
+	bool bBattleEnded = false;
+	bool bShuttingDown = false;
+
+	void BindRuntime();
+	void UnbindRuntime();
+	void HandleActionPrepared(FGuid UnitInstanceId);
+	void HandleUnitHit(FGuid UnitInstanceId, FName PartId);
+	void HandlePartStateChanged(FGuid UnitInstanceId, FName PartId, EPartState State);
+	void HandleUnitDied(FGuid UnitInstanceId);
+	void HandleBattleEnded(EBattleResult Result);
+	void HandleDeathFinished(FGuid UnitInstanceId, bool bCompleted);
+	void CleanupView(FGuid UnitInstanceId);
+
+	UFUNCTION()
+	void HandleViewDestroyed(AActor* DestroyedActor);
+
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FBattlePresentationTest;
+#endif
+};

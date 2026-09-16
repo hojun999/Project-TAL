@@ -722,6 +722,7 @@ bool UBattleRuntime::FinishBattle(FBattleEndResult& OutResult)
 	}
 
 	OutResult = CachedEndResult;
+	OnBattleEnded.Broadcast(Result);
 	return true;
 }
 
@@ -891,6 +892,21 @@ bool UBattleRuntime::GetSlotId(const FGuid& UnitInstanceId, FBattleSlotId& OutSl
 	return true;
 }
 
+void UBattleRuntime::GetUnitInstanceIds(const EBattleSide Side, TArray<FGuid>& OutUnitInstanceIds) const
+{
+	OutUnitInstanceIds.Reset();
+	if (Side != EBattleSide::Ally && Side != EBattleSide::Enemy)
+	{
+		return;
+	}
+	const TArray<FBattleUnitRuntime>& Units = Side == EBattleSide::Ally ? Allies : Enemies;
+	OutUnitInstanceIds.Reserve(Units.Num());
+	for (const FBattleUnitRuntime& Unit : Units)
+	{
+		OutUnitInstanceIds.Add(Unit.UnitInstanceId);
+	}
+}
+
 bool UBattleRuntime::ChangeTotalHP(const FGuid& UnitInstanceId, const int32 Delta)
 {
 	if (!CanAcceptAction())
@@ -904,6 +920,7 @@ bool UBattleRuntime::ChangeTotalHP(const FGuid& UnitInstanceId, const int32 Delt
 		return false;
 	}
 
+	const bool bWasDead = Unit->IsDead();
 	Unit->CurrentTotalHP = static_cast<int32>(FMath::Clamp<int64>(
 		static_cast<int64>(Unit->CurrentTotalHP) + Delta, 0, Unit->Definition->MaxTotalHP));
 	if (Unit->IsDead())
@@ -911,6 +928,10 @@ bool UBattleRuntime::ChangeTotalHP(const FGuid& UnitInstanceId, const int32 Delt
 		Unit->bIsGuarding = false;
 	}
 	RemoveDeadUnitsFromRound();
+	if (!bWasDead && Unit->IsDead())
+	{
+		OnUnitDied.Broadcast(UnitInstanceId);
+	}
 	return true;
 }
 
@@ -937,6 +958,7 @@ bool UBattleRuntime::ChangePartHP(const FGuid& UnitInstanceId, const FName PartI
 		return false;
 	}
 
+	const bool bWasDead = Unit->IsDead();
 	Part->CurrentHP = static_cast<int32>(FMath::Clamp<int64>(
 		static_cast<int64>(Part->CurrentHP) + Delta, 0, DefinitionPart->MaxHP));
 	if (Unit->IsDead())
@@ -944,6 +966,10 @@ bool UBattleRuntime::ChangePartHP(const FGuid& UnitInstanceId, const FName PartI
 		Unit->bIsGuarding = false;
 	}
 	RemoveDeadUnitsFromRound();
+	if (!bWasDead && Unit->IsDead())
+	{
+		OnUnitDied.Broadcast(UnitInstanceId);
+	}
 	return true;
 }
 
@@ -954,6 +980,7 @@ void UBattleRuntime::ApplyDirectDamage(const FDirectDamageResult& Damage, const 
 	const FPartRuntime* Part = Unit ? Unit->FindPart(Damage.TargetPartId) : nullptr;
 	check(Part);
 	const int32 PartHPBeforeDirectDamage = Part->CurrentHP;
+	OnUnitHit.Broadcast(Damage.TargetUnitInstanceId, Damage.TargetPartId);
 	verify(ChangePartHP(Damage.TargetUnitInstanceId, Damage.TargetPartId, -Damage.FinalDamage));
 	verify(ChangeTotalHP(Damage.TargetUnitInstanceId, -Damage.FinalDamage));
 	if (bAccumulatesType)
@@ -1151,6 +1178,7 @@ bool UBattleRuntime::ApplySecondaryDamage(const FGuid& UnitInstanceId,
 		DamageResult.AppliedDamage = FMath::Min(DamageResult.AllocatedDamage, Part->CurrentHP);
 		if (DamageResult.AppliedDamage > 0)
 		{
+			OnUnitHit.Broadcast(UnitInstanceId, Allocation.ReceiverPartId);
 			verify(ChangePartHP(UnitInstanceId, Allocation.ReceiverPartId, -DamageResult.AppliedDamage));
 			verify(ChangeTotalHP(UnitInstanceId, -DamageResult.AppliedDamage));
 			if (Part->CurrentHP == 0 && Part->State == EPartState::Normal)
@@ -1258,10 +1286,15 @@ bool UBattleRuntime::SetPartState(const FGuid& UnitInstanceId, const FName PartI
 		return false;
 	}
 
+	const EPartState PreviousState = Part->State;
 	Part->State = State;
 	if (State == EPartState::Severed && Unit->Definition->Guard.PartId == PartId)
 	{
 		Unit->bIsGuarding = false;
+	}
+	if (PreviousState != State)
+	{
+		OnPartStateChanged.Broadcast(UnitInstanceId, PartId, State);
 	}
 	return true;
 }
@@ -1367,6 +1400,10 @@ EBattleActionFailure UBattleRuntime::PrepareValidatedAction(const FBattleActionR
 		PendingAction = Request;
 		PendingActionId = FGuid::NewGuid();
 		OutActionId = PendingActionId;
+		if (Request.Type == EBattleActionType::BasicAttack || Request.Type == EBattleActionType::Skill)
+		{
+			OnActionPrepared.Broadcast(Request.UnitInstanceId);
+		}
 	}
 	return Failure;
 }

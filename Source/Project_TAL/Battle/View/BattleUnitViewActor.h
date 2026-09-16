@@ -89,5 +89,6 @@ private:
 
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FUnitViewTest;
+	friend class FBattlePresentationTest;
 #endif
 };

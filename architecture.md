@@ -1,5 +1,13 @@
 # Project TAL 아키텍처
 
+## 전투 View 연결 (TAL-P20)
+
+- `Battle/View/BattlePresentation.h/.cpp`의 `UBattlePresentation`이 Runtime ID별 View Registry, 슬롯·정의 선검증, Deferred Spawn, 초기 부위 상태 적용과 Focus 조회를 제공한다. 입력·실패 값은 `BattlePresentationTypes.h`에 있다.
+- `UBattleRuntime`은 공격 준비·피격·부위 상태·사망·최초 전투 종료를 ID 기반 Delegate로 알린다. Presentation과 View는 게임플레이 상태를 수정하지 않는다.
+- 전투 결과는 즉시 확정하고 Presentation은 진행 중인 Death가 끝난 뒤 자체 생성 View를 정리한다. 명시적 Shutdown과 외부 Actor 파괴 처리도 구현돼 있다.
+- 기존 `BP_EquipmentStateDebug`가 Runtime과 Presentation을 보관한다. Runtime 생성 → 실제 GUID별 Spawn 요청 → Initialize·IsReady 성공 → 대표 공격 순서이며 EndPlay에서 Shutdown한다. `P20EnemyCount=0`은 기존 P18 경로를 유지하고 Stage1/2에 배치한 인스턴스는 각각 1/2로 설정한다.
+- Stage1의 View 3개와 Stage2의 View 4개, 같은 장산범 정의의 독립 GUID·View, Focus와 Death·EndPlay 정리를 PIE에서 확인했다. 설정·검증 근거는 [P20 문서](Docs/Design/TAL-P20-View-Binding.md)를 참조한다.
+
 ## 2.5D 유닛 표현 (TAL-P19)
 
 - 상세 입력값·검증·재현: [TAL-P19 문서](Docs/Design/TAL-P19-Unit-View.md).

@@ -14,6 +14,12 @@ class UUnitDefinition;
 struct FPartStateTransitionResult;
 struct FSkillExecutionContext;
 
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnBattleActionPrepared, FGuid);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnBattleUnitHit, FGuid, FName);
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnBattlePartStateChanged, FGuid, FName, EPartState);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnBattleUnitDied, FGuid);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnBattleEnded, EBattleResult);
+
 UCLASS(BlueprintType)
 class PROJECT_TAL_API UBattleRuntime : public UObject
 {
@@ -76,6 +82,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
 	bool GetSlotId(const FGuid& UnitInstanceId, FBattleSlotId& OutSlotId) const;
 
+	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
+	void GetUnitInstanceIds(EBattleSide Side, TArray<FGuid>& OutUnitInstanceIds) const;
+
 	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
 	bool ChangeTotalHP(const FGuid& UnitInstanceId, int32 Delta);
 
@@ -106,6 +115,12 @@ public:
 	const TArray<FBattleUnitRuntime>& GetAllies() const { return Allies; }
 	const TArray<FBattleUnitRuntime>& GetEnemies() const { return Enemies; }
 	const TArray<FRecordedPlayerAttack>& GetRecordedPlayerAttacks() const { return RecordedPlayerAttacks; }
+
+	FOnBattleActionPrepared OnActionPrepared;
+	FOnBattleUnitHit OnUnitHit;
+	FOnBattlePartStateChanged OnPartStateChanged;
+	FOnBattleUnitDied OnUnitDied;
+	FOnBattleEnded OnBattleEnded;
 
 private:
 	UPROPERTY()
