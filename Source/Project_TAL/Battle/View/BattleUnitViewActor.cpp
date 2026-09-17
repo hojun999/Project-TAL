@@ -2,6 +2,7 @@
 
 #include "PaperFlipbook.h"
 #include "PaperFlipbookComponent.h"
+#include "Materials/MaterialInterface.h"
 #include "Battle/Runtime/UnitDefinition.h"
 #include "UnitVisualDefinition.h"
 
@@ -41,6 +42,11 @@ bool ABattleUnitViewActor::InitializeView(const FGuid InUnitInstanceId, UUnitVis
 
 	SetActorTransform(SlotTransform);
 	Definition = InDefinition;
+	if (!Definition->ValidatePickingMasks(Error))
+	{
+		// 마스크 누락은 초기화 때 한 번 보고한다. 매 프레임의 호버 판정에서는 재출력하지 않는다.
+		UE_LOG(LogTemp, Warning, TEXT("%s 해당 부위의 마우스 선택을 사용할 수 없습니다."), *Error);
+	}
 	UnitInstanceId = InUnitInstanceId;
 	for (const FVisualPartDefinition& Part : Definition->Parts)
 	{
@@ -67,7 +73,8 @@ bool ABattleUnitViewActor::InitializeView(const FGuid InUnitInstanceId, UUnitVis
 		Runtime.Component->SetupAttachment(Parent);
 		Runtime.Component->SetRelativeTransform(Part.RelativeTransform);
 		Runtime.Component->SetTranslucentSortPriority(Part.RenderLayer);
-		Runtime.Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Runtime.Component->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		Runtime.Component->SetCollisionResponseToAllChannels(ECR_Ignore);
 		Runtime.Component->SetLooping(true);
 		Runtime.Component->SetFlipbook(Part.NormalFlipbook);
 		Runtime.Component->OnFinishedPlaying.AddDynamic(this, &ABattleUnitViewActor::HandleFlipbookFinished);
@@ -147,6 +154,7 @@ bool ABattleUnitViewActor::SeverGameplayPart(const FName GameplayPartId)
 	{
 		FVisualPartRuntime& Runtime = RuntimeParts.FindChecked(VisualPartId);
 		Runtime.bHidden = true;
+		Runtime.Component->SetMaterial(0, nullptr);
 		Runtime.Component->Stop();
 		Runtime.Component->SetVisibility(false, true);
 		ActiveParticipants.Remove(VisualPartId);
@@ -174,7 +182,19 @@ bool ABattleUnitViewActor::PlayHit(const FName GameplayPartId)
 
 bool ABattleUnitViewActor::PlayDeath()
 {
+	SetSelectedGameplayPart(NAME_None);
 	return RequestPlayback(EPlayback::Death, NAME_None);
+}
+
+void ABattleUnitViewActor::SetSelectedGameplayPart(const FName GameplayPartId)
+{
+	if (!Definition) return;
+	for (const FVisualPartDefinition& Part : Definition->Parts)
+	{
+		FVisualPartRuntime& Runtime = RuntimeParts.FindChecked(Part.VisualPartId);
+		Runtime.Component->SetMaterial(0, !bDeathAccepted && !Runtime.bHidden
+			&& Part.GameplayPartId == GameplayPartId ? Definition->SelectedPartMaterial.Get() : nullptr);
+	}
 }
 
 bool ABattleUnitViewActor::RequestPlayback(const EPlayback Playback, const FName GameplayPartId)
@@ -323,6 +343,44 @@ bool ABattleUnitViewActor::GetUnitFocusTransform(FTransform& OutWorldTransform) 
 	return true;
 }
 
+bool ABattleUnitViewActor::TraceGameplayPart(const FVector& Start, const FVector& End,
+	FName& OutPartId, double& OutDistance) const
+{
+	OutPartId = NAME_None;
+	OutDistance = TNumericLimits<double>::Max();
+	if (!Definition || bEndingPlay || bDeathAccepted) return false;
+	for (const FVisualPartDefinition& Part : Definition->Parts)
+	{
+		const FVisualPartRuntime* Visual = RuntimeParts.Find(Part.VisualPartId);
+		if (!Visual || Visual->bHidden || !IsValid(Visual->Component) || !Visual->Component->IsVisible()) continue;
+		const UPaperFlipbook* Flipbook = Visual->Component->GetFlipbook();
+		const FVisualSpriteAlphaMask* Mask = Flipbook ? Definition->FindPickingMask(
+			Flipbook->GetSpriteAtTime(Visual->Component->GetPlaybackPosition())) : nullptr;
+		const UMaterialInterface* Material = Flipbook ? Flipbook->GetDefaultMaterial() : nullptr;
+		if (!Mask || !Mask->IsValid() || !Material) continue;
+		const FTransform& Transform = Visual->Component->GetComponentTransform();
+		const FVector Scale = Transform.GetScale3D();
+		if (FMath::IsNearlyZero(Scale.X) || FMath::IsNearlyZero(Scale.Y) || FMath::IsNearlyZero(Scale.Z)) continue;
+		const FVector LocalStart = Transform.InverseTransformPosition(Start);
+		const FVector LocalDelta = Transform.InverseTransformPosition(End) - LocalStart;
+		if (LocalStart.ContainsNaN() || LocalDelta.ContainsNaN() || FMath::IsNearlyZero(LocalDelta.Y)) continue;
+		const double T = -LocalStart.Y / LocalDelta.Y;
+		if (!FMath::IsFinite(T) || T < 0.0 || T > 1.0) continue;
+		const FVector LocalHit = LocalStart + LocalDelta * T;
+		const FVector2D Pixel = Mask->PixelOrigin + Mask->PixelAxisX * LocalHit.X + Mask->PixelAxisZ * LocalHit.Z;
+		if (Pixel.ContainsNaN() || Pixel.X < 0 || Pixel.Y < 0 || Pixel.X >= Mask->Size.X || Pixel.Y >= Mask->Size.Y) continue;
+		const uint8 Alpha = Mask->Alpha[FMath::FloorToInt(Pixel.Y) * Mask->Size.X + FMath::FloorToInt(Pixel.X)];
+		if (Alpha / 255.0f < Material->GetOpacityMaskClipValue()) continue;
+		const double Distance = FVector::Distance(Start, FMath::Lerp(Start, End, T));
+		if (Distance < OutDistance)
+		{
+			OutPartId = Part.GameplayPartId;
+			OutDistance = Distance;
+		}
+	}
+	return !OutPartId.IsNone();
+}
+
 void ABattleUnitViewActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bEndingPlay = true;
@@ -390,6 +448,47 @@ namespace
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUnitViewTest, "ProjectTAL.P19.UnitView",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSavedPartPickingTest, "ProjectTAL.P23.SavedPartPicking",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSavedPartPickingTest::RunTest(const FString& Parameters)
+{
+	UUnitVisualDefinition* Definition = LoadObject<UUnitVisualDefinition>(nullptr,
+		TEXT("/Game/TAL/Debug/UnitView/Definitions/DA_P19_JangsanVisual.DA_P19_JangsanVisual"));
+	if (!TestNotNull(TEXT("저장된 장산범 시각 정의"), Definition)) return false;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	World->InitializeActorsForPlay(FURL());
+	ABattleUnitViewActor* View = World->SpawnActor<ABattleUnitViewActor>();
+	TestTrue(TEXT("저장된 7부위 초기화"), View->InitializeView(FGuid::NewGuid(), Definition,
+		FTransform(FRotator(0.0, 180.0, 0.0))));
+	TMap<FName, FVector> ReachableParts;
+	for (int32 X = -160; X <= 180; X += 2)
+	{
+		for (int32 Z = 0; Z <= 320; Z += 2)
+		{
+			FName Part;
+			double Distance;
+			if (View->TraceGameplayPart(FVector(X, -1000, Z), FVector(X, 1000, Z), Part, Distance))
+				ReachableParts.FindOrAdd(Part, FVector(X, 0, Z));
+		}
+	}
+	for (const FVisualPartDefinition& Part : Definition->Parts)
+		TestTrue(*FString::Printf(TEXT("%s 노출된 클릭 영역"), *Part.GameplayPartId.ToString()), ReachableParts.Contains(Part.GameplayPartId));
+	FName HitPart;
+	double Distance;
+	TestFalse(TEXT("스프라이트 바깥 투명 여백"), View->TraceGameplayPart(FVector(170, -1000, 300), FVector(170, 1000, 300), HitPart, Distance));
+	View->SeverGameplayPart(TEXT("j_tail"));
+	if (const FVector* Tail = ReachableParts.Find(TEXT("j_tail")))
+	{
+		View->TraceGameplayPart(*Tail + FVector(0, -1000, 0), *Tail + FVector(0, 1000, 0), HitPart, Distance);
+		TestTrue(TEXT("절단 꼬리 선택 제외"), HitPart != TEXT("j_tail"));
+	}
+	View->PlayDeath();
+	TestFalse(TEXT("사망 유닛 선택 제외"), View->TraceGameplayPart(FVector(0, -1000, 150), FVector(0, 1000, 150), HitPart, Distance));
+	World->DestroyWorld(false);
+	return true;
+}
 
 bool FUnitViewTest::RunTest(const FString& Parameters)
 {

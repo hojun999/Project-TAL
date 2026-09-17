@@ -1,0 +1,722 @@
+#include "BattlePresentation.h"
+
+#include "Battle/Camera/BattleCameraActor.h"
+#include "PaperFlipbookComponent.h"
+#include "Battle/Placement/BattleSlotAnchor.h"
+#include "Battle/Runtime/BattleRuntime.h"
+#include "Battle/Runtime/UnitDefinition.h"
+#include "BattleUnitViewActor.h"
+#include "Engine/Engine.h"
+#include "EngineUtils.h"
+#include "Project_TAL.h"
+#include "UnitVisualDefinition.h"
+
+namespace
+{
+	FBox VisibleBounds(ABattleUnitViewActor* View)
+	{
+		FBox Bounds(ForceInit);
+		TInlineComponentArray<UPaperFlipbookComponent*> Components(View);
+		for (const UPaperFlipbookComponent* Component : Components)
+		{
+			if (Component->IsVisible()) Bounds += Component->Bounds.GetBox();
+		}
+		return Bounds;
+	}
+
+	bool FailPresentation(FBattlePresentationInitResult& Result, const EBattlePresentationFailure Failure,
+		const TCHAR* Reason, const UUnitVisualDefinition* Visual = nullptr)
+	{
+		Result.Failure = Failure;
+		UE_LOG(LogProject_TAL, Error,
+			TEXT("Battle presentation failed: %s Unit=%s Slot=%d:%d Visual=%s"), Reason,
+			*Result.UnitInstanceId.ToString(), static_cast<int32>(Result.SlotId.Side), Result.SlotId.Index,
+			*GetPathNameSafe(Visual));
+		return false;
+	}
+}
+
+bool UBattlePresentation::Initialize(UObject* WorldContextObject, UBattleRuntime* InRuntime,
+	const TArray<FBattleUnitViewSpawnRequest>& SpawnRequests, FBattlePresentationInitResult& OutResult)
+{
+	OutResult = FBattlePresentationInitResult();
+	if (bReady || Runtime || !InRuntime || InRuntime->GetBattlePhase() != EBattlePhase::InProgress)
+	{
+		return FailPresentation(OutResult, EBattlePresentationFailure::InvalidRuntime, TEXT("invalid runtime"));
+	}
+	UWorld* World = GEngine ? GEngine->GetWorldFromContextObject(WorldContextObject,
+		EGetWorldErrorMode::ReturnNull) : nullptr;
+	if (!World)
+	{
+		return FailPresentation(OutResult, EBattlePresentationFailure::InvalidWorld, TEXT("invalid world"));
+	}
+
+	const int32 UnitCount = InRuntime->GetAllies().Num() + InRuntime->GetEnemies().Num();
+	if (SpawnRequests.Num() != UnitCount)
+	{
+		return FailPresentation(OutResult, EBattlePresentationFailure::InvalidRequest, TEXT("request count mismatch"));
+	}
+
+	TMap<FGuid, const FBattleUnitViewSpawnRequest*> RequestsById;
+	for (const FBattleUnitViewSpawnRequest& Request : SpawnRequests)
+	{
+		OutResult.UnitInstanceId = Request.UnitInstanceId;
+		if (!Request.UnitInstanceId.IsValid() || !Request.VisualDefinition || !Request.ViewActorClass
+			|| Request.ViewActorClass->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists))
+		{
+			return FailPresentation(OutResult, EBattlePresentationFailure::InvalidRequest,
+				TEXT("invalid unit, visual, or view class"), Request.VisualDefinition);
+		}
+		if (RequestsById.Contains(Request.UnitInstanceId))
+		{
+			return FailPresentation(OutResult, EBattlePresentationFailure::DuplicateUnit,
+				TEXT("duplicate unit request"), Request.VisualDefinition);
+		}
+		const FBattleUnitRuntime* Unit = InRuntime->FindUnitRuntime(Request.UnitInstanceId);
+		if (!Unit)
+		{
+			return FailPresentation(OutResult, EBattlePresentationFailure::MissingUnit,
+				TEXT("runtime unit missing"), Request.VisualDefinition);
+		}
+		FString Error;
+		if (Request.VisualDefinition->UnitDefinition != Unit->Definition
+			|| !Request.VisualDefinition->ValidateDefinition(Error))
+		{
+			return FailPresentation(OutResult, EBattlePresentationFailure::InvalidVisualDefinition,
+				TEXT("visual definition mismatch or validation failure"), Request.VisualDefinition);
+		}
+		RequestsById.Add(Request.UnitInstanceId, &Request);
+	}
+
+	TArray<ABattleSlotAnchor*> Anchors;
+	for (TActorIterator<ABattleSlotAnchor> It(World); It; ++It)
+	{
+		ABattleSlotAnchor* Anchor = *It;
+		if (!Anchor->SlotId.IsValid() || !Anchor->GetActorTransform().IsValid())
+		{
+			return FailPresentation(OutResult, EBattlePresentationFailure::InvalidRequest,
+				TEXT("invalid slot anchor"));
+		}
+		if (Anchors.ContainsByPredicate([Anchor](const ABattleSlotAnchor* Existing)
+		{
+			return Existing->SlotId == Anchor->SlotId;
+		}))
+		{
+			OutResult.SlotId = Anchor->SlotId;
+			return FailPresentation(OutResult, EBattlePresentationFailure::DuplicateSlotAnchor,
+				TEXT("duplicate slot anchor"));
+		}
+		Anchors.Add(Anchor);
+	}
+	const auto ValidateUnitAnchors = [&](const TArray<FBattleUnitRuntime>& Units)
+	{
+		for (const FBattleUnitRuntime& Unit : Units)
+		{
+			OutResult.UnitInstanceId = Unit.UnitInstanceId;
+			OutResult.SlotId = Unit.SlotId;
+			if (!Anchors.ContainsByPredicate([&Unit](const ABattleSlotAnchor* Anchor)
+			{
+				return Anchor->SlotId == Unit.SlotId;
+			}))
+			{
+				return FailPresentation(OutResult, EBattlePresentationFailure::MissingSlotAnchor,
+					TEXT("slot anchor missing"), RequestsById.FindChecked(Unit.UnitInstanceId)->VisualDefinition);
+			}
+		}
+		return true;
+	};
+	if (!ValidateUnitAnchors(InRuntime->GetAllies()) || !ValidateUnitAnchors(InRuntime->GetEnemies()))
+	{
+		return false;
+	}
+
+	TArray<ABattleUnitViewActor*> SpawnedViews;
+	const auto Rollback = [&SpawnedViews]()
+	{
+		for (ABattleUnitViewActor* View : SpawnedViews)
+		{
+			if (IsValid(View) && !View->IsActorBeingDestroyed())
+			{
+				View->Destroy();
+			}
+		}
+	};
+	const auto SpawnUnits = [&](const TArray<FBattleUnitRuntime>& Units)
+	{
+		for (const FBattleUnitRuntime& Unit : Units)
+		{
+			OutResult.UnitInstanceId = Unit.UnitInstanceId;
+			OutResult.SlotId = Unit.SlotId;
+			const FBattleUnitViewSpawnRequest* const* Request = RequestsById.Find(Unit.UnitInstanceId);
+			ABattleSlotAnchor** Anchor = Anchors.FindByPredicate([&Unit](const ABattleSlotAnchor* Candidate)
+			{
+				return Candidate->SlotId == Unit.SlotId;
+			});
+			if (!Request)
+			{
+				return FailPresentation(OutResult, EBattlePresentationFailure::MissingUnit,
+					TEXT("spawn request missing"));
+			}
+			const FTransform SpawnTransform = (*Anchor)->GetActorTransform();
+			ABattleUnitViewActor* View = World->SpawnActorDeferred<ABattleUnitViewActor>(
+				(*Request)->ViewActorClass, SpawnTransform, nullptr, nullptr,
+				ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+			if (!View)
+			{
+				return FailPresentation(OutResult, EBattlePresentationFailure::SpawnFailed,
+					TEXT("deferred spawn failed"), (*Request)->VisualDefinition);
+			}
+			SpawnedViews.Add(View);
+			View->FinishSpawning(SpawnTransform);
+			if (!IsValid(View) || View->IsActorBeingDestroyed()
+				|| !View->InitializeView(Unit.UnitInstanceId, (*Request)->VisualDefinition, SpawnTransform))
+			{
+				return FailPresentation(OutResult, EBattlePresentationFailure::InitializeViewFailed,
+					TEXT("view initialization failed"), (*Request)->VisualDefinition);
+			}
+			for (const FPartRuntime& Part : Unit.Parts)
+			{
+				const bool bApplied = Part.State == EPartState::Severed
+					? View->SeverGameplayPart(Part.PartId)
+					: View->SetGameplayPartState(Part.PartId, Part.State);
+				if (!bApplied)
+				{
+					return FailPresentation(OutResult, EBattlePresentationFailure::InitialStateFailed,
+						TEXT("initial part state failed"), (*Request)->VisualDefinition);
+				}
+			}
+			Registry.Add(Unit.UnitInstanceId, View);
+			View->OnDestroyed.AddDynamic(this, &UBattlePresentation::HandleViewDestroyed);
+		}
+		return true;
+	};
+
+	if (!SpawnUnits(InRuntime->GetAllies()) || !SpawnUnits(InRuntime->GetEnemies()))
+	{
+		Registry.Reset();
+		Rollback();
+		return false;
+	}
+
+	Runtime = InRuntime;
+	bShuttingDown = false;
+	bBattleEnded = false;
+	BindRuntime();
+	for (const FBattleUnitRuntime& Unit : Runtime->GetAllies())
+	{
+		if (Unit.IsDead())
+		{
+			HandleUnitDied(Unit.UnitInstanceId);
+		}
+	}
+	for (const FBattleUnitRuntime& Unit : Runtime->GetEnemies())
+	{
+		if (Unit.IsDead())
+		{
+			HandleUnitDied(Unit.UnitInstanceId);
+		}
+	}
+	bReady = true;
+	OutResult = FBattlePresentationInitResult();
+	return true;
+}
+
+void UBattlePresentation::BindRuntime()
+{
+	ActionPreparedHandle = Runtime->OnActionPrepared.AddUObject(this, &UBattlePresentation::HandleActionPrepared);
+	HitHandle = Runtime->OnUnitHit.AddUObject(this, &UBattlePresentation::HandleUnitHit);
+	PartStateHandle = Runtime->OnPartStateChanged.AddUObject(this, &UBattlePresentation::HandlePartStateChanged);
+	DeathHandle = Runtime->OnUnitDied.AddUObject(this, &UBattlePresentation::HandleUnitDied);
+	BattleEndedHandle = Runtime->OnBattleEnded.AddUObject(this, &UBattlePresentation::HandleBattleEnded);
+}
+
+void UBattlePresentation::UnbindRuntime()
+{
+	if (!Runtime)
+	{
+		return;
+	}
+	Runtime->OnActionPrepared.Remove(ActionPreparedHandle);
+	Runtime->OnUnitHit.Remove(HitHandle);
+	Runtime->OnPartStateChanged.Remove(PartStateHandle);
+	Runtime->OnUnitDied.Remove(DeathHandle);
+	Runtime->OnBattleEnded.Remove(BattleEndedHandle);
+}
+
+ABattleUnitViewActor* UBattlePresentation::GetUnitView(const FGuid& UnitInstanceId) const
+{
+	const TWeakObjectPtr<ABattleUnitViewActor>* View = Registry.Find(UnitInstanceId);
+	return View ? View->Get() : nullptr;
+}
+
+bool UBattlePresentation::GetUnitFocusTransform(const FGuid& UnitInstanceId, FTransform& OutWorldTransform) const
+{
+	OutWorldTransform = FTransform::Identity;
+	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
+	return bReady && IsValid(View) && View->GetUnitFocusTransform(OutWorldTransform);
+}
+
+bool UBattlePresentation::GetPartFocusTransform(const FGuid& UnitInstanceId, const FName PartId,
+	FTransform& OutWorldTransform) const
+{
+	OutWorldTransform = FTransform::Identity;
+	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
+	return bReady && IsValid(View) && View->GetGameplayPartFocusTransform(PartId, OutWorldTransform);
+}
+
+bool UBattlePresentation::AttachCamera(ABattleCameraActor* InCamera, float AspectRatio, float HUDHeightFraction)
+{
+	if (!bReady || !IsValid(InCamera)) return false;
+	FBox Bounds(ForceInit);
+	for (const auto& Entry : Registry)
+	{
+		if (ABattleUnitViewActor* View = Entry.Value.Get()) Bounds += VisibleBounds(View);
+	}
+	if (!InCamera->InitializeFraming(Bounds, AspectRatio, HUDHeightFraction)) return false;
+	RestoreCamera();
+	Camera = InCamera;
+	return true;
+}
+
+void UBattlePresentation::ClearActionCameraBinding()
+{
+	if (ABattleUnitViewActor* View = PendingActionView.Get()) View->OnPlaybackFinished.Remove(ActionFinishedHandle);
+	PendingActionView.Reset();
+	ActionFinishedHandle.Reset();
+}
+
+void UBattlePresentation::RestoreCamera()
+{
+	++FocusRevision;
+	ClearActionCameraBinding();
+	FocusedUnitId.Invalidate();
+	if (Camera.IsValid()) Camera->ReturnToDefault();
+}
+
+void UBattlePresentation::FocusSelection(const FBattleTargetSelection& Selection)
+{
+	++FocusRevision;
+	ClearActionCameraBinding();
+	FocusedUnitId = Selection.UnitInstanceId;
+	FTransform UnitFocus, PartFocus;
+	ABattleUnitViewActor* View = GetUnitView(Selection.UnitInstanceId);
+	if (!Camera.IsValid()) return;
+	if (bBattleEnded || !IsValid(View) || !GetUnitFocusTransform(Selection.UnitInstanceId, UnitFocus))
+	{
+		RestoreCamera();
+		return;
+	}
+	if (!GetPartFocusTransform(Selection.UnitInstanceId, Selection.PartId, PartFocus)) PartFocus = UnitFocus;
+	Camera->Focus(UnitFocus.GetLocation(), PartFocus.GetLocation(), VisibleBounds(View));
+}
+
+bool UBattlePresentation::TraceEnemyPart(const FVector& Start, const FVector& End,
+	FBattleTargetSelection& OutSelection) const
+{
+	OutSelection = FBattleTargetSelection();
+	if (!bReady || bBattleEnded || bShuttingDown || !Runtime) return false;
+	double Nearest = TNumericLimits<double>::Max();
+	for (const FBattleUnitRuntime& Unit : Runtime->GetEnemies())
+	{
+		ABattleUnitViewActor* View = GetUnitView(Unit.UnitInstanceId);
+		if (Unit.IsDead() || !IsValid(View)) continue;
+		FName PartId;
+		double Distance;
+		if (!View->TraceGameplayPart(Start, End, PartId, Distance) || Distance >= Nearest) continue;
+		const FPartRuntime* Part = Unit.FindPart(PartId);
+		if (!Part || Part->State == EPartState::Severed) continue;
+		Nearest = Distance;
+		OutSelection.UnitInstanceId = Unit.UnitInstanceId;
+		OutSelection.PartId = PartId;
+	}
+	return OutSelection.UnitInstanceId.IsValid();
+}
+
+void UBattlePresentation::HighlightSelection(const FBattleTargetSelection& Selection)
+{
+	if (HighlightedSelection.UnitInstanceId == Selection.UnitInstanceId
+		&& HighlightedSelection.PartId == Selection.PartId) return;
+	if (ABattleUnitViewActor* Previous = GetUnitView(HighlightedSelection.UnitInstanceId))
+	{
+		Previous->SetSelectedGameplayPart(NAME_None);
+	}
+	HighlightedSelection = FBattleTargetSelection();
+	const FBattleUnitRuntime* Unit = Runtime ? Runtime->FindUnitRuntime(Selection.UnitInstanceId) : nullptr;
+	const FPartRuntime* Part = Unit ? Unit->FindPart(Selection.PartId) : nullptr;
+	ABattleUnitViewActor* View = GetUnitView(Selection.UnitInstanceId);
+	if (!bReady || bBattleEnded || bShuttingDown || !IsValid(View) || !Unit || Unit->IsDead()
+		|| !Part || Part->State == EPartState::Severed) return;
+	View->SetSelectedGameplayPart(Selection.PartId);
+	HighlightedSelection = Selection;
+}
+
+void UBattlePresentation::HandleActionPrepared(const FGuid UnitInstanceId, const FGuid TargetUnitInstanceId,
+	const FName TargetPartId)
+{
+	FBattleTargetSelection Selection;
+	Selection.UnitInstanceId = TargetUnitInstanceId;
+	Selection.PartId = TargetPartId;
+	FocusSelection(Selection);
+	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
+	if (!IsValid(View) || !View->PlayAction())
+	{
+		RestoreCamera();
+		return;
+	}
+	const uint64 Revision = FocusRevision;
+	PendingActionView = View;
+	ActionFinishedHandle = View->OnPlaybackFinished.AddWeakLambda(this, [this, Revision](bool)
+	{
+		if (Revision == FocusRevision) RestoreCamera();
+	});
+}
+
+void UBattlePresentation::HandleUnitHit(const FGuid UnitInstanceId, const FName PartId)
+{
+	if (ABattleUnitViewActor* View = GetUnitView(UnitInstanceId))
+	{
+		View->PlayHit(PartId);
+	}
+}
+
+void UBattlePresentation::HandlePartStateChanged(const FGuid UnitInstanceId, const FName PartId,
+	const EPartState State)
+{
+	if (State == EPartState::Severed && HighlightedSelection.UnitInstanceId == UnitInstanceId
+		&& HighlightedSelection.PartId == PartId) HighlightSelection(FBattleTargetSelection());
+	if (ABattleUnitViewActor* View = GetUnitView(UnitInstanceId))
+	{
+		State == EPartState::Severed ? View->SeverGameplayPart(PartId) : View->SetGameplayPartState(PartId, State);
+	}
+}
+
+void UBattlePresentation::HandleUnitDied(const FGuid UnitInstanceId)
+{
+	if (HighlightedSelection.UnitInstanceId == UnitInstanceId) HighlightSelection(FBattleTargetSelection());
+	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
+	if (bShuttingDown || !IsValid(View) || PendingDeaths.Contains(UnitInstanceId))
+	{
+		return;
+	}
+	PendingDeaths.Add(UnitInstanceId, FDelegateHandle());
+	const bool bAccepted = View->PlayDeath();
+	const TWeakObjectPtr<ABattleUnitViewActor>* CurrentView = Registry.Find(UnitInstanceId);
+	if (bShuttingDown || !CurrentView || CurrentView->Get() != View || !IsValid(View))
+	{
+		PendingDeaths.Remove(UnitInstanceId);
+		return;
+	}
+	if (!bAccepted)
+	{
+		CleanupView(UnitInstanceId);
+		if (bBattleEnded && PendingDeaths.IsEmpty())
+		{
+			Shutdown();
+		}
+		return;
+	}
+	FDelegateHandle& Handle = PendingDeaths.FindChecked(UnitInstanceId);
+	Handle = View->OnPlaybackFinished.AddWeakLambda(this, [this, UnitInstanceId](const bool bCompleted)
+	{
+		HandleDeathFinished(UnitInstanceId, bCompleted);
+	});
+}
+
+void UBattlePresentation::HandleBattleEnded(const EBattleResult Result)
+{
+	HighlightSelection(FBattleTargetSelection());
+	RestoreCamera();
+	bBattleEnded = true;
+	if (PendingDeaths.IsEmpty())
+	{
+		Shutdown();
+	}
+}
+
+void UBattlePresentation::HandleDeathFinished(const FGuid UnitInstanceId, const bool bCompleted)
+{
+	if (bShuttingDown || !PendingDeaths.Contains(UnitInstanceId))
+	{
+		return;
+	}
+	CleanupView(UnitInstanceId);
+	if (bBattleEnded && PendingDeaths.IsEmpty())
+	{
+		Shutdown();
+	}
+}
+
+void UBattlePresentation::CleanupView(const FGuid UnitInstanceId)
+{
+	if (HighlightedSelection.UnitInstanceId == UnitInstanceId) HighlightSelection(FBattleTargetSelection());
+	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
+	if (FocusedUnitId == UnitInstanceId || (View && PendingActionView.Get() == View)) RestoreCamera();
+	if (FDelegateHandle* Handle = PendingDeaths.Find(UnitInstanceId); View && Handle && Handle->IsValid())
+	{
+		View->OnPlaybackFinished.Remove(*Handle);
+	}
+	PendingDeaths.Remove(UnitInstanceId);
+	Registry.Remove(UnitInstanceId);
+	if (IsValid(View))
+	{
+		View->OnDestroyed.RemoveDynamic(this, &UBattlePresentation::HandleViewDestroyed);
+		if (!View->IsActorBeingDestroyed())
+		{
+			View->Destroy();
+		}
+	}
+}
+
+void UBattlePresentation::HandleViewDestroyed(AActor* DestroyedActor)
+{
+	if (bShuttingDown)
+	{
+		return;
+	}
+	ABattleUnitViewActor* View = Cast<ABattleUnitViewActor>(DestroyedActor);
+	const FGuid UnitInstanceId = View ? View->GetUnitInstanceId() : FGuid();
+	if (HighlightedSelection.UnitInstanceId == UnitInstanceId) HighlightedSelection = FBattleTargetSelection();
+	if (FocusedUnitId == UnitInstanceId || (View && PendingActionView.Get() == View)) RestoreCamera();
+	const TWeakObjectPtr<ABattleUnitViewActor>* Registered = Registry.Find(UnitInstanceId);
+	if (Registered && Registered->Get() == View)
+	{
+		PendingDeaths.Remove(UnitInstanceId);
+		Registry.Remove(UnitInstanceId);
+	}
+	if (bBattleEnded && PendingDeaths.IsEmpty())
+	{
+		Shutdown();
+	}
+}
+
+void UBattlePresentation::Shutdown()
+{
+	if (bShuttingDown)
+	{
+		return;
+	}
+	bShuttingDown = true;
+	HighlightSelection(FBattleTargetSelection());
+	RestoreCamera();
+	Camera.Reset();
+	bReady = false;
+	UnbindRuntime();
+	TArray<TWeakObjectPtr<ABattleUnitViewActor>> Views;
+	Registry.GenerateValueArray(Views);
+	for (const TPair<FGuid, FDelegateHandle>& Entry : PendingDeaths)
+	{
+		if (ABattleUnitViewActor* View = GetUnitView(Entry.Key); View && Entry.Value.IsValid())
+		{
+			View->OnPlaybackFinished.Remove(Entry.Value);
+		}
+	}
+	PendingDeaths.Reset();
+	Registry.Reset();
+	Runtime = nullptr;
+	for (const TWeakObjectPtr<ABattleUnitViewActor>& WeakView : Views)
+	{
+		if (ABattleUnitViewActor* View = WeakView.Get(); IsValid(View) && !View->IsActorBeingDestroyed())
+		{
+			View->OnDestroyed.RemoveDynamic(this, &UBattlePresentation::HandleViewDestroyed);
+			View->Destroy();
+		}
+	}
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Equipment/PartyEquipmentState.h"
+#include "Misc/AutomationTest.h"
+#include "PaperFlipbook.h"
+#include "PaperFlipbookComponent.h"
+
+namespace
+{
+	UUnitDefinition* MakePresentationUnit(const EDeathConditionType DeathType)
+	{
+		UUnitDefinition* Unit = NewObject<UUnitDefinition>();
+		Unit->DisplayName = FText::FromString(TEXT("P20 Test Unit"));
+		Unit->MaxTotalHP = 10;
+		Unit->InitialTargetPartId = TEXT("core");
+		FPartDefinition& Part = Unit->Parts.AddDefaulted_GetRef();
+		Part.PartId = TEXT("core");
+		Part.DisplayName = FText::FromString(TEXT("Core"));
+		Part.MaxHP = 10;
+		Part.bCorePart = true;
+		Part.VisualPartIds = {TEXT("core")};
+		FDeathConditionDefinition& Death = Unit->DeathConditions.AddDefaulted_GetRef();
+		Death.Type = DeathType;
+		if (DeathType != EDeathConditionType::TotalHPDepleted)
+		{
+			Death.PartIds = {TEXT("core")};
+		}
+		return Unit;
+	}
+
+	UUnitVisualDefinition* MakePresentationVisual(UUnitDefinition* Unit)
+	{
+		UPaperFlipbook* State = NewObject<UPaperFlipbook>();
+		UPaperFlipbook* OneShot = NewObject<UPaperFlipbook>();
+		{
+			FScopedFlipbookMutator Mutator(State);
+			Mutator.FramesPerSecond = 10.0f;
+			Mutator.KeyFrames.AddDefaulted_GetRef().FrameRun = 1;
+		}
+		{
+			FScopedFlipbookMutator Mutator(OneShot);
+			Mutator.FramesPerSecond = 10.0f;
+			Mutator.KeyFrames.AddDefaulted_GetRef().FrameRun = 2;
+		}
+		UUnitVisualDefinition* Visual = NewObject<UUnitVisualDefinition>();
+		Visual->UnitDefinition = Unit;
+		FVisualPartDefinition& Part = Visual->Parts.AddDefaulted_GetRef();
+		Part.VisualPartId = TEXT("core");
+		Part.GameplayPartId = TEXT("core");
+		Part.bGameplayPartFocus = true;
+		Part.NormalFlipbook = State;
+		Part.DisabledFlipbook = State;
+		Part.DamagedFlipbook = State;
+		Part.ActionFlipbook = OneShot;
+		Part.HitFlipbook = OneShot;
+		Part.DeathFlipbook = OneShot;
+		return Visual;
+	}
+
+	FBattleUnitViewSpawnRequest MakeSpawnRequest(const FGuid UnitId, UUnitVisualDefinition* Visual)
+	{
+		FBattleUnitViewSpawnRequest Request;
+		Request.UnitInstanceId = UnitId;
+		Request.VisualDefinition = Visual;
+		Request.ViewActorClass = ABattleUnitViewActor::StaticClass();
+		return Request;
+	}
+
+	ABattleSlotAnchor* AddPresentationAnchor(UWorld* World, const EBattleSide Side, const int32 Index)
+	{
+		ABattleSlotAnchor* Anchor = World->SpawnActor<ABattleSlotAnchor>();
+		Anchor->SlotId.Side = Side;
+		Anchor->SlotId.Index = Index;
+		Anchor->SetActorLocation(FVector(Index * 100.0, Side == EBattleSide::Ally ? 0.0 : 500.0, 0.0));
+		return Anchor;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattlePresentationTest, "ProjectTAL.P20.BattlePresentation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FBattlePresentationTest::RunTest(const FString& Parameters)
+{
+	UUnitDefinition* AllyDefinition = MakePresentationUnit(EDeathConditionType::TotalHPDepleted);
+	UUnitDefinition* TotalDeathDefinition = MakePresentationUnit(EDeathConditionType::TotalHPDepleted);
+	FDeathConditionDefinition& PartDeath = TotalDeathDefinition->DeathConditions.AddDefaulted_GetRef();
+	PartDeath.Type = EDeathConditionType::AnyPartDepleted;
+	PartDeath.PartIds = {TEXT("core")};
+	UUnitVisualDefinition* AllyVisual = MakePresentationVisual(AllyDefinition);
+	UUnitVisualDefinition* TotalDeathVisual = MakePresentationVisual(TotalDeathDefinition);
+	UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>();
+	const FGuid AllyOneId = FGuid::NewGuid();
+	const FGuid AllyTwoId = FGuid::NewGuid();
+	TestTrue(TEXT("아군 2명 등록"), Party->RegisterCharacter(AllyOneId, AllyDefinition)
+		&& Party->RegisterCharacter(AllyTwoId, AllyDefinition));
+	FBattleParticipantInput AllyOne;
+	AllyOne.Definition = AllyDefinition;
+	AllyOne.PartyEquipmentState = Party;
+	AllyOne.CharacterId = AllyOneId;
+	FBattleParticipantInput AllyTwo = AllyOne;
+	AllyTwo.CharacterId = AllyTwoId;
+	FBattleParticipantInput EnemyOne;
+	EnemyOne.Definition = TotalDeathDefinition;
+	FBattleParticipantInput EnemyTwo;
+	EnemyTwo.Definition = TotalDeathDefinition;
+	UBattleRuntime* TestRuntime = NewObject<UBattleRuntime>();
+	TestTrue(TEXT("2:2 Runtime 시작"), TestRuntime->StartBattle({AllyOne, AllyTwo}, {EnemyOne, EnemyTwo}, 20));
+	TArray<FGuid> EnemyIds;
+	TestRuntime->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+	TestTrue(TEXT("두 적 GUID 독립"), EnemyIds.Num() == 2 && EnemyIds[0] != EnemyIds[1]);
+	TestTrue(TEXT("초기 손상 설정"), TestRuntime->SetPartState(AllyOneId, TEXT("core"), EPartState::Damaged));
+	FBattleUnitRuntime BeforePresentation;
+	TestTrue(TEXT("Presentation 전 Runtime 복사"), TestRuntime->GetUnitRuntime(AllyOneId, BeforePresentation));
+
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+	WorldContext.SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	AddPresentationAnchor(World, EBattleSide::Ally, 0);
+	AddPresentationAnchor(World, EBattleSide::Ally, 1);
+	AddPresentationAnchor(World, EBattleSide::Enemy, 0);
+	TArray<FBattleUnitViewSpawnRequest> Requests = {
+		MakeSpawnRequest(AllyOneId, AllyVisual), MakeSpawnRequest(AllyTwoId, AllyVisual),
+		MakeSpawnRequest(EnemyIds[0], TotalDeathVisual), MakeSpawnRequest(EnemyIds[1], TotalDeathVisual)};
+	UBattlePresentation* Presentation = NewObject<UBattlePresentation>();
+	FBattlePresentationInitResult InitResult;
+	AddExpectedError(TEXT("Battle presentation failed: slot anchor missing"),
+		EAutomationExpectedErrorFlags::Contains, 1);
+	TestFalse(TEXT("Anchor 누락 선검증"), Presentation->Initialize(World, TestRuntime, Requests, InitResult));
+	TestEqual(TEXT("누락 Slot 오류"), InitResult.Failure, EBattlePresentationFailure::MissingSlotAnchor);
+	TArray<AActor*> ExistingViews;
+	for (TActorIterator<ABattleUnitViewActor> It(World); It; ++It)
+	{
+		ExistingViews.Add(*It);
+	}
+	TestTrue(TEXT("선검증 실패 Spawn 0"), ExistingViews.IsEmpty());
+	AddPresentationAnchor(World, EBattleSide::Enemy, 1);
+	TestTrue(TEXT("4개 View Ready"), Presentation->Initialize(World, TestRuntime, Requests, InitResult)
+		&& Presentation->IsReady());
+	ABattleUnitViewActor* EnemyOneView = Presentation->GetUnitView(EnemyIds[0]);
+	ABattleUnitViewActor* EnemyTwoView = Presentation->GetUnitView(EnemyIds[1]);
+	ABattleUnitViewActor* AllyTwoView = Presentation->GetUnitView(AllyTwoId);
+	TestTrue(TEXT("동일 Definition 두 적 View 독립"), IsValid(EnemyOneView) && IsValid(EnemyTwoView)
+		&& EnemyOneView != EnemyTwoView);
+	FTransform Focus;
+	TestTrue(TEXT("Unit Focus"), Presentation->GetUnitFocusTransform(AllyOneId, Focus));
+	TestTrue(TEXT("Part Focus"), Presentation->GetPartFocusTransform(AllyOneId, TEXT("core"), Focus));
+	FBattleUnitRuntime AfterPresentation;
+	TestTrue(TEXT("Presentation 후 Runtime 복사"), TestRuntime->GetUnitRuntime(AllyOneId, AfterPresentation));
+	TestTrue(TEXT("View 초기화가 Runtime 불변"), BeforePresentation.CurrentTotalHP == AfterPresentation.CurrentTotalHP
+		&& BeforePresentation.Parts[0].State == AfterPresentation.Parts[0].State);
+	TestTrue(TEXT("절단 이벤트"), TestRuntime->SetPartState(AllyOneId, TEXT("core"), EPartState::Severed));
+	TestFalse(TEXT("절단 Part Focus 실패"), Presentation->GetPartFocusTransform(AllyOneId, TEXT("core"), Focus));
+
+	TestTrue(TEXT("사망 재생 시작"), TestRuntime->ChangeTotalHP(AllyTwoId, -10));
+	TestTrue(TEXT("사망 재생 중 절단 취소"), AllyTwoView->SeverGameplayPart(TEXT("core")));
+	TestTrue(TEXT("사망 취소는 전체를 종료하지 않음"), Presentation->IsReady()
+		&& Presentation->GetUnitView(AllyTwoId) == nullptr);
+
+	TestTrue(TEXT("Hit 재생 시작"), EnemyOneView->PlayHit(TEXT("core")));
+	bool bNestedDeathTriggered = false;
+	EBattleResult NestedBattleResult = EBattleResult::None;
+	const FDelegateHandle ReentryHandle = EnemyOneView->OnPlaybackFinished.AddLambda(
+		[&](const bool bCompleted)
+		{
+			if (!bCompleted && !bNestedDeathTriggered)
+			{
+				bNestedDeathTriggered = true;
+				TestRuntime->ChangePartHP(EnemyIds[1], TEXT("core"), -10);
+				NestedBattleResult = TestRuntime->EvaluateBattleResult();
+			}
+		});
+	TestTrue(TEXT("TotalHP 사망이 Hit를 교체"), TestRuntime->ChangeTotalHP(EnemyIds[0], -10));
+	EnemyOneView->OnPlaybackFinished.Remove(ReentryHandle);
+	TestTrue(TEXT("Hit 취소 콜백 중 PartHP 사망 재진입"), bNestedDeathTriggered
+		&& NestedBattleResult == EBattleResult::Victory
+		&& EnemyOneView->ActivePlayback == ABattleUnitViewActor::EPlayback::Death
+		&& EnemyTwoView->ActivePlayback == ABattleUnitViewActor::EPlayback::Death
+		&& Presentation->PendingDeaths.Num() == 2);
+	TestEqual(TEXT("Runtime 승리 즉시 확정"), TestRuntime->EvaluateBattleResult(), EBattleResult::Victory);
+	TestTrue(TEXT("Death 진행 중 Ready 유지"), Presentation->IsReady());
+	const TSet<FName> DeathParticipants = EnemyOneView->ActiveParticipants;
+	for (const FName VisualPartId : DeathParticipants)
+	{
+		EnemyOneView->RuntimeParts.FindChecked(VisualPartId).Component->TickComponent(0.21f,
+			LEVELTICK_All, nullptr);
+	}
+	TestTrue(TEXT("첫 Death 뒤 둘째 View 유지"), Presentation->IsReady()
+		&& Presentation->GetUnitView(EnemyIds[0]) == nullptr && Presentation->GetUnitView(EnemyIds[1]) == EnemyTwoView);
+	EnemyTwoView->Destroy();
+	TestFalse(TEXT("외부 Actor 파괴로 마지막 Death 대기 해제"), Presentation->IsReady());
+	Presentation->Shutdown();
+	Presentation->Shutdown();
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	return true;
+}
+#endif

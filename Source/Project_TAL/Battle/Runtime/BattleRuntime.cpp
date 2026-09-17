@@ -84,6 +84,17 @@ bool CalculateBodyStateModifiers(const FBattleUnitRuntime& Unit, const USkillDef
 
 namespace
 {
+	EAttackType ResolveAttackType(const FBattleUnitRuntime& Unit, const USkillDefinition& Skill,
+		const FRecordedPlayerAttack* MimicRecord)
+	{
+		if (MimicRecord)
+		{
+			return MimicRecord->AttackType;
+		}
+		return Unit.SlotId.Side == EBattleSide::Ally && Skill.ActionType == EBattleActionType::BasicAttack
+			&& !Unit.EquipmentSnapshot.WeaponInstanceId.IsValid() ? EAttackType::Blunt : Skill.AttackType;
+	}
+
 	struct FHitCheckInput
 	{
 		double Accuracy = 0.0;
@@ -147,7 +158,6 @@ namespace
 		OutContext.ActionRequest.Type = MimicRecord ? EBattleActionType::Skill : Request.Skill->ActionType;
 		OutContext.ActionRequest.ActionPointCost = MimicRecord ? 0 : Request.Skill->ActionPointCost;
 		OutContext.ActionRequest.bEndsActivation = MimicRecord ? false : Request.Skill->bEndsActivation;
-		OutContext.AttackType = MimicRecord ? MimicRecord->AttackType : Request.Skill->AttackType;
 		OutContext.TargetMode = MimicRecord ? MimicRecord->TargetMode : Request.Skill->TargetMode;
 		OutContext.BaseDamage = MimicRecord ? MimicRecord->BaseDamage * 0.8f : Request.Skill->BaseDamage;
 		OutContext.HitChanceModifier = MimicRecord ? 0.0f : Request.Skill->HitChanceModifier;
@@ -161,6 +171,7 @@ namespace
 		}
 
 		const FBattleUnitRuntime* Unit = Runtime.FindUnitRuntime(Request.UnitInstanceId);
+		OutContext.AttackType = ResolveAttackType(*Unit, *Request.Skill, MimicRecord);
 		if (!Unit->Definition->ValidateDefinition(DefinitionError))
 		{
 			return ESkillExecutionFailure::InvalidDefinition;
@@ -181,7 +192,6 @@ namespace
 				return ESkillExecutionFailure::UsagePartsUnavailable;
 			}
 			OutContext.bUnarmed = true;
-			OutContext.AttackType = EAttackType::Blunt;
 			OutContext.TargetMode = ESkillTargetMode::Single;
 			OutContext.BaseDamage = 1.0f;
 			OutContext.HitChanceModifier = 0.0f;
@@ -722,6 +732,7 @@ bool UBattleRuntime::FinishBattle(FBattleEndResult& OutResult)
 	}
 
 	OutResult = CachedEndResult;
+	OnBattleEnded.Broadcast(Result);
 	return true;
 }
 
@@ -891,6 +902,21 @@ bool UBattleRuntime::GetSlotId(const FGuid& UnitInstanceId, FBattleSlotId& OutSl
 	return true;
 }
 
+void UBattleRuntime::GetUnitInstanceIds(const EBattleSide Side, TArray<FGuid>& OutUnitInstanceIds) const
+{
+	OutUnitInstanceIds.Reset();
+	if (Side != EBattleSide::Ally && Side != EBattleSide::Enemy)
+	{
+		return;
+	}
+	const TArray<FBattleUnitRuntime>& Units = Side == EBattleSide::Ally ? Allies : Enemies;
+	OutUnitInstanceIds.Reserve(Units.Num());
+	for (const FBattleUnitRuntime& Unit : Units)
+	{
+		OutUnitInstanceIds.Add(Unit.UnitInstanceId);
+	}
+}
+
 bool UBattleRuntime::ChangeTotalHP(const FGuid& UnitInstanceId, const int32 Delta)
 {
 	if (!CanAcceptAction())
@@ -904,6 +930,7 @@ bool UBattleRuntime::ChangeTotalHP(const FGuid& UnitInstanceId, const int32 Delt
 		return false;
 	}
 
+	const bool bWasDead = Unit->IsDead();
 	Unit->CurrentTotalHP = static_cast<int32>(FMath::Clamp<int64>(
 		static_cast<int64>(Unit->CurrentTotalHP) + Delta, 0, Unit->Definition->MaxTotalHP));
 	if (Unit->IsDead())
@@ -911,6 +938,10 @@ bool UBattleRuntime::ChangeTotalHP(const FGuid& UnitInstanceId, const int32 Delt
 		Unit->bIsGuarding = false;
 	}
 	RemoveDeadUnitsFromRound();
+	if (!bWasDead && Unit->IsDead())
+	{
+		OnUnitDied.Broadcast(UnitInstanceId);
+	}
 	return true;
 }
 
@@ -937,6 +968,7 @@ bool UBattleRuntime::ChangePartHP(const FGuid& UnitInstanceId, const FName PartI
 		return false;
 	}
 
+	const bool bWasDead = Unit->IsDead();
 	Part->CurrentHP = static_cast<int32>(FMath::Clamp<int64>(
 		static_cast<int64>(Part->CurrentHP) + Delta, 0, DefinitionPart->MaxHP));
 	if (Unit->IsDead())
@@ -944,6 +976,10 @@ bool UBattleRuntime::ChangePartHP(const FGuid& UnitInstanceId, const FName PartI
 		Unit->bIsGuarding = false;
 	}
 	RemoveDeadUnitsFromRound();
+	if (!bWasDead && Unit->IsDead())
+	{
+		OnUnitDied.Broadcast(UnitInstanceId);
+	}
 	return true;
 }
 
@@ -954,6 +990,7 @@ void UBattleRuntime::ApplyDirectDamage(const FDirectDamageResult& Damage, const 
 	const FPartRuntime* Part = Unit ? Unit->FindPart(Damage.TargetPartId) : nullptr;
 	check(Part);
 	const int32 PartHPBeforeDirectDamage = Part->CurrentHP;
+	OnUnitHit.Broadcast(Damage.TargetUnitInstanceId, Damage.TargetPartId);
 	verify(ChangePartHP(Damage.TargetUnitInstanceId, Damage.TargetPartId, -Damage.FinalDamage));
 	verify(ChangeTotalHP(Damage.TargetUnitInstanceId, -Damage.FinalDamage));
 	if (bAccumulatesType)
@@ -1151,6 +1188,7 @@ bool UBattleRuntime::ApplySecondaryDamage(const FGuid& UnitInstanceId,
 		DamageResult.AppliedDamage = FMath::Min(DamageResult.AllocatedDamage, Part->CurrentHP);
 		if (DamageResult.AppliedDamage > 0)
 		{
+			OnUnitHit.Broadcast(UnitInstanceId, Allocation.ReceiverPartId);
 			verify(ChangePartHP(UnitInstanceId, Allocation.ReceiverPartId, -DamageResult.AppliedDamage));
 			verify(ChangeTotalHP(UnitInstanceId, -DamageResult.AppliedDamage));
 			if (Part->CurrentHP == 0 && Part->State == EPartState::Normal)
@@ -1258,10 +1296,15 @@ bool UBattleRuntime::SetPartState(const FGuid& UnitInstanceId, const FName PartI
 		return false;
 	}
 
+	const EPartState PreviousState = Part->State;
 	Part->State = State;
 	if (State == EPartState::Severed && Unit->Definition->Guard.PartId == PartId)
 	{
 		Unit->bIsGuarding = false;
+	}
+	if (PreviousState != State)
+	{
+		OnPartStateChanged.Broadcast(UnitInstanceId, PartId, State);
 	}
 	return true;
 }
@@ -1371,14 +1414,20 @@ EBattleActionFailure UBattleRuntime::PrepareValidatedAction(const FBattleActionR
 	return Failure;
 }
 
-EBattleActionFailure UBattleRuntime::PrepareAction(const FBattleActionRequest& Request, FGuid& OutActionId)
+EBattleActionFailure UBattleRuntime::PrepareAction(const FBattleActionRequest& Request, FGuid& OutActionId,
+	FGuid TargetUnitInstanceId, FName TargetPartId)
 {
 	OutActionId.Invalidate();
 	if (Request.Type != EBattleActionType::BasicAttack && Request.Type != EBattleActionType::Skill)
 	{
 		return EBattleActionFailure::InvalidRequest;
 	}
-	return PrepareValidatedAction(Request, OutActionId);
+	const EBattleActionFailure Failure = PrepareValidatedAction(Request, OutActionId);
+	if (Failure == EBattleActionFailure::None)
+	{
+		OnActionPrepared.Broadcast(Request.UnitInstanceId, TargetUnitInstanceId, TargetPartId);
+	}
+	return Failure;
 }
 
 bool UBattleRuntime::ExecuteBasicAction(const FBattleActionRequest& Request, FActionCommitResult& OutResult)
@@ -1576,9 +1625,38 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 
 ESkillExecutionFailure UBattleRuntime::CanExecuteSkill(const FSkillExecutionRequest& Request) const
 {
+	EBattleActionFailure ActionFailure;
+	return QuerySkillAvailability(Request, ActionFailure);
+}
+
+ESkillExecutionFailure UBattleRuntime::QuerySkillAvailability(const FSkillExecutionRequest& Request,
+	EBattleActionFailure& OutActionFailure) const
+{
 	FSkillExecutionContext Context;
 	FActionCommitResult CommitResult;
-	return BuildSkillExecutionPlan(Request, Context, CommitResult);
+	const ESkillExecutionFailure Failure = BuildSkillExecutionPlan(Request, Context, CommitResult);
+	OutActionFailure = CommitResult.Failure;
+	return Failure;
+}
+
+bool UBattleRuntime::GetSkillAttackType(const FGuid& UnitInstanceId, const USkillDefinition* Skill,
+	EAttackType& OutType, const FRecordedPlayerAttack* MimicRecord) const
+{
+	OutType = EAttackType::Blunt;
+	const FBattleUnitRuntime* Unit = FindUnitRuntime(UnitInstanceId);
+	FString Error;
+	if (!Unit || !Unit->Definition || !Skill || !Skill->ValidateDefinition(Error)
+		|| (MimicRecord && (!MimicRecord->Definition || !IsValidAttackType(MimicRecord->AttackType))))
+	{
+		return false;
+	}
+	if (!MimicRecord && Unit->Definition->AIActionOptions.ContainsByPredicate([Skill](const FAIActionDefinition& Action)
+		{ return Action.Skill == Skill && Action.Source == EAIActionSource::Mimic; }))
+	{
+		return false;
+	}
+	OutType = ResolveAttackType(*Unit, *Skill, MimicRecord);
+	return true;
 }
 
 bool UBattleRuntime::ExecuteSkill(const FSkillExecutionRequest& Request, FSkillExecutionResult& OutResult)
@@ -1609,7 +1687,8 @@ bool UBattleRuntime::ExecuteSkillInternal(const FSkillExecutionRequest& Request,
 	OutResult.BodyStateResult = Context.BodyStateResult;
 	OutResult.Stages.Add(ESkillExecutionStage::DefinitionValidated);
 	FGuid ActionId;
-	OutResult.CommitResult.Failure = PrepareAction(Context.ActionRequest, ActionId);
+	OutResult.CommitResult.Failure = PrepareAction(Context.ActionRequest, ActionId,
+		Request.TargetUnitInstanceId, Request.TargetPartId);
 	if (OutResult.CommitResult.Failure != EBattleActionFailure::None)
 	{
 		OutResult.Failure = ESkillExecutionFailure::ActionRejected;

@@ -14,6 +14,12 @@ class UUnitDefinition;
 struct FPartStateTransitionResult;
 struct FSkillExecutionContext;
 
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnBattleActionPrepared, FGuid, FGuid, FName);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnBattleUnitHit, FGuid, FName);
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnBattlePartStateChanged, FGuid, FName, EPartState);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnBattleUnitDied, FGuid);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnBattleEnded, EBattleResult);
+
 UCLASS(BlueprintType)
 class PROJECT_TAL_API UBattleRuntime : public UObject
 {
@@ -36,6 +42,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Skill Execution")
 	ESkillExecutionFailure CanExecuteSkill(const FSkillExecutionRequest& Request) const;
 
+	UFUNCTION(BlueprintPure, Category = "Skill Execution")
+	ESkillExecutionFailure QuerySkillAvailability(const FSkillExecutionRequest& Request,
+		EBattleActionFailure& OutActionFailure) const;
+
+	// 실행 가능 여부와 독립적이다. 모방은 실제 선택한 기록을 전달한 경우에만 조회한다.
+	bool GetSkillAttackType(const FGuid& UnitInstanceId, const USkillDefinition* Skill,
+		EAttackType& OutType, const FRecordedPlayerAttack* MimicRecord = nullptr) const;
+
 	UFUNCTION(BlueprintCallable, Category = "Skill Execution")
 	bool ExecuteSkill(const FSkillExecutionRequest& Request, FSkillExecutionResult& OutResult);
 
@@ -43,7 +57,8 @@ public:
 	bool RunEnemyActivation(const FGuid& UnitInstanceId, int32 ExpectedRoundNumber, FAIActionDecision& OutDecision);
 
 	// P07이 모든 요청 검증을 끝낸 뒤 동기 실행 안에서 준비와 정산을 짝지어 호출한다.
-	EBattleActionFailure PrepareAction(const FBattleActionRequest& Request, FGuid& OutActionId);
+	EBattleActionFailure PrepareAction(const FBattleActionRequest& Request, FGuid& OutActionId,
+		FGuid TargetUnitInstanceId = FGuid(), FName TargetPartId = NAME_None);
 	bool CommitPreparedAction(const FGuid& ActionId, FActionCommitResult& OutResult);
 
 	UFUNCTION(BlueprintPure, Category = "Battle Turn")
@@ -76,6 +91,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
 	bool GetSlotId(const FGuid& UnitInstanceId, FBattleSlotId& OutSlotId) const;
 
+	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
+	void GetUnitInstanceIds(EBattleSide Side, TArray<FGuid>& OutUnitInstanceIds) const;
+
 	UFUNCTION(BlueprintCallable, Category = "Battle Runtime")
 	bool ChangeTotalHP(const FGuid& UnitInstanceId, int32 Delta);
 
@@ -106,6 +124,12 @@ public:
 	const TArray<FBattleUnitRuntime>& GetAllies() const { return Allies; }
 	const TArray<FBattleUnitRuntime>& GetEnemies() const { return Enemies; }
 	const TArray<FRecordedPlayerAttack>& GetRecordedPlayerAttacks() const { return RecordedPlayerAttacks; }
+
+	FOnBattleActionPrepared OnActionPrepared;
+	FOnBattleUnitHit OnUnitHit;
+	FOnBattlePartStateChanged OnPartStateChanged;
+	FOnBattleUnitDied OnUnitDied;
+	FOnBattleEnded OnBattleEnded;
 
 private:
 	UPROPERTY()

@@ -24,7 +24,11 @@ public class Project_TAL : ModuleRules
 			"Slate"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] { });
+		PrivateDependencyModuleNames.AddRange(new string[] { "SlateCore" });
+		if (Target.bBuildEditor)
+		{
+			PrivateDependencyModuleNames.Add("ImageCore");
+		}
 
 		PublicIncludePaths.AddRange(new string[] {
 			"Project_TAL",

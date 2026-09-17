@@ -32,6 +32,9 @@ public:
 	bool SeverGameplayPart(FName GameplayPartId);
 
 	UFUNCTION(BlueprintCallable, Category = "Unit View")
+	void SetSelectedGameplayPart(FName GameplayPartId);
+
+	UFUNCTION(BlueprintCallable, Category = "Unit View")
 	bool PlayAction();
 
 	UFUNCTION(BlueprintCallable, Category = "Unit View")
@@ -45,6 +48,8 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Unit View")
 	bool GetUnitFocusTransform(FTransform& OutWorldTransform) const;
+
+	bool TraceGameplayPart(const FVector& Start, const FVector& End, FName& OutPartId, double& OutDistance) const;
 
 	FOnUnitVisualPlaybackFinished OnPlaybackFinished;
 
@@ -89,5 +94,6 @@ private:
 
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FUnitViewTest;
+	friend class FBattlePresentationTest;
 #endif
 };
