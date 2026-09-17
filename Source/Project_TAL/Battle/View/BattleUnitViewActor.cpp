@@ -42,6 +42,11 @@ bool ABattleUnitViewActor::InitializeView(const FGuid InUnitInstanceId, UUnitVis
 
 	SetActorTransform(SlotTransform);
 	Definition = InDefinition;
+	if (!Definition->ValidatePickingMasks(Error))
+	{
+		// 마스크 누락은 초기화 때 한 번 보고한다. 매 프레임의 호버 판정에서는 재출력하지 않는다.
+		UE_LOG(LogTemp, Warning, TEXT("%s 해당 부위의 마우스 선택을 사용할 수 없습니다."), *Error);
+	}
 	UnitInstanceId = InUnitInstanceId;
 	for (const FVisualPartDefinition& Part : Definition->Parts)
 	{
@@ -348,11 +353,29 @@ bool ABattleUnitViewActor::TraceGameplayPart(const FVector& Start, const FVector
 	{
 		const FVisualPartRuntime* Visual = RuntimeParts.Find(Part.VisualPartId);
 		if (!Visual || Visual->bHidden || !IsValid(Visual->Component) || !Visual->Component->IsVisible()) continue;
-		FHitResult Hit;
-		if (Visual->Component->LineTraceComponent(Hit, Start, End, FCollisionQueryParams()) && Hit.Distance < OutDistance)
+		const UPaperFlipbook* Flipbook = Visual->Component->GetFlipbook();
+		const FVisualSpriteAlphaMask* Mask = Flipbook ? Definition->FindPickingMask(
+			Flipbook->GetSpriteAtTime(Visual->Component->GetPlaybackPosition())) : nullptr;
+		const UMaterialInterface* Material = Flipbook ? Flipbook->GetDefaultMaterial() : nullptr;
+		if (!Mask || !Mask->IsValid() || !Material) continue;
+		const FTransform& Transform = Visual->Component->GetComponentTransform();
+		const FVector Scale = Transform.GetScale3D();
+		if (FMath::IsNearlyZero(Scale.X) || FMath::IsNearlyZero(Scale.Y) || FMath::IsNearlyZero(Scale.Z)) continue;
+		const FVector LocalStart = Transform.InverseTransformPosition(Start);
+		const FVector LocalDelta = Transform.InverseTransformPosition(End) - LocalStart;
+		if (LocalStart.ContainsNaN() || LocalDelta.ContainsNaN() || FMath::IsNearlyZero(LocalDelta.Y)) continue;
+		const double T = -LocalStart.Y / LocalDelta.Y;
+		if (!FMath::IsFinite(T) || T < 0.0 || T > 1.0) continue;
+		const FVector LocalHit = LocalStart + LocalDelta * T;
+		const FVector2D Pixel = Mask->PixelOrigin + Mask->PixelAxisX * LocalHit.X + Mask->PixelAxisZ * LocalHit.Z;
+		if (Pixel.ContainsNaN() || Pixel.X < 0 || Pixel.Y < 0 || Pixel.X >= Mask->Size.X || Pixel.Y >= Mask->Size.Y) continue;
+		const uint8 Alpha = Mask->Alpha[FMath::FloorToInt(Pixel.Y) * Mask->Size.X + FMath::FloorToInt(Pixel.X)];
+		if (Alpha / 255.0f < Material->GetOpacityMaskClipValue()) continue;
+		const double Distance = FVector::Distance(Start, FMath::Lerp(Start, End, T));
+		if (Distance < OutDistance)
 		{
 			OutPartId = Part.GameplayPartId;
-			OutDistance = Hit.Distance;
+			OutDistance = Distance;
 		}
 	}
 	return !OutPartId.IsNone();

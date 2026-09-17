@@ -2,10 +2,54 @@
 
 #include "Battle/Runtime/UnitDefinition.h"
 #include "PaperFlipbook.h"
+#include "PaperSprite.h"
+#include "Materials/MaterialInterface.h"
 
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
+#include "Engine/Texture2D.h"
+#include "ImageCore.h"
+#include "UObject/ObjectSaveContext.h"
 #endif
+
+bool FVisualSpriteAlphaMask::IsValid() const
+{
+	return Sprite && Size.X > 0 && Size.Y > 0 && int64(Size.X) * Size.Y == Alpha.Num()
+		&& !PixelOrigin.ContainsNaN() && !PixelAxisX.ContainsNaN() && !PixelAxisZ.ContainsNaN()
+		&& !FMath::IsNearlyZero(PixelAxisX.X * PixelAxisZ.Y - PixelAxisX.Y * PixelAxisZ.X);
+}
+
+const FVisualSpriteAlphaMask* UUnitVisualDefinition::FindPickingMask(const UPaperSprite* Sprite) const
+{
+	return Sprite ? PickingMasks.FindByPredicate([Sprite](const FVisualSpriteAlphaMask& Mask)
+	{
+		return Mask.Sprite == Sprite;
+	}) : nullptr;
+}
+
+bool UUnitVisualDefinition::ValidatePickingMasks(FString& OutError) const
+{
+	OutError.Reset();
+	for (const FVisualPartDefinition& Part : Parts)
+	{
+		for (const UPaperFlipbook* Flipbook : {Part.NormalFlipbook.Get(), Part.DisabledFlipbook.Get(),
+			Part.DamagedFlipbook.Get(), Part.ActionFlipbook.Get(), Part.HitFlipbook.Get(), Part.DeathFlipbook.Get()})
+		{
+			if (!Flipbook) continue; // 정의 자체의 필수 참조는 ValidateDefinition에서 검사한다.
+			for (int32 Index = 0; Index < Flipbook->GetNumKeyFrames(); ++Index)
+			{
+				const FVisualSpriteAlphaMask* Mask = FindPickingMask(Flipbook->GetSpriteAtFrame(Index));
+				if (!Mask || !Mask->IsValid() || !Flipbook->GetDefaultMaterial())
+				{
+					OutError = FString::Printf(TEXT("%s: %s 프레임 %d의 선택 마스크 또는 기본 재질이 없습니다. 시각 정의 자산을 다시 저장하세요."),
+						*GetPathName(), *Flipbook->GetPathName(), Index);
+					return false;
+				}
+			}
+		}
+	}
+	return true;
+}
 
 const FVisualPartDefinition* UUnitVisualDefinition::FindVisualPart(const FName VisualPartId) const
 {
@@ -123,11 +167,66 @@ bool UUnitVisualDefinition::ValidateDefinition(FString& OutError) const
 }
 
 #if WITH_EDITOR
+void UUnitVisualDefinition::PreSave(FObjectPreSaveContext SaveContext)
+{
+	PickingMasks.Reset();
+	TSet<UPaperSprite*> Sprites;
+	for (const FVisualPartDefinition& Part : Parts)
+	{
+		for (const UPaperFlipbook* Flipbook : {Part.NormalFlipbook.Get(), Part.DisabledFlipbook.Get(),
+			Part.DamagedFlipbook.Get(), Part.ActionFlipbook.Get(), Part.HitFlipbook.Get(), Part.DeathFlipbook.Get()})
+		{
+			if (!Flipbook) continue;
+			for (int32 Index = 0; Index < Flipbook->GetNumKeyFrames(); ++Index)
+			{
+				if (UPaperSprite* Sprite = Flipbook->GetSpriteAtFrame(Index)) Sprites.Add(Sprite);
+			}
+		}
+	}
+	for (UPaperSprite* Sprite : Sprites)
+	{
+		UTexture2D* Texture = Sprite->GetSourceTexture();
+		FImage Source;
+		if (!Texture || !Texture->Source.GetMipImage(Source, 0)) continue;
+		const FVector2D UV = Sprite->GetSourceUV();
+		const FVector2D Dimensions = Sprite->GetSourceSize();
+		if (UV.ContainsNaN() || Dimensions.ContainsNaN() || UV.X < 0 || UV.Y < 0
+			|| Dimensions.X < 1 || Dimensions.Y < 1
+			|| UV.X + Dimensions.X > Source.SizeX || UV.Y + Dimensions.Y > Source.SizeY) continue;
+		const FIntPoint Origin(FMath::RoundToInt(UV.X), FMath::RoundToInt(UV.Y));
+		const FIntPoint Size(FMath::RoundToInt(Dimensions.X), FMath::RoundToInt(Dimensions.Y));
+		if (int64(Size.X) * Size.Y > MAX_int32 || Origin.X + Size.X > Source.SizeX
+			|| Origin.Y + Size.Y > Source.SizeY) continue;
+		FImage Pixels;
+		Source.CopyTo(Pixels, ERawImageFormat::BGRA8, Source.GammaSpace);
+		FVisualSpriteAlphaMask& Mask = PickingMasks.AddDefaulted_GetRef();
+		Mask.Sprite = Sprite;
+		Mask.Size = Size;
+		const FVector2D PivotPixel = Sprite->ConvertPivotSpaceToTextureSpace(FVector2D::ZeroVector);
+		const double PixelsPerUnit = Sprite->GetPixelsPerUnrealUnit();
+		Mask.PixelOrigin = PivotPixel - FVector2D(Origin.X, Origin.Y);
+		Mask.PixelAxisX = Sprite->ConvertPivotSpaceToTextureSpace(FVector2D(PixelsPerUnit, 0)) - PivotPixel;
+		Mask.PixelAxisZ = Sprite->ConvertPivotSpaceToTextureSpace(FVector2D(0, PixelsPerUnit)) - PivotPixel;
+		Mask.Alpha.SetNumUninitialized(Size.X * Size.Y);
+		const TArrayView64<FColor> Colors = Pixels.AsBGRA8();
+		for (int32 Y = 0; Y < Size.Y; ++Y)
+		{
+			for (int32 X = 0; X < Size.X; ++X)
+			{
+				Mask.Alpha[Y * Size.X + X] = Colors[int64(Y + Origin.Y) * Pixels.SizeX + X + Origin.X].A;
+			}
+		}
+	}
+	FString Error;
+	if (!ValidatePickingMasks(Error)) UE_LOG(LogTemp, Error, TEXT("%s"), *Error);
+	Super::PreSave(SaveContext);
+}
+
 EDataValidationResult UUnitVisualDefinition::IsDataValid(FDataValidationContext& Context) const
 {
 	const EDataValidationResult SuperResult = Super::IsDataValid(Context);
 	FString Error;
-	if (!ValidateDefinition(Error))
+	if (!ValidateDefinition(Error) || !ValidatePickingMasks(Error))
 	{
 		Context.AddError(FText::FromString(Error));
 		return EDataValidationResult::Invalid;
