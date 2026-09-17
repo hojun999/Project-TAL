@@ -43,6 +43,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	void FocusSelection(const FBattleTargetSelection& Selection);
 
+	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
+	void HighlightSelection(const FBattleTargetSelection& Selection);
+
+	bool TraceEnemyPart(const FVector& Start, const FVector& End, FBattleTargetSelection& OutSelection) const;
+
 private:
 	UPROPERTY(Transient)
 	TObjectPtr<UBattleRuntime> Runtime;
@@ -61,6 +66,7 @@ private:
 	TWeakObjectPtr<ABattleUnitViewActor> PendingActionView;
 	FDelegateHandle ActionFinishedHandle;
 	FGuid FocusedUnitId;
+	FBattleTargetSelection HighlightedSelection;
 	uint64 FocusRevision = 0;
 	void ClearActionCameraBinding();
 	void RestoreCamera();

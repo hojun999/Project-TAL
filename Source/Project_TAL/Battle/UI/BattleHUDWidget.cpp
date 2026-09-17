@@ -10,6 +10,13 @@
 #include "Widgets/Layout/SSpacer.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Styling/CoreStyle.h"
+#include "Battle/View/BattlePresentation.h"
+#include "Battle/Targeting/BattleTargetingController.h"
+#include "Battle/Runtime/BattleRuntime.h"
+#include "Components/InputComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Layout/WidgetPath.h"
 
 namespace
 {
@@ -71,7 +78,7 @@ TSharedRef<SWidget> UBattleHUDWidget::RebuildWidget()
 	SAssignNew(SelectionControls, SVerticalBox);
 	RefreshDisplay();
 	return SNew(SVerticalBox)
-		+ SVerticalBox::Slot().FillHeight(0.7f)[SNew(SSpacer)]
+		+ SVerticalBox::Slot().FillHeight(0.7f)[SNew(SSpacer).Visibility(EVisibility::HitTestInvisible)]
 		+ SVerticalBox::Slot().FillHeight(0.3f)
 		[
 			SNew(SVerticalBox)
@@ -127,25 +134,181 @@ void UBattleHUDWidget::RefreshControls()
 		];
 	}
 	SelectionControls->AddSlot().AutoHeight()[Parts];
+	const FBattleHUDAction* SelectedAttack = DisplayedFrame.Actions.FindByPredicate([this](const auto& Action)
+	{
+		return !SelectedAttackId.IsNone() && Action.SkillId == SelectedAttackId;
+	});
+	SelectionControls->AddSlot().AutoHeight()[SNew(STextBlock).TextStyle(&ButtonTextStyle)
+		.Text(FText::FromString(SelectedAttack ? FString::Printf(TEXT("선택 공격: %s / 부위 클릭 후 F 실행"), *SelectedAttack->Name.ToString())
+			: TEXT("공격과 부위를 선택한 뒤 F 실행")))];
 	for (const FBattleHUDAction& Action : DisplayedFrame.Actions)
 	{
-		if (Action.Type != EBattleActionType::BasicAttack || Action.SkillId.IsNone()) continue;
-		SelectionControls->AddSlot().AutoHeight()
+		TSharedRef<SHorizontalBox> ActionRow = SNew(SHorizontalBox);
+		if ((Action.Type == EBattleActionType::BasicAttack || Action.Type == EBattleActionType::Skill) && !Action.SkillId.IsNone())
+		{
+			const bool bAllyTurn = DisplayedFrame.Allies.ContainsByPredicate([this](const auto& Unit)
+			{
+				return Unit.UnitInstanceId == DisplayedFrame.CurrentUnitInstanceId && !Unit.bDead;
+			});
+			ActionRow->AddSlot().AutoWidth()[SNew(SButton).TextStyle(&ButtonTextStyle).IsEnabled(bAllyTurn)
+				.Text(FText::FromString(Action.SkillId == SelectedAttackId ? TEXT("선택됨") : TEXT("선택")))
+				.OnClicked_Lambda([WeakThis = TWeakObjectPtr<UBattleHUDWidget>(this), Id = Action.SkillId]()
+				{
+					if (UBattleHUDWidget* Widget = WeakThis.Get()) Widget->SelectAttack(Id);
+					return FReply::Handled();
+				})];
+		}
+		ActionRow->AddSlot().FillWidth(1.0f)
 		[
 			SNew(SButton).TextStyle(&ButtonTextStyle).Text(Action.Name).IsEnabled(Action.bAvailable).ToolTipText(Action.Reason)
-			.OnClicked_Lambda([WeakThis = TWeakObjectPtr<UBattleHUDWidget>(this), Id = Action.SkillId]()
+			.OnClicked_Lambda([WeakThis = TWeakObjectPtr<UBattleHUDWidget>(this), Id = Action.SkillId, Type = Action.Type]()
 			{
-				if (UBattleHUDWidget* Widget = WeakThis.Get()) Widget->OnBasicAttackRequested.Broadcast(Id);
+				if (UBattleHUDWidget* Widget = WeakThis.Get())
+				{
+					if (Type == EBattleActionType::BasicAttack) Widget->OnBasicAttackRequested.Broadcast(Id);
+					else if (Type == EBattleActionType::Skill) Widget->OnSkillRequested.Broadcast(Id);
+					else Widget->OnBasicActionRequested.Broadcast(Type);
+				}
 				return FReply::Handled();
 			})
 		];
+		SelectionControls->AddSlot().AutoHeight()[ActionRow];
 	}
 }
 
 void UBattleHUDWidget::SetHUDFrame(const FBattleHUDFrame& Frame)
 {
+	if (Frame.CurrentUnitInstanceId != SelectedAttackActor || Frame.RoundNumber != SelectedAttackRound)
+	{
+		SelectedAttackId = NAME_None;
+		SelectedAttackActor.Invalidate();
+		SelectedAttackRound = 0;
+	}
 	DisplayedFrame = Frame;
 	RefreshDisplay();
+}
+
+void UBattleHUDWidget::InitializeWorldInput(UBattlePresentation* Presentation,
+	UBattleTargetingController* Targeting, UBattleRuntime* Runtime)
+{
+	ShutdownWorldInput();
+	APlayerController* Player = GetOwningPlayer();
+	if (!Player || !Presentation || !Targeting || !Runtime) return;
+	InputPresentation = Presentation;
+	InputTargeting = Targeting;
+	InputRuntime = Runtime;
+	BattleInput = NewObject<UInputComponent>(Player);
+	BattleInput->bBlockInput = true;
+	BattleInput->RegisterComponent();
+	BattleInput->BindKey(EKeys::F, IE_Pressed, this, &UBattleHUDWidget::ConfirmAttack);
+	BattleInput->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &UBattleHUDWidget::SelectWorldPart);
+	Player->PushInputComponent(BattleInput);
+	BattleEndHandle = Runtime->OnBattleEnded.AddWeakLambda(this, [this](EBattleResult) { ShutdownWorldInput(); });
+}
+
+void UBattleHUDWidget::ShutdownWorldInput()
+{
+	if (InputRuntime) InputRuntime->OnBattleEnded.Remove(BattleEndHandle);
+	if (InputPresentation) InputPresentation->HighlightSelection(FBattleTargetSelection());
+	if (BattleInput)
+	{
+		if (APlayerController* Player = GetOwningPlayer()) Player->PopInputComponent(BattleInput);
+		BattleInput->DestroyComponent();
+	}
+	BattleInput = nullptr;
+	InputRuntime = nullptr;
+	InputPresentation = nullptr;
+	InputTargeting = nullptr;
+	SelectedAttackId = NAME_None;
+	SelectedAttackActor.Invalidate();
+	SelectedAttackRound = 0;
+}
+
+void UBattleHUDWidget::NativeDestruct()
+{
+	ShutdownWorldInput();
+	Super::NativeDestruct();
+}
+
+bool UBattleHUDWidget::CanUseWorldInput() const
+{
+	return IsVisible() && InputRuntime && InputPresentation && InputPresentation->IsReady() && InputTargeting
+		&& InputRuntime->GetBattlePhase() == EBattlePhase::InProgress && GetOwningPlayer()
+		&& FSlateApplication::IsInitialized() && FSlateApplication::Get().IsActive();
+}
+
+bool UBattleHUDWidget::IsPointerOverBattleWorld() const
+{
+	if (!CanUseWorldInput()) return false;
+	FSlateApplication& Slate = FSlateApplication::Get();
+	const FWidgetPath Path = Slate.LocateWindowUnderMouse(Slate.GetCursorPos(), Slate.GetInteractiveTopLevelWindows());
+	bool bViewport = false;
+	for (int32 Index = 0; Index < Path.Widgets.Num(); ++Index)
+	{
+		const FString Type = Path.Widgets[Index].Widget->GetTypeAsString();
+		if (Type.Contains(TEXT("Button")) || Type.Contains(TEXT("Scroll")) || Type.Contains(TEXT("EditableText"))) return false;
+		bViewport |= Type == TEXT("SViewport");
+	}
+	return bViewport;
+}
+
+bool UBattleHUDWidget::FindPointerPart(FBattleTargetSelection& Selection) const
+{
+	FVector Origin, Direction;
+	return IsPointerOverBattleWorld() && GetOwningPlayer()->DeprojectMousePositionToWorld(Origin, Direction)
+		&& InputPresentation->TraceEnemyPart(Origin, Origin + Direction * 100000.0, Selection);
+}
+
+void UBattleHUDWidget::UpdatePointerHighlight()
+{
+	if (!InputPresentation || !InputTargeting) return;
+	FBattleTargetSelection Hover;
+	InputPresentation->HighlightSelection(FindPointerPart(Hover) ? Hover : InputTargeting->GetSelection());
+}
+
+void UBattleHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
+{
+	Super::NativeTick(MyGeometry, InDeltaTime);
+	UpdatePointerHighlight();
+}
+
+void UBattleHUDWidget::SelectWorldPart()
+{
+	FBattleTargetSelection Hover;
+	if (FindPointerPart(Hover)) InputTargeting->SelectPart(Hover.UnitInstanceId, Hover.PartId);
+}
+
+void UBattleHUDWidget::SelectAttack(const FName SkillId)
+{
+	const FBattleHUDAction* Action = DisplayedFrame.Actions.FindByPredicate([SkillId](const auto& Item)
+	{
+		return Item.SkillId == SkillId && (Item.Type == EBattleActionType::BasicAttack || Item.Type == EBattleActionType::Skill);
+	});
+	if (!Action || !DisplayedFrame.CurrentUnitInstanceId.IsValid()) return;
+	SelectedAttackId = SkillId;
+	SelectedAttackActor = DisplayedFrame.CurrentUnitInstanceId;
+	SelectedAttackRound = DisplayedFrame.RoundNumber;
+	RefreshControls();
+}
+
+void UBattleHUDWidget::ConfirmAttack()
+{
+	if (!CanUseWorldInput() || SelectedAttackId.IsNone()) return;
+	TSharedPtr<SWidget> Focus = FSlateApplication::Get().GetKeyboardFocusedWidget();
+	if (Focus && Focus->GetTypeAsString().Contains(TEXT("EditableText"))) return;
+	FBattleRoundState Round;
+	FGuid Actor;
+	InputRuntime->GetCurrentRoundView(Round, Actor);
+	if (!Round.bActivationInProgress || Actor != SelectedAttackActor || Round.RoundNumber != SelectedAttackRound) return;
+	const FBattleTargetSelection Target = InputTargeting->GetSelection();
+	if (!Target.UnitInstanceId.IsValid() || Target.PartId.IsNone()) return;
+	const FBattleHUDAction* Action = DisplayedFrame.Actions.FindByPredicate([this](const auto& Item)
+	{
+		return Item.SkillId == SelectedAttackId;
+	});
+	if (!Action) return;
+	if (Action->Type == EBattleActionType::BasicAttack) OnBasicAttackRequested.Broadcast(SelectedAttackId);
+	else if (Action->Type == EBattleActionType::Skill) OnSkillRequested.Broadcast(SelectedAttackId);
 }
 
 void UBattleHUDWidget::SetFeedback(const FText& Feedback)
@@ -199,3 +362,40 @@ void UBattleHUDWidget::RefreshDisplay()
 	}
 	FeedbackText->SetText(DisplayedFeedback);
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleHUDSelectionTest, "ProjectTAL.P23.AttackSelection",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FBattleHUDSelectionTest::RunTest(const FString& Parameters)
+{
+	UBattleHUDWidget* HUD = NewObject<UBattleHUDWidget>();
+	FBattleHUDFrame Frame;
+	Frame.CurrentUnitInstanceId = FGuid::NewGuid();
+	Frame.RoundNumber = 1;
+	FBattleHUDAction& Action = Frame.Actions.AddDefaulted_GetRef();
+	Action.SkillId = TEXT("test_attack");
+	Action.Type = EBattleActionType::Skill;
+	Action.bAvailable = false;
+	HUD->SetHUDFrame(Frame);
+	HUD->SelectAttack(Action.SkillId);
+	TestEqual(TEXT("대상 미선택과 실행 불가 상태에서도 공격 선택"), HUD->SelectedAttackId, Action.SkillId);
+	Frame.SelectedEnemy.UnitInstanceId = FGuid::NewGuid();
+	Frame.SelectedPartId = TEXT("head");
+	HUD->SetHUDFrame(Frame);
+	TestEqual(TEXT("대상 변경과 프레임 갱신 뒤 공격 보존"), HUD->SelectedAttackId, Action.SkillId);
+	++Frame.RoundNumber;
+	HUD->SetHUDFrame(Frame);
+	TestTrue(TEXT("라운드 변경 시 선택 해제"), HUD->SelectedAttackId.IsNone());
+	HUD->SelectAttack(Action.SkillId);
+	Frame.CurrentUnitInstanceId = FGuid::NewGuid();
+	HUD->SetHUDFrame(Frame);
+	TestTrue(TEXT("행동자 변경 시 선택 해제"), HUD->SelectedAttackId.IsNone());
+	HUD->SelectAttack(Action.SkillId);
+	HUD->ShutdownWorldInput();
+	TestTrue(TEXT("종료 시 선택 해제"), HUD->SelectedAttackId.IsNone());
+	return true;
+}
+#endif

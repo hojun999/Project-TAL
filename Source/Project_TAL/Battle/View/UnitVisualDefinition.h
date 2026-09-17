@@ -6,6 +6,7 @@
 #include "UnitVisualDefinition.generated.h"
 
 class UUnitDefinition;
+class UMaterialInterface;
 
 UCLASS(BlueprintType)
 class PROJECT_TAL_API UUnitVisualDefinition : public UDataAsset
@@ -15,6 +16,9 @@ class PROJECT_TAL_API UUnitVisualDefinition : public UDataAsset
 public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unit")
 	TObjectPtr<UUnitDefinition> UnitDefinition;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Visual Parts")
+	TObjectPtr<UMaterialInterface> SelectedPartMaterial;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unit")
 	FTransform UnitFocusLocalTransform;

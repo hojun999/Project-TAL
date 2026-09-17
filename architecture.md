@@ -1,5 +1,16 @@
 # Project TAL 아키텍처
 
+## 플레이어 검증 콘텐츠 (TAL-P23)
+
+- 기존 `BP_EquipmentStateDebug`가 돌쇠·무사의 기본 공격과 스킬 3개씩을 소유하고, HUD의 스킬·방어·대기 ID 이벤트를 공용 Runtime 실행과 차례 진행에 연결한다. UnitDefinition에 스킬 목록이나 새 장비 시스템을 추가하지 않는다. 두 유닛은 각각 봉·칼과 부위별 방어구 6개를 독립 Equipment Snapshot으로 사용한다.
+- `UBattleHUDWidget`은 `OnSkillRequested`와 `OnBasicActionRequested`를 전달한다. `UBattlePresentation::HighlightSelection`은 카메라 포커스와 별도로 선택 GUID·부위를 관리하고 선택 변경·절단·사망·종료·View 파괴·Shutdown 때 정리한다. `ABattleUnitViewActor`는 `UUnitVisualDefinition::SelectedPartMaterial`을 해당 파츠에 적용한다.
+- HUD는 공격 ID·선택 당시 행동자·라운드를 보관한다. 기존 즉시 공격 버튼과 별도로 공격을 선택하고, 확정 대상은 기존 `UBattleTargetingController`가 보관한다. 부위 클릭은 대상만 확정하며 F 눌림은 두 선택으로 기존 공격 이벤트를 보낸다. 차례 변경·종료 시 공격 선택을 해제한다.
+- HUD의 전투용 InputComponent는 F·왼쪽 클릭을 연결하고 하위 이동 입력을 막는다. 매 프레임 현재 카메라 광선과 View의 부위 충돌을 조회해 생존 적 GUID·앞쪽 부위를 찾는다. 호버는 임시 강조만 바꾸고 이탈 시 확정 강조를 복원한다. 버튼·스크롤·텍스트 입력 위 마우스와 텍스트 편집 중 F는 실행하지 않으며 종료 시 입력 Component를 제거한다.
+- 장산범은 사용자 Texture 7개를 Sprite·정지 Flipbook 7개로 조립한다. 별도 `j_tail`을 포함한 Gameplay/Visual 7부위를 연결하며 선택 부위에 보라색 `#A040FF`, 원본 기준 4픽셀 외곽선을 표시한다. 절단 시 해당 파츠를 숨긴다. 돌쇠·무사의 기존 도형 표현을 재사용한다.
+- 장산범의 기존 시각 Transform·깊이를 참조 그림에 맞춰 조정했다. Sprite7은 사각형 RenderGeometry를 유지하고 ShrinkWrapped·Use3DPhysics·두께0.2의 윤곽 충돌을 사용한다. Flipbook7은 FirstFrameCollision이며 View는 QueryOnly/채널Ignore 상태에서 부위별 직접 Trace를 사용한다. 닫힌 투명 구멍까지 픽셀 단위로 일치하는 판정은 아니다.
+- 기존 Stage1은 아군2/적1, Stage2는 아군2/적2를 표시한다. Stage2 Enemy0/1 Anchor는 각각 `(300,-150,0)`/`(300,200,0)`, yaw180·scale0.85로 저장되어 두 장산범 겹침을 줄인다. 정식 Stage 진입·결과 반환과 적 AI는 기존 후속 업무 범위다.
+- 실제 자산·검증 결과와 남은 화면 확인은 [P23 문서](Docs/Design/TAL-P23-Player-Validation.md)에 기록한다.
+
 ## 부위 선택과 카메라 (TAL-P22)
 
 - `Battle/Targeting/BattleTargetingController.h/.cpp`의 `UBattleTargetingController`가 선택 GUID·부위 ID와 GUID별 마지막 성공 선택을 보관한다. 최초 `InitialTargetPartId`, 무효 시 정의 배열 순서의 비절단 핵심 → 비핵심·비보호·비절단 → Unit-only 선택을 사용한다. 생존·부위·보호 상태는 기존 Runtime에서 읽고 공격은 기존 P11 검증으로 처리한다.
@@ -12,7 +23,7 @@
 ## 최소 전투 HUD (TAL-P21)
 
 - `Battle/UI/BattleHUDTypes.h`는 UObject 참조 없는 표시 값을 정의한다. `UBattleHUDLibrary`가 기존 Runtime 조회·GUID·부위 ID·후보 스킬을 `FBattleHUDFrame` 복사본으로 바꾸고 실제 실행 결과를 피드백 문구로 변환한다.
-- `UBattleHUDWidget`은 표시 값·텍스트·진행 바와 P22 선택 입력을 소유한다. Runtime·View·정의 객체를 보관하지 않으며 ID 이벤트로 입력을 전달한다. 현재 차례/AP·아군 HP·선택 적/부위·파괴 누적·순서/속도·행동 불가·Snapshot을 스크롤 영역에 표시한다.
+- `UBattleHUDWidget`은 표시 값·텍스트·진행 바와 선택 입력을 소유한다. P23 월드 입력 동안 Runtime·Presentation·Targeting 참조를 보관하고 ID 이벤트로 공격 요청을 전달한다. 현재 차례/AP·아군 HP·선택 적/부위·파괴 누적·순서/속도·행동 불가·Snapshot을 스크롤 영역에 표시한다.
 - `UBattleRuntime::QuerySkillAvailability()`는 기존 실행 계획과 행동 실패 원인을 재사용한다. `GetSkillAttackType()`과 실제 실행은 맨손/모방 타입 결정 함수를 공유한다. 선택 타입 우선, 파괴 불가·미선택 시 누적/Threshold 최대, 동률 타격 규칙을 표시에 사용한다.
 - 기존 `/Game/Debug/BP/BP_EquipmentStateDebug`가 native Widget을 전투 시작 전에 생성한다. P22 연결 뒤 `P21RefreshHUD`는 현재 GUID·실제 선택 적/부위 ID·후보 스킬·실제 결과를 공급한다. EndPlay에서 입력·카메라를 정리하고 Widget·Presentation을 종료한다. 새 Content 자산은 없다.
 - Editor 빌드·HUD 임시 자동화·기존 P10 회귀·BP Compile/Save·Data Validation·Stage2 NullRHI PIE를 검증했다. 실제 화면 가독성은 아직 수동 확인이 필요하다. 상세 결과와 재현은 [P21 문서](Docs/Design/TAL-P21-Minimal-Battle-HUD.md)에 기록한다.

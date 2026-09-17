@@ -310,6 +310,46 @@ void UBattlePresentation::FocusSelection(const FBattleTargetSelection& Selection
 	Camera->Focus(UnitFocus.GetLocation(), PartFocus.GetLocation(), VisibleBounds(View));
 }
 
+bool UBattlePresentation::TraceEnemyPart(const FVector& Start, const FVector& End,
+	FBattleTargetSelection& OutSelection) const
+{
+	OutSelection = FBattleTargetSelection();
+	if (!bReady || bBattleEnded || bShuttingDown || !Runtime) return false;
+	double Nearest = TNumericLimits<double>::Max();
+	for (const FBattleUnitRuntime& Unit : Runtime->GetEnemies())
+	{
+		ABattleUnitViewActor* View = GetUnitView(Unit.UnitInstanceId);
+		if (Unit.IsDead() || !IsValid(View)) continue;
+		FName PartId;
+		double Distance;
+		if (!View->TraceGameplayPart(Start, End, PartId, Distance) || Distance >= Nearest) continue;
+		const FPartRuntime* Part = Unit.FindPart(PartId);
+		if (!Part || Part->State == EPartState::Severed) continue;
+		Nearest = Distance;
+		OutSelection.UnitInstanceId = Unit.UnitInstanceId;
+		OutSelection.PartId = PartId;
+	}
+	return OutSelection.UnitInstanceId.IsValid();
+}
+
+void UBattlePresentation::HighlightSelection(const FBattleTargetSelection& Selection)
+{
+	if (HighlightedSelection.UnitInstanceId == Selection.UnitInstanceId
+		&& HighlightedSelection.PartId == Selection.PartId) return;
+	if (ABattleUnitViewActor* Previous = GetUnitView(HighlightedSelection.UnitInstanceId))
+	{
+		Previous->SetSelectedGameplayPart(NAME_None);
+	}
+	HighlightedSelection = FBattleTargetSelection();
+	const FBattleUnitRuntime* Unit = Runtime ? Runtime->FindUnitRuntime(Selection.UnitInstanceId) : nullptr;
+	const FPartRuntime* Part = Unit ? Unit->FindPart(Selection.PartId) : nullptr;
+	ABattleUnitViewActor* View = GetUnitView(Selection.UnitInstanceId);
+	if (!bReady || bBattleEnded || bShuttingDown || !IsValid(View) || !Unit || Unit->IsDead()
+		|| !Part || Part->State == EPartState::Severed) return;
+	View->SetSelectedGameplayPart(Selection.PartId);
+	HighlightedSelection = Selection;
+}
+
 void UBattlePresentation::HandleActionPrepared(const FGuid UnitInstanceId, const FGuid TargetUnitInstanceId,
 	const FName TargetPartId)
 {
@@ -342,6 +382,8 @@ void UBattlePresentation::HandleUnitHit(const FGuid UnitInstanceId, const FName 
 void UBattlePresentation::HandlePartStateChanged(const FGuid UnitInstanceId, const FName PartId,
 	const EPartState State)
 {
+	if (State == EPartState::Severed && HighlightedSelection.UnitInstanceId == UnitInstanceId
+		&& HighlightedSelection.PartId == PartId) HighlightSelection(FBattleTargetSelection());
 	if (ABattleUnitViewActor* View = GetUnitView(UnitInstanceId))
 	{
 		State == EPartState::Severed ? View->SeverGameplayPart(PartId) : View->SetGameplayPartState(PartId, State);
@@ -350,6 +392,7 @@ void UBattlePresentation::HandlePartStateChanged(const FGuid UnitInstanceId, con
 
 void UBattlePresentation::HandleUnitDied(const FGuid UnitInstanceId)
 {
+	if (HighlightedSelection.UnitInstanceId == UnitInstanceId) HighlightSelection(FBattleTargetSelection());
 	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
 	if (bShuttingDown || !IsValid(View) || PendingDeaths.Contains(UnitInstanceId))
 	{
@@ -381,6 +424,7 @@ void UBattlePresentation::HandleUnitDied(const FGuid UnitInstanceId)
 
 void UBattlePresentation::HandleBattleEnded(const EBattleResult Result)
 {
+	HighlightSelection(FBattleTargetSelection());
 	RestoreCamera();
 	bBattleEnded = true;
 	if (PendingDeaths.IsEmpty())
@@ -404,6 +448,7 @@ void UBattlePresentation::HandleDeathFinished(const FGuid UnitInstanceId, const 
 
 void UBattlePresentation::CleanupView(const FGuid UnitInstanceId)
 {
+	if (HighlightedSelection.UnitInstanceId == UnitInstanceId) HighlightSelection(FBattleTargetSelection());
 	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
 	if (FocusedUnitId == UnitInstanceId || (View && PendingActionView.Get() == View)) RestoreCamera();
 	if (FDelegateHandle* Handle = PendingDeaths.Find(UnitInstanceId); View && Handle && Handle->IsValid())
@@ -430,6 +475,7 @@ void UBattlePresentation::HandleViewDestroyed(AActor* DestroyedActor)
 	}
 	ABattleUnitViewActor* View = Cast<ABattleUnitViewActor>(DestroyedActor);
 	const FGuid UnitInstanceId = View ? View->GetUnitInstanceId() : FGuid();
+	if (HighlightedSelection.UnitInstanceId == UnitInstanceId) HighlightedSelection = FBattleTargetSelection();
 	if (FocusedUnitId == UnitInstanceId || (View && PendingActionView.Get() == View)) RestoreCamera();
 	const TWeakObjectPtr<ABattleUnitViewActor>* Registered = Registry.Find(UnitInstanceId);
 	if (Registered && Registered->Get() == View)
@@ -450,6 +496,7 @@ void UBattlePresentation::Shutdown()
 		return;
 	}
 	bShuttingDown = true;
+	HighlightSelection(FBattleTargetSelection());
 	RestoreCamera();
 	Camera.Reset();
 	bReady = false;
