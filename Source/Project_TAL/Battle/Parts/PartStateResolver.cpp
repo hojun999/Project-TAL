@@ -1649,6 +1649,74 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 		FString DefinitionError;
 		TestFalse(TEXT("P18 슬롯 Part 중복 거절"), InvalidMapping->ValidateDefinition(DefinitionError));
 	}
+
+	// 두 공격 타입 모두 Hit 직전 상태로 분산하며 Connected와 같은 수신 부위를 별도 정산한다.
+	for (const EAttackType AttackType : {EAttackType::Blunt, EAttackType::Slash})
+	{
+		for (int32 Case = 0; Case < 7; ++Case)
+		{
+			UUnitDefinition* P24Ally = MakeUnit(HandId, 100, 1000, 1000.0f);
+			P24Ally->Parts.Add(MakePart(OtherHandId, 100));
+			UUnitDefinition* P24Enemy = MakeUnit(RootId, 20, 1000, 1.0f);
+			P24Enemy->Parts.Add(MakePart(ChildId, Case == 3 ? 12 : 100));
+			P24Enemy->Parts[0].ConnectedPartIds = {ChildId};
+			P24Enemy->Parts[1].ConnectedPartIds = {RootId};
+			P24Enemy->Parts[0].ConnectionCoefficient = 0.5f;
+			P24Enemy->Parts[0].bProtectedByDefault = Case == 4;
+			P24Enemy->Parts[1].bProtectedByDefault = Case == 5;
+			USkillDefinition* P24Skill = MakeSkill(HandId, AttackType, Case == 6 ? 1.0f : 20.0f);
+			P24Skill->UsageParts.PartIds.Add(OtherHandId);
+			P24Skill->UsageParts.bUseRemainingPartCountAsHitCount = true;
+			P24Skill->TargetMode = ESkillTargetMode::Connected;
+			Runtime = StartRuntime(P24Ally, P24Enemy, 24, AllyId, EnemyId);
+			if (!TestNotNull(TEXT("P24 전투 시작"), Runtime)) { return false; }
+			TestTrue(TEXT("P24 차례 시작"), Runtime->BeginCurrentActivation(ActiveId, RoundNumber));
+			if (Case > 0)
+			{
+				TestTrue(TEXT("P24 대상 상태 준비"), Runtime->SetPartState(EnemyId, RootId,
+					Case == 1 ? EPartState::Disabled : EPartState::Damaged));
+			}
+			FSkillExecutionRequest Request;
+			Request.Skill = P24Skill;
+			Request.UnitInstanceId = AllyId;
+			Request.ExpectedRoundNumber = RoundNumber;
+			Request.TargetUnitInstanceId = EnemyId;
+			Request.TargetPartId = RootId;
+			TestEqual(TEXT("P24 사전 계획 가능"), Runtime->CanExecuteSkill(Request), ESkillExecutionFailure::None);
+			Runtime->GetUnitRuntime(EnemyId, UnitView);
+			TestEqual(TEXT("P24 사전 계획 HP 불변"), UnitView.CurrentTotalHP, 1000);
+			Runtime->GetUnitRuntime(AllyId, UnitView);
+			TestEqual(TEXT("P24 사전 계획 AP 불변"), UnitView.CurrentActionPoints, 10);
+			FSkillExecutionResult Result;
+			TestTrue(TEXT("P24 실행"), Runtime->ExecuteSkill(Request, Result));
+			TestEqual(TEXT("P24 두 직접 Hit"), Result.DirectResults.Num(), 2);
+			TestEqual(TEXT("P24 전이 첫 Hit 분산 제외 및 두 경로 별도 기록"),
+				Result.SecondaryResults.Num(), Case == 4 ? 0 : Case == 0 ? 3 : 4);
+			if (Result.SecondaryResults.Num() == 4)
+			{
+				TestEqual(TEXT("P24 첫 Hit Connected 우선"), Result.SecondaryResults[0].DamageType, ESecondaryDamageType::Connected);
+				TestEqual(TEXT("P24 둘째 Hit Connected 우선"), Result.SecondaryResults[2].DamageType, ESecondaryDamageType::Connected);
+			}
+			int32 AppliedSecondary = 0;
+			int32 DispersionCount = 0;
+			for (const FSecondaryDamageResult& Secondary : Result.SecondaryResults)
+			{
+				AppliedSecondary += Secondary.AppliedDamage;
+				if (Secondary.DamageType != ESecondaryDamageType::Connected)
+				{
+					++DispersionCount;
+					TestEqual(TEXT("P24 분산 Pool과 보호 몫"), Secondary.AllocatedDamage,
+						Case >= 5 ? 0 : Case <= 1 ? 4 : 15);
+				}
+			}
+			TestEqual(TEXT("P24 상태별 발동 횟수"), DispersionCount, Case == 4 ? 0 : Case == 0 ? 1 : 2);
+			TestEqual(TEXT("P24 HP 부족과 보호 몫 재분배 없음"), AppliedSecondary,
+				Case >= 4 ? 0 : Case == 3 ? 12 : Case == 2 ? 50 : Case == 1 ? 28 : 24);
+			Runtime->GetUnitRuntime(EnemyId, UnitView);
+			TestEqual(TEXT("P24 실제 직접 다음 2차 정산 HP"), UnitView.CurrentTotalHP,
+				1000 - (Case == 4 ? 0 : Case == 6 ? 2 : 40) - AppliedSecondary);
+		}
+	}
 	return true;
 }
 #endif

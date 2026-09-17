@@ -291,6 +291,8 @@ void ABattleUnitViewActor::RestoreVisualPart(const FName VisualPartId)
 		return;
 	}
 	const FVisualPartDefinition& Part = *Definition->FindVisualPart(VisualPartId);
+	Runtime.Component->SetSpriteColor(Runtime.LastState == EPartState::Damaged ? Definition->DamagedTint
+		: Runtime.LastState == EPartState::Disabled ? Definition->DisabledTint : FLinearColor::White);
 	Runtime.Component->SetLooping(true);
 	Runtime.Component->SetFlipbook(GetStateFlipbook(Part, Runtime.LastState));
 	Runtime.Component->PlayFromStart();
@@ -392,6 +394,7 @@ void ABattleUnitViewActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Engine/World.h"
+#include <limits>
 
 namespace
 {
@@ -495,6 +498,18 @@ bool FUnitViewTest::RunTest(const FString& Parameters)
 	UUnitVisualDefinition* Definition = MakeTestDefinition();
 	FString Error;
 	TestTrue(TEXT("1:N 양방향 정의와 자식 우선 배열 검증"), Definition->ValidateDefinition(Error));
+	for (FLinearColor* Tint : {&Definition->DisabledTint, &Definition->DamagedTint})
+	{
+		for (const FLinearColor InvalidTint : {FLinearColor::Black, FLinearColor(-0.1f, 1, 1, 1),
+			FLinearColor(1, 1.1f, 1, 1), FLinearColor(1, 1, 1, 0.5f),
+			FLinearColor(1, 1, std::numeric_limits<float>::infinity(), 1),
+			FLinearColor(std::numeric_limits<float>::quiet_NaN(), 1, 1, 1)})
+		{
+			*Tint = InvalidTint;
+			TestFalse(TEXT("P24 무효 상태색 거절"), Definition->ValidateDefinition(Error));
+		}
+		*Tint = FLinearColor::White;
+	}
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
 	World->InitializeActorsForPlay(FURL());
 	const auto SpawnView = [World, Definition]()
@@ -515,6 +530,23 @@ bool FUnitViewTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("명시 Focus 조회"), View->GetGameplayPartFocusTransform(TEXT("child"), Focus));
 	TestEqual(TEXT("Focus 월드 Z"), Focus.GetLocation().Z, 60.0);
 	TestFalse(TEXT("범위 밖 enum 거절"), View->SetGameplayPartState(TEXT("root"), static_cast<EPartState>(255)));
+	UPaperFlipbookComponent* RootComponent = View->RuntimeParts.FindChecked(TEXT("root")).Component;
+	View->SetGameplayPartState(TEXT("root"), EPartState::Disabled);
+	TestEqual(TEXT("P24 기존 정의의 무력화 색 유지"), RootComponent->GetSpriteColor(), FLinearColor::White);
+	Definition->DisabledTint = FLinearColor(0.85f, 0.85f, 0.85f, 1.0f);
+	Definition->DamagedTint = FLinearColor(0.65f, 0.65f, 0.65f, 1.0f);
+	View->SetGameplayPartState(TEXT("root"), EPartState::Disabled);
+	TestEqual(TEXT("P24 무력화 색"), RootComponent->GetSpriteColor(), Definition->DisabledTint);
+	TestTrue(TEXT("P24 피격 재생"), View->PlayHit(TEXT("root")));
+	View->SetGameplayPartState(TEXT("root"), EPartState::Damaged);
+	View->FinishPlayback(true);
+	TestEqual(TEXT("P24 피격 후 최신 손상 색 복원"), RootComponent->GetSpriteColor(), Definition->DamagedTint);
+	TestTrue(TEXT("P24 공격 재생"), View->PlayAction());
+	View->SetGameplayPartState(TEXT("root"), EPartState::Disabled);
+	View->FinishPlayback(true);
+	TestEqual(TEXT("P24 공격 후 최신 무력화 색 복원"), RootComponent->GetSpriteColor(), Definition->DisabledTint);
+	View->SetGameplayPartState(TEXT("root"), EPartState::Normal);
+	TestEqual(TEXT("P24 정상 색 복원"), RootComponent->GetSpriteColor(), FLinearColor::White);
 
 	int32 EngineCompleteCount = 0;
 	FDelegateHandle EngineCompleteHandle = View->OnPlaybackFinished.AddLambda([&](const bool bCompleted)

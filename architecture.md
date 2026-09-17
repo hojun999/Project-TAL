@@ -1,5 +1,13 @@
 # Project TAL 아키텍처
 
+## 네임드 검증 콘텐츠의 공용 코드 (TAL-P24)
+
+- `UBattleRuntime::BuildSkillExecutionPlan`은 각 직접 Hit 직전의 무력화·손상 상태로 20%·75% 분산을 계획한다. 직접 피해·상태이상 뒤 Connected와 분산을 별도 배열로 순차 적용하고 두 결과를 `SecondaryResults`에 기록한다. Blunt/Slash와 모든 기존 대상 모드가 같은 경로를 사용한다. 이번 적중으로 기점이 절단되면 두 2차 경로를 생략한다.
+- `UUnitVisualDefinition`의 `DisabledTint`·`DamagedTint`는 기본 White이며 유한 RGB0~1·완전 검정 제외·Alpha1을 검증한다. `ABattleUnitViewActor::RestoreVisualPart`가 상태 그림과 색을 함께 복원한다. 기존 Hit/Action 종료·절단 숨김 흐름을 재사용한다.
+- 기존 P10/P19 자동화 코드에 분산 중복·경계와 상태 색 검증·복원 사례를 보강했다. 이번 빌드·자동화·에디터 실행 검증은 수행하지 않았다. 실제 구현과 남은 수동 작업은 [P24 문서](Docs/Design/TAL-P24.md)에 기록한다.
+- MCP로 `DA_Skill_Jangsanbeom_Claw/Bite/Mimic`을 생성하고 기존 `UDA_Jangsan`의 부위·저항·연결·출혈·타입 배율과 AIActionOptions3개를 저장했다. AI Weight는 할퀴기45(한앞발30)/깨물기35/모방20이다. 기존 장산범 Visual에 DisabledTint0.85/DamagedTint0.65(선형RGB, Alpha1)를 저장했다. 변경5자산의 재조회 일치·dirty=false를 확인했다.
+- `BP_EquipmentStateDebug:P23AdvanceTurn`의 기존 BeginCurrentActivation 성공→Enemy 분기→RunEnemyActivation→다음 차례 연결과 선택 Material의 VertexColor→Custom.Tint 연결을 MCP로 확인했다. BP·Material을 중복 수정하지 않았다.
+
 ## 플레이어 검증 콘텐츠 (TAL-P23)
 
 - 기존 `BP_EquipmentStateDebug`가 돌쇠·무사의 기본 공격과 스킬 3개씩을 소유하고, HUD의 스킬·방어·대기 ID 이벤트를 공용 Runtime 실행과 차례 진행에 연결한다. UnitDefinition에 스킬 목록이나 새 장비 시스템을 추가하지 않는다. 두 유닛은 각각 봉·칼과 부위별 방어구 6개를 독립 Equipment Snapshot으로 사용한다.
@@ -9,7 +17,7 @@
 - `UUnitVisualDefinition::PreSave`는 연결된 Sprite의 원본 영역 알파와 좌표 변환을 저장한다. 실행 중에는 저장 데이터만 읽는다. 마스크 누락은 초기화 경고·해당 부위 선택 불가로 처리한다. 2026-09-17 새 코드의 에디터 반영을 로그로 확인했고 기존 Visual 3개 마스크를 MCP로 생성·저장했다. 실제 호버·클릭 확인은 작업자에게 인계했으며 상세 근거는 P23 문서에 있다.
 - 장산범은 사용자 Texture 7개를 Sprite·정지 Flipbook 7개로 조립한다. 별도 `j_tail`을 포함한 Gameplay/Visual 7부위를 연결하며 선택 부위에 보라색 `#A040FF`, 원본 기준 4픽셀 외곽선을 표시한다. 절단 시 해당 파츠를 숨긴다. 돌쇠·무사의 기존 도형 표현을 재사용한다.
 - 장산범의 기존 시각 Transform·깊이를 참조 그림에 맞춰 조정했다. Sprite7은 사각형 RenderGeometry를 유지하고 ShrinkWrapped·Use3DPhysics·두께0.2의 윤곽 충돌을 사용한다. Flipbook7은 FirstFrameCollision이며 View는 QueryOnly/채널Ignore 상태에서 부위별 직접 Trace를 사용한다. 닫힌 투명 구멍까지 픽셀 단위로 일치하는 판정은 아니다.
-- 기존 Stage1은 아군2/적1, Stage2는 아군2/적2를 표시한다. Stage2 Enemy0/1 Anchor는 각각 `(300,-150,0)`/`(300,200,0)`, yaw180·scale0.85로 저장되어 두 장산범 겹침을 줄인다. 정식 Stage 진입·결과 반환과 적 AI는 기존 후속 업무 범위다.
+- 기존 Stage1은 아군2/적1, Stage2는 아군2/적2를 표시한다. Stage2 Enemy0/1 Anchor는 각각 `(300,-150,0)`/`(300,200,0)`, yaw180·scale0.85로 저장되어 두 장산범 겹침을 줄인다. 적 AI 데이터와 기존 차례 연결은 P24에서 저장·조회했고 정식 Stage 진입·결과 반환은 후속 업무 범위다.
 - 실제 자산·검증 결과와 남은 화면 확인은 [P23 문서](Docs/Design/TAL-P23-Player-Validation.md)에 기록한다.
 
 ## 부위 선택과 카메라 (TAL-P22)
@@ -179,7 +187,7 @@
 - `Battle/Skills/SkillExecutionTypes.h`: 요청은 스킬·행동자·예상 라운드·대상 부위, 결과는 스킬 참조·ID·대상·진행 단계·효과 계산 완료 여부와 기존 `FActionCommitResult`를 전달한다. 호출 내부 `FSkillExecutionContext`는 `BattleRuntime.cpp` 안에서만 사용한다.
 - `CanExecuteSkill()`과 `ExecuteSkill()`은 하나의 검증 흐름을 공유한다. P06 행동 검증, 사용 부위 존재·절단 조건, 살아 있는 상대 진영의 비절단 선택 부위를 검사한다. P11이 Single·Connected·Horizontal·All 직접 후보를 만들며 HP 0 비절단 부위도 허용한다.
 - 기본 공격도 같은 진입점을 사용한다. 정의에서 비용 0·강제 종료 false만 허용하고 P06의 AP +2·최대치·차례당 1회 제한을 그대로 적용한다.
-- 흐름: 공통 검증에서 P12 사용 부위·P13 골절 보정과 타격 수 계산 → P11 순차 실행 계획 → P06 준비 → 타격 번호·대상 순서대로 P08 명중과 P09 직접 HP·누적 → P10 부위 상태·절단 → P13 직접 대상 상태이상 → 해당 타격의 Connected 2차 피해 → P06 AP 1회 정산·승패 확정·필요 시 차례 종료 → 결과 반환. 준비와 정산 사이에 외부 입력을 기다리지 않는다.
+- 흐름: 공통 검증에서 P12 사용 부위·P13 골절 보정과 타격 수 계산 → P11 순차 실행 계획 → P06 준비 → 타격 번호·대상 순서대로 P08 명중과 P09 직접 HP·누적 → P10 부위 상태·절단 → P13 직접 대상 상태이상 → 해당 타격의 Connected 2차 피해 → P24 무력화·손상 분산 → P06 AP 1회 정산·승패 확정·필요 시 차례 종료 → 결과 반환. 준비와 정산 사이에 외부 입력을 기다리지 않는다.
 - 명중은 실제 시도하는 비보호·비절단 직접 대상마다 전투 난수를 한 번 사용한다. P13 일반 타격 골절·출혈 가능한 참격은 적중 후 상태이상 난수를 한 번 더 사용한다. 복제 난수 계획의 확정 결과만 실제에 적용하며 `bEffectsCalculated`는 Miss를 포함한 성공 실행에서 true, 거절에서 false다. 실제 상태 소유자는 계속 `UBattleRuntime` 하나다.
 - P07은 Content 자산이나 맵 배치 없이 메모리의 정의로 자동화 검증했다. 검증 후 사용자 요청으로 테스트 소스를 제거했으며, 현재 소스에는 P07 Automation 테스트가 없다. 과거 실행 결과는 상세 설계 문서에 기록했다.
 
@@ -201,7 +209,7 @@
 - 적중하면 `UBattleRuntime`의 private `ApplyDirectDamage()`가 기존 HP·타입 누적 변경 함수를 호출한다. HP는 0에서 멈추며 파괴 가능한 타입 누적에는 최종 피해 전체를 더한다. HP 0 비절단 부위 재공격도 같은 규칙을 사용한다.
 - `FSkillExecutionResult::DirectDamageResult`가 대상 ID·타입·단계별 수치·최종 피해를 읽기 전용으로 제공한다. 단계 숫자 3은 `DamageCalculated`이며 전체 효과 완료 여부는 P13까지 포함한 실행 결과에서 제공한다.
 - 2차 계산은 `FinalDirectDamage × ConnectionCoefficient`를 버린 Pool을 나누고, 나머지를 수신 목록 앞부터 1씩 배정한다. `ApplySecondaryDamage()`는 전체 Allocation 검증 후 보호 몫을 0으로 만들고 남은 부위 HP까지만 적용하여 실제량만 전체 HP에 반영한다. `ESecondaryDamageType`은 Connected·DisabledDispersion·DamagedDispersion을 구분한다.
-- 2차 경로는 방어·타입·Guard·최소 1·타입 누적·상태이상·재귀 피해를 적용하지 않는다. 보호 몫과 HP 부족분은 재분배하지 않는다. P11은 Connected 발생을 연결했고, 상태 기반 분산 자동 발생은 구현하지 않았다.
+- 2차 경로는 방어·타입·Guard·최소 1·타입 누적·상태이상·재귀 피해를 적용하지 않는다. 보호 몫과 HP 부족분은 재분배하지 않는다. P11의 Connected와 P24의 상태 기반 분산은 같은 수신 부위에도 별도 배치로 적용한다. 분산 발동은 각 직접 Hit 직전 상태를 읽으므로 상태를 만든 첫 Hit는 제외하고 후속 Hit부터 적용한다.
 - Editor 빌드, 임시 자동화 1개, 프로젝트 Blueprint 32개 검증을 통과했다. 새 테스트 소스·빈 폴더·allowlist는 삭제했고 필수 신규 에디터 설정은 없다.
 
 ### 무력화·손상·절단 상태 전이 (TAL-P10)

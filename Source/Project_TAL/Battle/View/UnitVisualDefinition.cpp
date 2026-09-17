@@ -81,6 +81,16 @@ bool UUnitVisualDefinition::ValidateDefinition(FString& OutError) const
 	{
 		return Fail(TEXT("UnitFocusLocalTransform must be finite."));
 	}
+	for (const FLinearColor& Tint : {DisabledTint, DamagedTint})
+	{
+		if (!FMath::IsFinite(Tint.R) || !FMath::IsFinite(Tint.G) || !FMath::IsFinite(Tint.B)
+			|| Tint.R < 0.0f || Tint.R > 1.0f || Tint.G < 0.0f || Tint.G > 1.0f
+			|| Tint.B < 0.0f || Tint.B > 1.0f || Tint.A != 1.0f
+			|| (Tint.R == 0.0f && Tint.G == 0.0f && Tint.B == 0.0f))
+		{
+			return Fail(TEXT("DisabledTint/DamagedTint: RGB는 유한한 0~1 값이며 완전 검정이 아니어야 하고 Alpha는 1이어야 합니다."));
+		}
+	}
 
 	TSet<FName> VisualIds;
 	for (const FVisualPartDefinition& Part : Parts)

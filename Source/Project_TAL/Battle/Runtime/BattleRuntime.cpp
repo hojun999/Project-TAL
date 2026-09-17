@@ -15,6 +15,7 @@ struct FPlannedDirectTarget
 	bool bAccumulatesDamageType = false;
 	int32 TypeAccumulationAfterDamage = 0;
 	TArray<FSecondaryDamageAllocation> SecondaryAllocations;
+	TArray<FSecondaryDamageAllocation> DispersionAllocations;
 };
 
 // 동기 호출에만 존재한다. 실제 전투 상태나 난수 원본을 소유하지 않는다.
@@ -1556,6 +1557,7 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 				TargetResult.Stages.Add(ESkillExecutionStage::StatusEffectCalculated);
 				continue;
 			}
+			const EPartState StateBeforeHit = Part->State;
 			TargetResult.DirectDamageResult = Damage;
 			Preview->ApplyDirectDamage(Damage, Planned.bAccumulatesDamageType,
 				Planned.TypeAccumulationAfterDamage, TargetResult.PartStateTransitionResult);
@@ -1592,16 +1594,24 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 			}
 			Preview->ApplyStatusEffects(Request.TargetUnitInstanceId, TargetResult.StatusEffectResults);
 			TargetResult.Stages.Add(ESkillExecutionStage::StatusEffectCalculated);
-			if (OutContext.TargetMode == ESkillTargetMode::Connected
-				&& Target->FindPart(Request.TargetPartId)->State != EPartState::Severed)
+			// 같은 수신 부위도 Connected와 상태 분산을 별도 배열로 순서대로 정산한다.
+			for (const bool bDispersion : {false, true})
 			{
-				const FPartDefinition* Origin = Target->Definition->FindPartDefinition(Request.TargetPartId);
+				if (Target->FindPart(PartId)->State == EPartState::Severed
+					|| (bDispersion ? StateBeforeHit != EPartState::Disabled && StateBeforeHit != EPartState::Damaged
+						: OutContext.TargetMode != ESkillTargetMode::Connected))
+				{
+					continue;
+				}
 				FSecondaryDamageInput SecondaryInput;
-				SecondaryInput.StartingPartId = Request.TargetPartId;
+				SecondaryInput.StartingPartId = PartId;
 				SecondaryInput.FinalDirectDamage = TargetResult.DirectDamageResult.FinalDamage;
-				SecondaryInput.ConnectionCoefficient = Origin->ConnectionCoefficient;
-				SecondaryInput.DamageType = ESecondaryDamageType::Connected;
-				for (const FName ReceiverPartId : Origin->ConnectedPartIds)
+				SecondaryInput.ConnectionCoefficient = bDispersion
+					? (StateBeforeHit == EPartState::Damaged ? 0.75 : 0.2) : Definition->ConnectionCoefficient;
+				SecondaryInput.DamageType = bDispersion
+					? (StateBeforeHit == EPartState::Damaged ? ESecondaryDamageType::DamagedDispersion
+						: ESecondaryDamageType::DisabledDispersion) : ESecondaryDamageType::Connected;
+				for (const FName ReceiverPartId : Definition->ConnectedPartIds)
 				{
 					const FPartRuntime* ReceiverPart = Target->FindPart(ReceiverPartId);
 					if (ReceiverPart && ReceiverPart->State != EPartState::Severed)
@@ -1610,10 +1620,12 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 					}
 				}
 				SecondaryInput.ReceiverPartIds.Sort(FNameLexicalLess());
+				TArray<FSecondaryDamageAllocation>& Allocations = bDispersion
+					? Planned.DispersionAllocations : Planned.SecondaryAllocations;
 				TArray<FSecondaryDamageResult> SecondaryResults;
-				if (!FBattleDamageCalculator::CalculateSecondaryDamage(SecondaryInput, Planned.SecondaryAllocations)
+				if (!FBattleDamageCalculator::CalculateSecondaryDamage(SecondaryInput, Allocations)
 					|| !Preview->ApplySecondaryDamage(Request.TargetUnitInstanceId,
-						Planned.SecondaryAllocations, SecondaryResults))
+						Allocations, SecondaryResults))
 				{
 					return ESkillExecutionFailure::InvalidRequest;
 				}
@@ -1705,6 +1717,8 @@ bool UBattleRuntime::ExecuteSkillInternal(const FSkillExecutionRequest& Request,
 			ApplyStatusEffects(Request.TargetUnitInstanceId, TargetResult.StatusEffectResults);
 			TArray<FSecondaryDamageResult> SecondaryResults;
 			verify(ApplySecondaryDamage(Request.TargetUnitInstanceId, Planned.SecondaryAllocations, SecondaryResults));
+			OutResult.SecondaryResults.Append(SecondaryResults);
+			verify(ApplySecondaryDamage(Request.TargetUnitInstanceId, Planned.DispersionAllocations, SecondaryResults));
 			OutResult.SecondaryResults.Append(SecondaryResults);
 		}
 		OutResult.Stages.Append(TargetResult.Stages);

@@ -42,6 +42,12 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Visual Parts")
 	TObjectPtr<UMaterialInterface> SelectedPartMaterial;
 
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Visual Parts")
+	FLinearColor DisabledTint = FLinearColor::White;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Visual Parts")
+	FLinearColor DamagedTint = FLinearColor::White;
+
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unit")
 	FTransform UnitFocusLocalTransform;
 
