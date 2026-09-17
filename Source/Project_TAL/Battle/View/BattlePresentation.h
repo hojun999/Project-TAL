@@ -3,11 +3,13 @@
 #include "CoreMinimal.h"
 #include "Battle/Runtime/BattleRuntimeTypes.h"
 #include "Battle/Runtime/BattleSessionTypes.h"
+#include "Battle/Targeting/BattleTargetingController.h"
 #include "BattlePresentationTypes.h"
 #include "UObject/Object.h"
 #include "BattlePresentation.generated.h"
 
 class ABattleUnitViewActor;
+class ABattleCameraActor;
 class UBattleRuntime;
 
 UCLASS(BlueprintType)
@@ -35,6 +37,12 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Battle Presentation")
 	bool GetPartFocusTransform(const FGuid& UnitInstanceId, FName PartId, FTransform& OutWorldTransform) const;
 
+	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
+	bool AttachCamera(ABattleCameraActor* InCamera, float AspectRatio, float HUDHeightFraction);
+
+	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
+	void FocusSelection(const FBattleTargetSelection& Selection);
+
 private:
 	UPROPERTY(Transient)
 	TObjectPtr<UBattleRuntime> Runtime;
@@ -49,10 +57,17 @@ private:
 	bool bReady = false;
 	bool bBattleEnded = false;
 	bool bShuttingDown = false;
+	TWeakObjectPtr<ABattleCameraActor> Camera;
+	TWeakObjectPtr<ABattleUnitViewActor> PendingActionView;
+	FDelegateHandle ActionFinishedHandle;
+	FGuid FocusedUnitId;
+	uint64 FocusRevision = 0;
+	void ClearActionCameraBinding();
+	void RestoreCamera();
 
 	void BindRuntime();
 	void UnbindRuntime();
-	void HandleActionPrepared(FGuid UnitInstanceId);
+	void HandleActionPrepared(FGuid UnitInstanceId, FGuid TargetUnitInstanceId, FName TargetPartId);
 	void HandleUnitHit(FGuid UnitInstanceId, FName PartId);
 	void HandlePartStateChanged(FGuid UnitInstanceId, FName PartId, EPartState State);
 	void HandleUnitDied(FGuid UnitInstanceId);

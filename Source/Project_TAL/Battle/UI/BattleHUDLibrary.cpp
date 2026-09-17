@@ -96,6 +96,10 @@ FBattleHUDFrame UBattleHUDLibrary::BuildHUDFrame(const UBattleRuntime* Runtime, 
 	{
 		Frame.Allies.Add(BuildUnit(Unit, Frame.CurrentUnitInstanceId, false, EAttackType::Blunt));
 	}
+	for (const FBattleUnitRuntime& Unit : Runtime->GetEnemies())
+	{
+		Frame.Enemies.Add(BuildUnit(Unit, Frame.CurrentUnitInstanceId, false, EAttackType::Blunt));
+	}
 	const FBattleUnitRuntime* Enemy = Runtime->FindUnitRuntime(SelectedEnemyId);
 	if (Enemy && Enemy->SlotId.Side == EBattleSide::Enemy)
 	{
@@ -175,7 +179,7 @@ FText UBattleHUDLibrary::GetFailureText(ESkillExecutionFailure SkillFailure, EBa
 	case ESkillExecutionFailure::UsagePartsUnavailable: return FText::FromString(TEXT("사용 부위 또는 무기 운용 불가"));
 	case ESkillExecutionFailure::InvalidTarget: return FText::FromString(TEXT("유효한 적 대상 없음"));
 	case ESkillExecutionFailure::TargetPartUnavailable: return FText::FromString(TEXT("대상 부위 없음 또는 절단"));
-	case ESkillExecutionFailure::Protected: return FText::FromString(TEXT("대상 보호 중"));
+	case ESkillExecutionFailure::Protected: return FText::FromString(TEXT("보호됨"));
 	case ESkillExecutionFailure::UnsupportedTargetMode: return FText::FromString(TEXT("지원하지 않는 대상 방식"));
 	default: return FText::FromString(TEXT("유효하지 않은 스킬 요청"));
 	}

@@ -1,5 +1,7 @@
 #include "BattlePresentation.h"
 
+#include "Battle/Camera/BattleCameraActor.h"
+#include "PaperFlipbookComponent.h"
 #include "Battle/Placement/BattleSlotAnchor.h"
 #include "Battle/Runtime/BattleRuntime.h"
 #include "Battle/Runtime/UnitDefinition.h"
@@ -11,6 +13,17 @@
 
 namespace
 {
+	FBox VisibleBounds(ABattleUnitViewActor* View)
+	{
+		FBox Bounds(ForceInit);
+		TInlineComponentArray<UPaperFlipbookComponent*> Components(View);
+		for (const UPaperFlipbookComponent* Component : Components)
+		{
+			if (Component->IsVisible()) Bounds += Component->Bounds.GetBox();
+		}
+		return Bounds;
+	}
+
 	bool FailPresentation(FBattlePresentationInitResult& Result, const EBattlePresentationFailure Failure,
 		const TCHAR* Reason, const UUnitVisualDefinition* Visual = nullptr)
 	{
@@ -251,12 +264,71 @@ bool UBattlePresentation::GetPartFocusTransform(const FGuid& UnitInstanceId, con
 	return bReady && IsValid(View) && View->GetGameplayPartFocusTransform(PartId, OutWorldTransform);
 }
 
-void UBattlePresentation::HandleActionPrepared(const FGuid UnitInstanceId)
+bool UBattlePresentation::AttachCamera(ABattleCameraActor* InCamera, float AspectRatio, float HUDHeightFraction)
 {
-	if (ABattleUnitViewActor* View = GetUnitView(UnitInstanceId))
+	if (!bReady || !IsValid(InCamera)) return false;
+	FBox Bounds(ForceInit);
+	for (const auto& Entry : Registry)
 	{
-		View->PlayAction();
+		if (ABattleUnitViewActor* View = Entry.Value.Get()) Bounds += VisibleBounds(View);
 	}
+	if (!InCamera->InitializeFraming(Bounds, AspectRatio, HUDHeightFraction)) return false;
+	RestoreCamera();
+	Camera = InCamera;
+	return true;
+}
+
+void UBattlePresentation::ClearActionCameraBinding()
+{
+	if (ABattleUnitViewActor* View = PendingActionView.Get()) View->OnPlaybackFinished.Remove(ActionFinishedHandle);
+	PendingActionView.Reset();
+	ActionFinishedHandle.Reset();
+}
+
+void UBattlePresentation::RestoreCamera()
+{
+	++FocusRevision;
+	ClearActionCameraBinding();
+	FocusedUnitId.Invalidate();
+	if (Camera.IsValid()) Camera->ReturnToDefault();
+}
+
+void UBattlePresentation::FocusSelection(const FBattleTargetSelection& Selection)
+{
+	++FocusRevision;
+	ClearActionCameraBinding();
+	FocusedUnitId = Selection.UnitInstanceId;
+	FTransform UnitFocus, PartFocus;
+	ABattleUnitViewActor* View = GetUnitView(Selection.UnitInstanceId);
+	if (!Camera.IsValid()) return;
+	if (bBattleEnded || !IsValid(View) || !GetUnitFocusTransform(Selection.UnitInstanceId, UnitFocus))
+	{
+		RestoreCamera();
+		return;
+	}
+	if (!GetPartFocusTransform(Selection.UnitInstanceId, Selection.PartId, PartFocus)) PartFocus = UnitFocus;
+	Camera->Focus(UnitFocus.GetLocation(), PartFocus.GetLocation(), VisibleBounds(View));
+}
+
+void UBattlePresentation::HandleActionPrepared(const FGuid UnitInstanceId, const FGuid TargetUnitInstanceId,
+	const FName TargetPartId)
+{
+	FBattleTargetSelection Selection;
+	Selection.UnitInstanceId = TargetUnitInstanceId;
+	Selection.PartId = TargetPartId;
+	FocusSelection(Selection);
+	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
+	if (!IsValid(View) || !View->PlayAction())
+	{
+		RestoreCamera();
+		return;
+	}
+	const uint64 Revision = FocusRevision;
+	PendingActionView = View;
+	ActionFinishedHandle = View->OnPlaybackFinished.AddWeakLambda(this, [this, Revision](bool)
+	{
+		if (Revision == FocusRevision) RestoreCamera();
+	});
 }
 
 void UBattlePresentation::HandleUnitHit(const FGuid UnitInstanceId, const FName PartId)
@@ -309,6 +381,7 @@ void UBattlePresentation::HandleUnitDied(const FGuid UnitInstanceId)
 
 void UBattlePresentation::HandleBattleEnded(const EBattleResult Result)
 {
+	RestoreCamera();
 	bBattleEnded = true;
 	if (PendingDeaths.IsEmpty())
 	{
@@ -332,6 +405,7 @@ void UBattlePresentation::HandleDeathFinished(const FGuid UnitInstanceId, const 
 void UBattlePresentation::CleanupView(const FGuid UnitInstanceId)
 {
 	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
+	if (FocusedUnitId == UnitInstanceId || (View && PendingActionView.Get() == View)) RestoreCamera();
 	if (FDelegateHandle* Handle = PendingDeaths.Find(UnitInstanceId); View && Handle && Handle->IsValid())
 	{
 		View->OnPlaybackFinished.Remove(*Handle);
@@ -356,6 +430,7 @@ void UBattlePresentation::HandleViewDestroyed(AActor* DestroyedActor)
 	}
 	ABattleUnitViewActor* View = Cast<ABattleUnitViewActor>(DestroyedActor);
 	const FGuid UnitInstanceId = View ? View->GetUnitInstanceId() : FGuid();
+	if (FocusedUnitId == UnitInstanceId || (View && PendingActionView.Get() == View)) RestoreCamera();
 	const TWeakObjectPtr<ABattleUnitViewActor>* Registered = Registry.Find(UnitInstanceId);
 	if (Registered && Registered->Get() == View)
 	{
@@ -375,6 +450,8 @@ void UBattlePresentation::Shutdown()
 		return;
 	}
 	bShuttingDown = true;
+	RestoreCamera();
+	Camera.Reset();
 	bReady = false;
 	UnbindRuntime();
 	TArray<TWeakObjectPtr<ABattleUnitViewActor>> Views;

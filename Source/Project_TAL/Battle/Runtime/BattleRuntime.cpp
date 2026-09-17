@@ -1410,22 +1410,24 @@ EBattleActionFailure UBattleRuntime::PrepareValidatedAction(const FBattleActionR
 		PendingAction = Request;
 		PendingActionId = FGuid::NewGuid();
 		OutActionId = PendingActionId;
-		if (Request.Type == EBattleActionType::BasicAttack || Request.Type == EBattleActionType::Skill)
-		{
-			OnActionPrepared.Broadcast(Request.UnitInstanceId);
-		}
 	}
 	return Failure;
 }
 
-EBattleActionFailure UBattleRuntime::PrepareAction(const FBattleActionRequest& Request, FGuid& OutActionId)
+EBattleActionFailure UBattleRuntime::PrepareAction(const FBattleActionRequest& Request, FGuid& OutActionId,
+	FGuid TargetUnitInstanceId, FName TargetPartId)
 {
 	OutActionId.Invalidate();
 	if (Request.Type != EBattleActionType::BasicAttack && Request.Type != EBattleActionType::Skill)
 	{
 		return EBattleActionFailure::InvalidRequest;
 	}
-	return PrepareValidatedAction(Request, OutActionId);
+	const EBattleActionFailure Failure = PrepareValidatedAction(Request, OutActionId);
+	if (Failure == EBattleActionFailure::None)
+	{
+		OnActionPrepared.Broadcast(Request.UnitInstanceId, TargetUnitInstanceId, TargetPartId);
+	}
+	return Failure;
 }
 
 bool UBattleRuntime::ExecuteBasicAction(const FBattleActionRequest& Request, FActionCommitResult& OutResult)
@@ -1685,7 +1687,8 @@ bool UBattleRuntime::ExecuteSkillInternal(const FSkillExecutionRequest& Request,
 	OutResult.BodyStateResult = Context.BodyStateResult;
 	OutResult.Stages.Add(ESkillExecutionStage::DefinitionValidated);
 	FGuid ActionId;
-	OutResult.CommitResult.Failure = PrepareAction(Context.ActionRequest, ActionId);
+	OutResult.CommitResult.Failure = PrepareAction(Context.ActionRequest, ActionId,
+		Request.TargetUnitInstanceId, Request.TargetPartId);
 	if (OutResult.CommitResult.Failure != EBattleActionFailure::None)
 	{
 		OutResult.Failure = ESkillExecutionFailure::ActionRejected;

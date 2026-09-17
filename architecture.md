@@ -1,11 +1,20 @@
 # Project TAL 아키텍처
 
+## 부위 선택과 카메라 (TAL-P22)
+
+- `Battle/Targeting/BattleTargetingController.h/.cpp`의 `UBattleTargetingController`가 선택 GUID·부위 ID와 GUID별 마지막 성공 선택을 보관한다. 최초 `InitialTargetPartId`, 무효 시 정의 배열 순서의 비절단 핵심 → 비핵심·비보호·비절단 → Unit-only 선택을 사용한다. 생존·부위·보호 상태는 기존 Runtime에서 읽고 공격은 기존 P11 검증으로 처리한다.
+- `Battle/Camera/BattleCameraActor.h/.cpp`의 `ABattleCameraActor`는 편집 가능한 native 직교 카메라다. View Bounds·화면비·하단 HUD 30%로 구도를 계산하고 위치·폭만 보간한다. 실제 Stage2 겹침을 줄이도록 회전은 `(0,-50,0)`이며 나머지 초기값은 거리1500cm·최소폭1200cm·여백120cm·부위혼합0.25·확대0.9·포커스0.20초·복귀0.25초다.
+- 기존 Runtime 준비 알림이 공격자와 실제 대상 GUID·Part ID를 전달한다. Presentation은 기존 P20 Focus와 공격자 View의 재생 완료·취소를 사용해 포커스·복귀를 연결한다. 이전 요청 구독을 해제하며 재생 거절·View 파괴·전투 종료에도 복귀한다.
+- 기존 `/Game/Debug/BP/BP_EquipmentStateDebug`가 선택 객체와 런타임 생성 카메라를 소유한다. 실제 화면 크기 준비 전에는 next-tick TimerHandle 하나로 기다리고 EndPlay 첫 단계에서 취소한다. 종료 시 기존 ViewTarget·커서를 복원하고 현재 전투 맵의 GameOnly 입력으로 돌아간다. 새 Content 자산은 없다.
+- HUD는 읽기 값의 적·비절단 부위 버튼과 기본공격 ID 이벤트를 제공한다. 기존 텍스트·진행 바는 유지하며 절단 부위는 선택 버튼에서 제외한다. 기본 Slate 버튼의 값 전달을 재사용하고 `SlateCore` 모듈을 직접 링크한다.
+- Stage1/2 실제 입력·GUID별 기억·보호 차단·카메라 복귀, 선택/카메라 임시 자동화, 기존 P10/P20, 기존 P18 적0 경로, BP 저장 재조회와 자산6개 Data Validation을 통과했다. 임시 검증 파일 삭제 후 최종 Editor 빌드도 통과했다. 2026-09-17 작업자가 가독성·조작감 확인을 완료하여 TAL-P22의 모든 완료 조건을 충족했다. 상세 근거·로그 한계·재현 안내는 [P22 문서](Docs/Design/TAL-P22-Targeting-And-Camera.md)에 있다.
+
 ## 최소 전투 HUD (TAL-P21)
 
 - `Battle/UI/BattleHUDTypes.h`는 UObject 참조 없는 표시 값을 정의한다. `UBattleHUDLibrary`가 기존 Runtime 조회·GUID·부위 ID·후보 스킬을 `FBattleHUDFrame` 복사본으로 바꾸고 실제 실행 결과를 피드백 문구로 변환한다.
-- `UBattleHUDWidget`은 표시 값·텍스트·진행 바만 소유한다. Runtime·View·정의 객체를 보관하지 않으며 전투 상태를 변경하지 않는다. 현재 차례/AP·아군 HP·선택 적/부위·파괴 누적·순서/속도·행동 불가·Snapshot을 스크롤 영역에 표시한다.
+- `UBattleHUDWidget`은 표시 값·텍스트·진행 바와 P22 선택 입력을 소유한다. Runtime·View·정의 객체를 보관하지 않으며 ID 이벤트로 입력을 전달한다. 현재 차례/AP·아군 HP·선택 적/부위·파괴 누적·순서/속도·행동 불가·Snapshot을 스크롤 영역에 표시한다.
 - `UBattleRuntime::QuerySkillAvailability()`는 기존 실행 계획과 행동 실패 원인을 재사용한다. `GetSkillAttackType()`과 실제 실행은 맨손/모방 타입 결정 함수를 공유한다. 선택 타입 우선, 파괴 불가·미선택 시 누적/Threshold 최대, 동률 타격 규칙을 표시에 사용한다.
-- 기존 `/Game/Debug/BP/BP_EquipmentStateDebug`가 native Widget을 전투 시작 전에 생성하고 `P21RefreshHUD`에 현재 GUID·기존 적 ID·`j_body`·후보 스킬·실제 결과를 공급한다. EndPlay에서 Widget을 제거한 뒤 기존 Presentation을 종료한다. 새 Content 자산은 없다.
+- 기존 `/Game/Debug/BP/BP_EquipmentStateDebug`가 native Widget을 전투 시작 전에 생성한다. P22 연결 뒤 `P21RefreshHUD`는 현재 GUID·실제 선택 적/부위 ID·후보 스킬·실제 결과를 공급한다. EndPlay에서 입력·카메라를 정리하고 Widget·Presentation을 종료한다. 새 Content 자산은 없다.
 - Editor 빌드·HUD 임시 자동화·기존 P10 회귀·BP Compile/Save·Data Validation·Stage2 NullRHI PIE를 검증했다. 실제 화면 가독성은 아직 수동 확인이 필요하다. 상세 결과와 재현은 [P21 문서](Docs/Design/TAL-P21-Minimal-Battle-HUD.md)에 기록한다.
 
 ## 전투 View 연결 (TAL-P20)
@@ -13,7 +22,7 @@
 - `Battle/View/BattlePresentation.h/.cpp`의 `UBattlePresentation`이 Runtime ID별 View Registry, 슬롯·정의 선검증, Deferred Spawn, 초기 부위 상태 적용과 Focus 조회를 제공한다. 입력·실패 값은 `BattlePresentationTypes.h`에 있다.
 - `UBattleRuntime`은 공격 준비·피격·부위 상태·사망·최초 전투 종료를 ID 기반 Delegate로 알린다. Presentation과 View는 게임플레이 상태를 수정하지 않는다.
 - 전투 결과는 즉시 확정하고 Presentation은 진행 중인 Death가 끝난 뒤 자체 생성 View를 정리한다. 명시적 Shutdown과 외부 Actor 파괴 처리도 구현돼 있다.
-- 기존 `BP_EquipmentStateDebug`가 Runtime과 Presentation을 보관한다. Runtime 생성 → 실제 GUID별 Spawn 요청 → Initialize·IsReady 성공 → 대표 공격 순서이며 EndPlay에서 Shutdown한다. `P20EnemyCount=0`은 기존 P18 경로를 유지하고 Stage1/2에 배치한 인스턴스는 각각 1/2로 설정한다.
+- 기존 `BP_EquipmentStateDebug`가 Runtime과 Presentation을 보관한다. Runtime 생성 → 실제 GUID별 Spawn 요청 → Initialize·IsReady 성공 → P22 선택·카메라 입력 초기화 순서이며 EndPlay에서 Shutdown한다. `P20EnemyCount=0`은 기존 P18 자동 공격 경로를 유지하고 Stage1/2 인스턴스는 각각 1/2다.
 - Stage1의 View 3개와 Stage2의 View 4개, 같은 장산범 정의의 독립 GUID·View, Focus와 Death·EndPlay 정리를 PIE에서 확인했다. 설정·검증 근거는 [P20 문서](Docs/Design/TAL-P20-View-Binding.md)를 참조한다.
 
 ## 2.5D 유닛 표현 (TAL-P19)

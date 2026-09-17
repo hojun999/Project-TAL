@@ -14,7 +14,7 @@ class UUnitDefinition;
 struct FPartStateTransitionResult;
 struct FSkillExecutionContext;
 
-DECLARE_MULTICAST_DELEGATE_OneParam(FOnBattleActionPrepared, FGuid);
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnBattleActionPrepared, FGuid, FGuid, FName);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnBattleUnitHit, FGuid, FName);
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnBattlePartStateChanged, FGuid, FName, EPartState);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnBattleUnitDied, FGuid);
@@ -57,7 +57,8 @@ public:
 	bool RunEnemyActivation(const FGuid& UnitInstanceId, int32 ExpectedRoundNumber, FAIActionDecision& OutDecision);
 
 	// P07이 모든 요청 검증을 끝낸 뒤 동기 실행 안에서 준비와 정산을 짝지어 호출한다.
-	EBattleActionFailure PrepareAction(const FBattleActionRequest& Request, FGuid& OutActionId);
+	EBattleActionFailure PrepareAction(const FBattleActionRequest& Request, FGuid& OutActionId,
+		FGuid TargetUnitInstanceId = FGuid(), FName TargetPartId = NAME_None);
 	bool CommitPreparedAction(const FGuid& ActionId, FActionCommitResult& OutResult);
 
 	UFUNCTION(BlueprintPure, Category = "Battle Turn")

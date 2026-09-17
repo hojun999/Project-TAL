@@ -83,6 +83,7 @@ struct PROJECT_TAL_API FBattleHUDFrame
 	UPROPERTY(BlueprintReadOnly) int32 RoundNumber = 0;
 	UPROPERTY(BlueprintReadOnly) FGuid CurrentUnitInstanceId;
 	UPROPERTY(BlueprintReadOnly) TArray<FBattleHUDUnit> Allies;
+	UPROPERTY(BlueprintReadOnly) TArray<FBattleHUDUnit> Enemies;
 	UPROPERTY(BlueprintReadOnly) FBattleHUDUnit SelectedEnemy;
 	UPROPERTY(BlueprintReadOnly) FName SelectedPartId = NAME_None;
 	UPROPERTY(BlueprintReadOnly) TArray<FBattleHUDOrderEntry> Order;
