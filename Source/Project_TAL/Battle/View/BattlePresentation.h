@@ -11,6 +11,7 @@
 class ABattleUnitViewActor;
 class ABattleCameraActor;
 class UBattleRuntime;
+class UBattleHUDWidget;
 
 UCLASS(BlueprintType)
 class PROJECT_TAL_API UBattlePresentation : public UObject
@@ -47,6 +48,7 @@ public:
 	void HighlightSelection(const FBattleTargetSelection& Selection);
 
 	bool TraceEnemyPart(const FVector& Start, const FVector& End, FBattleTargetSelection& OutSelection) const;
+	void SetDamageHUD(UBattleHUDWidget* InHUD);
 
 private:
 	UPROPERTY(Transient)
@@ -56,6 +58,8 @@ private:
 	TMap<FGuid, FDelegateHandle> PendingDeaths;
 	FDelegateHandle ActionPreparedHandle;
 	FDelegateHandle HitHandle;
+	FDelegateHandle DamageHandle;
+	TWeakObjectPtr<UBattleHUDWidget> DamageHUD;
 	FDelegateHandle PartStateHandle;
 	FDelegateHandle DeathHandle;
 	FDelegateHandle BattleEndedHandle;
@@ -75,6 +79,7 @@ private:
 	void UnbindRuntime();
 	void HandleActionPrepared(FGuid UnitInstanceId, FGuid TargetUnitInstanceId, FName TargetPartId);
 	void HandleUnitHit(FGuid UnitInstanceId, FName PartId);
+	void HandleDamageReported(FGuid UnitInstanceId, FName PartId, int32 Amount, EBattleDamageKind Kind);
 	void HandlePartStateChanged(FGuid UnitInstanceId, FName PartId, EPartState State);
 	void HandleUnitDied(FGuid UnitInstanceId);
 	void HandleBattleEnded(EBattleResult Result);

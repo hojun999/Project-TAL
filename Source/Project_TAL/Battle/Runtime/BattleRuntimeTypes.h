@@ -8,6 +8,16 @@
 
 class UUnitDefinition;
 
+enum class EBattleDamageKind : uint8
+{
+	Direct,
+	Connected,
+	DisabledDispersion,
+	DamagedDispersion,
+	Bleeding,
+	Severing
+};
+
 USTRUCT(BlueprintType)
 struct PROJECT_TAL_API FFractureRuntime
 {

@@ -35,6 +35,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Battle HUD")
 	void ShutdownWorldInput();
 
+	void AddDamageNumber(FGuid UnitInstanceId, FName PartId, const FVector& WorldLocation, int32 Amount, bool bSmall);
+
 	UPROPERTY(BlueprintAssignable) FOnHUDUnitSelected OnUnitSelected;
 	UPROPERTY(BlueprintAssignable) FOnHUDPartSelected OnPartSelected;
 	UPROPERTY(BlueprintAssignable) FOnHUDBasicAttackRequested OnBasicAttackRequested;
@@ -46,8 +48,27 @@ protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
 	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 	virtual void NativeDestruct() override;
+	virtual int32 NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
 
 private:
+	struct FDamageNumber
+	{
+		FGuid UnitInstanceId;
+		FName PartId;
+		FVector WorldLocation;
+		FString Text;
+		bool bSmall = false;
+		float Age = 0.0f;
+		float StackOffset = 0.0f;
+	};
+	TArray<FDamageNumber> DamageNumbers;
+	// 화면 조정을 위한 구현 기본값이며 전투 기획 수치가 아니다.
+	UPROPERTY(EditAnywhere, Category = "Battle HUD|Damage", meta = (ClampMin = "2")) int32 DamageFontSize = 28;
+	UPROPERTY(EditAnywhere, Category = "Battle HUD|Damage", meta = (ClampMin = "0.1", ClampMax = "0.95")) float SecondaryDamageScale = 0.65f;
+	UPROPERTY(EditAnywhere, Category = "Battle HUD|Damage", meta = (ClampMin = "0.01")) float DamageLifetime = 1.0f;
+	UPROPERTY(EditAnywhere, Category = "Battle HUD|Damage", meta = (ClampMin = "0")) float DamageRise = 48.0f;
+	UPROPERTY(EditAnywhere, Category = "Battle HUD|Damage", meta = (ClampMin = "0")) float DamageGap = 6.0f;
 	UPROPERTY(Transient) FBattleHUDFrame DisplayedFrame;
 	UPROPERTY(Transient) FText DisplayedFeedback;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> Summary;

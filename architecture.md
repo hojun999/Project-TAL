@@ -1,5 +1,13 @@
 # Project TAL 아키텍처
 
+## Stage2 원근 구도와 피해 숫자 (2026-09-18)
+
+- `ABattleCameraActor`는 기존 직교 기본값을 유지하며 Perspective일 때 View Bounds 8개 꼭짓점의 깊이·수평 FOV·화면비·하단 HUD 영역으로 필요한 거리를 계산한다. 기존 포커스·복귀 위치 보간을 재사용한다. 화면비는 기존처럼 초기화 시 읽는다.
+- 기존 `BP_EquipmentStateDebug`의 `UsePerspectiveBattleCamera`는 기본 false이며 Stage2 인스턴스만 true다. `ConfigureBattleCamera`가 기존 카메라 생성과 AttachCamera 사이에서 Perspective·FOV50·회전(-20,-50,0)을 적용한다. Stage2에는 기존 Plane·그레이 그리드 재질의 2000×1600cm 바닥을 저장했다. Stage1 맵은 변경하지 않았다.
+- `UBattleRuntime::OnDamageReported`는 직접·Connected·무력화 분산·손상 분산·출혈·절단 추가 피해의 기존 정산 수치를 HP/상태 변경 전에 전달한다. 기존 `OnUnitHit`과 게임플레이 계산은 유지한다. `UBattlePresentation`은 숨긴 부위도 포함한 View Bounds 상단 위치를 HUD에 값으로 복사한다.
+- `UBattleHUDWidget`은 숫자 배열과 기존 NativeTick/NativePaint로 화면 투영·중첩 간격·상승·페이드·소멸을 처리한다. 직접/출혈/절단은 28, Connected/분산은 기본 배율0.65의 작은 글자다. View 제거와 입력 종료 뒤에도 이미 표시한 숫자는 수명을 마치며 HUD 제거/새 전투에서 정리한다. 새 Actor·Widget 클래스·Content 자산은 없다.
+- 코드 diff와 BP/Stage2 저장값 재조회를 확인했다. BP 연결 반영 Compile만 수행했으며 새 C++ 빌드·PIE·자동화 검증은 미실행이다. 세부 설정·수동 절차·작업 기록은 [설계 및 인계 문서](Docs/Design/TAL-Stage2-Perspective-And-Damage-Numbers.md)에 있다.
+
 ## 네임드 검증 콘텐츠의 공용 코드 (TAL-P24)
 
 - `UBattleRuntime::BuildSkillExecutionPlan`은 각 직접 Hit 직전의 무력화·손상 상태로 20%·75% 분산을 계획한다. 직접 피해·상태이상 뒤 Connected와 분산을 별도 배열로 순차 적용하고 두 결과를 `SecondaryResults`에 기록한다. Blunt/Slash와 모든 기존 대상 모드가 같은 경로를 사용한다. 이번 적중으로 기점이 절단되면 두 2차 경로를 생략한다.
@@ -17,13 +25,13 @@
 - `UUnitVisualDefinition::PreSave`는 연결된 Sprite의 원본 영역 알파와 좌표 변환을 저장한다. 실행 중에는 저장 데이터만 읽는다. 마스크 누락은 초기화 경고·해당 부위 선택 불가로 처리한다. 2026-09-17 새 코드의 에디터 반영을 로그로 확인했고 기존 Visual 3개 마스크를 MCP로 생성·저장했다. 실제 호버·클릭 확인은 작업자에게 인계했으며 상세 근거는 P23 문서에 있다.
 - 장산범은 사용자 Texture 7개를 Sprite·정지 Flipbook 7개로 조립한다. 별도 `j_tail`을 포함한 Gameplay/Visual 7부위를 연결하며 선택 부위에 보라색 `#A040FF`, 원본 기준 4픽셀 외곽선을 표시한다. 절단 시 해당 파츠를 숨긴다. 돌쇠·무사의 기존 도형 표현을 재사용한다.
 - 장산범의 기존 시각 Transform·깊이를 참조 그림에 맞춰 조정했다. Sprite7은 사각형 RenderGeometry를 유지하고 ShrinkWrapped·Use3DPhysics·두께0.2의 윤곽 충돌을 사용한다. Flipbook7은 FirstFrameCollision이며 View는 QueryOnly/채널Ignore 상태에서 부위별 직접 Trace를 사용한다. 닫힌 투명 구멍까지 픽셀 단위로 일치하는 판정은 아니다.
-- 기존 Stage1은 아군2/적1, Stage2는 아군2/적2를 표시한다. Stage2 Enemy0/1 Anchor는 각각 `(300,-150,0)`/`(300,200,0)`, yaw180·scale0.85로 저장되어 두 장산범 겹침을 줄인다. 적 AI 데이터와 기존 차례 연결은 P24에서 저장·조회했고 정식 Stage 진입·결과 반환은 후속 업무 범위다.
+- 기존 Stage1은 아군2/적1, Stage2는 아군2/적2를 표시한다. Stage2 Ally0/1 Anchor는 `(-528.530,-141.413,-32)`/`(-191.470,141.413,-32)`, Enemy0/1은 `(191.470,-141.413,0)`/`(528.530,141.413,0)`이며 적 yaw180·scale0.85를 유지한다. 같은 진영을 카메라 화면 가로축으로 440cm 간격 배치하여 진영 안의 깊이차를 제거했다. 적 AI 데이터와 기존 차례 연결은 P24에서 저장·조회했고 정식 Stage 진입·결과 반환은 후속 업무 범위다.
 - 실제 자산·검증 결과와 남은 화면 확인은 [P23 문서](Docs/Design/TAL-P23-Player-Validation.md)에 기록한다.
 
 ## 부위 선택과 카메라 (TAL-P22)
 
 - `Battle/Targeting/BattleTargetingController.h/.cpp`의 `UBattleTargetingController`가 선택 GUID·부위 ID와 GUID별 마지막 성공 선택을 보관한다. 최초 `InitialTargetPartId`, 무효 시 정의 배열 순서의 비절단 핵심 → 비핵심·비보호·비절단 → Unit-only 선택을 사용한다. 생존·부위·보호 상태는 기존 Runtime에서 읽고 공격은 기존 P11 검증으로 처리한다.
-- `Battle/Camera/BattleCameraActor.h/.cpp`의 `ABattleCameraActor`는 편집 가능한 native 직교 카메라다. View Bounds·화면비·하단 HUD 30%로 구도를 계산하고 위치·폭만 보간한다. 실제 Stage2 겹침을 줄이도록 회전은 `(0,-50,0)`이며 나머지 초기값은 거리1500cm·최소폭1200cm·여백120cm·부위혼합0.25·확대0.9·포커스0.20초·복귀0.25초다.
+- `Battle/Camera/BattleCameraActor.h/.cpp`의 `ABattleCameraActor`는 직교 기본값과 원근 구도를 지원하는 native 카메라다. View Bounds·화면비·하단 HUD 30%로 구도를 계산하며 직교는 위치·폭, 원근은 고정 FOV에서 위치·거리를 보간한다. native 기본 회전은 `(0,-50,0)`이며 거리1500cm·최소폭1200cm·여백120cm·부위혼합0.25·확대0.9·포커스0.20초·복귀0.25초다. Stage2 전용 원근 설정은 위 항목과 같다.
 - 기존 Runtime 준비 알림이 공격자와 실제 대상 GUID·Part ID를 전달한다. Presentation은 기존 P20 Focus와 공격자 View의 재생 완료·취소를 사용해 포커스·복귀를 연결한다. 이전 요청 구독을 해제하며 재생 거절·View 파괴·전투 종료에도 복귀한다.
 - 기존 `/Game/Debug/BP/BP_EquipmentStateDebug`가 선택 객체와 런타임 생성 카메라를 소유한다. 실제 화면 크기 준비 전에는 next-tick TimerHandle 하나로 기다리고 EndPlay 첫 단계에서 취소한다. 종료 시 기존 ViewTarget·커서를 복원하고 현재 전투 맵의 GameOnly 입력으로 돌아간다. 새 Content 자산은 없다.
 - HUD는 읽기 값의 적·비절단 부위 버튼과 기본공격 ID 이벤트를 제공한다. 기존 텍스트·진행 바는 유지하며 절단 부위는 선택 버튼에서 제외한다. 기본 Slate 버튼의 값 전달을 재사용하고 `SlateCore` 모듈을 직접 링크한다.

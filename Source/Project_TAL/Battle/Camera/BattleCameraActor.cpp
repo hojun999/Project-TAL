@@ -1,5 +1,6 @@
 #include "BattleCameraActor.h"
 #include "Camera/CameraComponent.h"
+#include "Engine/Engine.h"
 
 ABattleCameraActor::ABattleCameraActor()
 {
@@ -11,6 +12,29 @@ ABattleCameraActor::ABattleCameraActor()
 
 float ABattleCameraActor::RequiredWidth(const FBox& Bounds, const FVector& FocusPoint) const
 {
+	if (GetCameraComponent()->ProjectionMode == ECameraProjectionMode::Perspective)
+	{
+		const double TanX = FMath::Tan(FMath::DegreesToRadians(GetCameraComponent()->FieldOfView * 0.5));
+		const double TanY = TanX / Aspect;
+		double RequiredDistance = 0.0;
+		for (int32 Corner = 0; Corner < 8; ++Corner)
+		{
+			const FVector Point(Corner & 1 ? Bounds.Max.X : Bounds.Min.X,
+				Corner & 2 ? Bounds.Max.Y : Bounds.Min.Y, Corner & 4 ? Bounds.Max.Z : Bounds.Min.Z);
+			const FVector Delta = Point - FocusPoint;
+			const double X = FVector::DotProduct(Delta, GetActorRightVector());
+			const double Y = FVector::DotProduct(Delta, GetActorUpVector());
+			const double Z = FVector::DotProduct(Delta, GetActorForwardVector());
+			RequiredDistance = FMath::Max(RequiredDistance, GNearClippingPlane + Margin - Z);
+			RequiredDistance = FMath::Max(RequiredDistance, (FMath::Abs(X) + Margin) / TanX - Z);
+			// 화면 아래 HUD를 제외한 위·아래 경계를 각각 만족시킨다. Z는 꼭짓점별 깊이다.
+			RequiredDistance = FMath::Max(RequiredDistance, (Y + Margin - Z * TanY) / ((1.0 - HUDHeight) * TanY));
+			RequiredDistance = FMath::Max(RequiredDistance,
+				(-Y + Margin + (2.0 * HUDHeight - 1.0) * Z * TanY) / ((1.0 - HUDHeight) * TanY));
+		}
+		// 기존 폭 설정은 초점 깊이에서의 화면 폭으로 재사용한다.
+		return RequiredDistance * 2.0 * TanX;
+	}
 	const FVector Extent = Bounds.GetExtent();
 	const FVector Delta = Bounds.GetCenter() - FocusPoint;
 	const FVector Right = GetActorRightVector();
@@ -22,7 +46,9 @@ float ABattleCameraActor::RequiredWidth(const FBox& Bounds, const FVector& Focus
 
 FVector ABattleCameraActor::CameraLocation(const FVector& FocusPoint, float Width) const
 {
-	return FocusPoint - GetActorForwardVector() * Distance - GetActorUpVector() * (HUDHeight * 0.5f * Width / Aspect);
+	const double CameraDistance = GetCameraComponent()->ProjectionMode == ECameraProjectionMode::Perspective
+		? Width / (2.0 * FMath::Tan(FMath::DegreesToRadians(GetCameraComponent()->FieldOfView * 0.5))) : Distance;
+	return FocusPoint - GetActorForwardVector() * CameraDistance - GetActorUpVector() * (HUDHeight * 0.5f * Width / Aspect);
 }
 
 bool ABattleCameraActor::InitializeFraming(const FBox& Bounds, float AspectRatio, float HUDHeightFraction)
@@ -34,6 +60,13 @@ bool ABattleCameraActor::InitializeFraming(const FBox& Bounds, float AspectRatio
 		|| !FMath::IsFinite(PartFocusBlend) || PartFocusBlend < 0.0f || PartFocusBlend > 1.0f
 		|| !FMath::IsFinite(FocusWidthScale) || FocusWidthScale <= 0.0f
 		|| !FMath::IsFinite(FocusSeconds) || FocusSeconds < 0.0f || !FMath::IsFinite(ReturnSeconds) || ReturnSeconds < 0.0f) return false;
+	if (GetCameraComponent()->ProjectionMode == ECameraProjectionMode::Perspective)
+	{
+		const float FOV = GetCameraComponent()->FieldOfView;
+		if (!FMath::IsFinite(FOV) || FOV <= 0.0f || FOV >= 180.0f) return false;
+		GetCameraComponent()->bOverrideAspectRatioAxisConstraint = true;
+		GetCameraComponent()->SetAspectRatioAxisConstraint(AspectRatio_MaintainXFOV);
+	}
 	Aspect = AspectRatio;
 	HUDHeight = HUDHeightFraction;
 	SetActorRotation(BattleRotation);
@@ -77,6 +110,9 @@ void ABattleCameraActor::Tick(float DeltaSeconds)
 	const float T = Duration > 0.0f ? FMath::Clamp(Elapsed / Duration, 0.0f, 1.0f) : 1.0f;
 	const float Alpha = T * T * (3.0f - 2.0f * T);
 	SetActorLocation(FMath::Lerp(StartLocation, TargetLocation, Alpha));
-	GetCameraComponent()->SetOrthoWidth(FMath::Lerp(StartWidth, TargetWidth, Alpha));
+	if (GetCameraComponent()->ProjectionMode == ECameraProjectionMode::Orthographic)
+	{
+		GetCameraComponent()->SetOrthoWidth(FMath::Lerp(StartWidth, TargetWidth, Alpha));
+	}
 	if (T >= 1.0f) SetActorTickEnabled(false);
 }

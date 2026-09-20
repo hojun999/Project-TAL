@@ -16,6 +16,7 @@ struct FSkillExecutionContext;
 
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnBattleActionPrepared, FGuid, FGuid, FName);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnBattleUnitHit, FGuid, FName);
+DECLARE_MULTICAST_DELEGATE_FourParams(FOnBattleDamageReported, FGuid, FName, int32, EBattleDamageKind);
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnBattlePartStateChanged, FGuid, FName, EPartState);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnBattleUnitDied, FGuid);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnBattleEnded, EBattleResult);
@@ -127,6 +128,7 @@ public:
 
 	FOnBattleActionPrepared OnActionPrepared;
 	FOnBattleUnitHit OnUnitHit;
+	FOnBattleDamageReported OnDamageReported;
 	FOnBattlePartStateChanged OnPartStateChanged;
 	FOnBattleUnitDied OnUnitDied;
 	FOnBattleEnded OnBattleEnded;

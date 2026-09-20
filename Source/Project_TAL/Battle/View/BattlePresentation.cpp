@@ -5,6 +5,7 @@
 #include "Battle/Placement/BattleSlotAnchor.h"
 #include "Battle/Runtime/BattleRuntime.h"
 #include "Battle/Runtime/UnitDefinition.h"
+#include "Battle/UI/BattleHUDWidget.h"
 #include "BattleUnitViewActor.h"
 #include "Engine/Engine.h"
 #include "EngineUtils.h"
@@ -225,6 +226,7 @@ void UBattlePresentation::BindRuntime()
 {
 	ActionPreparedHandle = Runtime->OnActionPrepared.AddUObject(this, &UBattlePresentation::HandleActionPrepared);
 	HitHandle = Runtime->OnUnitHit.AddUObject(this, &UBattlePresentation::HandleUnitHit);
+	DamageHandle = Runtime->OnDamageReported.AddUObject(this, &UBattlePresentation::HandleDamageReported);
 	PartStateHandle = Runtime->OnPartStateChanged.AddUObject(this, &UBattlePresentation::HandlePartStateChanged);
 	DeathHandle = Runtime->OnUnitDied.AddUObject(this, &UBattlePresentation::HandleUnitDied);
 	BattleEndedHandle = Runtime->OnBattleEnded.AddUObject(this, &UBattlePresentation::HandleBattleEnded);
@@ -238,6 +240,7 @@ void UBattlePresentation::UnbindRuntime()
 	}
 	Runtime->OnActionPrepared.Remove(ActionPreparedHandle);
 	Runtime->OnUnitHit.Remove(HitHandle);
+	Runtime->OnDamageReported.Remove(DamageHandle);
 	Runtime->OnPartStateChanged.Remove(PartStateHandle);
 	Runtime->OnUnitDied.Remove(DeathHandle);
 	Runtime->OnBattleEnded.Remove(BattleEndedHandle);
@@ -371,6 +374,23 @@ void UBattlePresentation::HandleActionPrepared(const FGuid UnitInstanceId, const
 	});
 }
 
+void UBattlePresentation::SetDamageHUD(UBattleHUDWidget* InHUD)
+{
+	DamageHUD = InHUD;
+}
+
+void UBattlePresentation::HandleDamageReported(const FGuid UnitInstanceId, const FName PartId,
+	const int32 Amount, const EBattleDamageKind Kind)
+{
+	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
+	FVector Location;
+	if (!bReady || bShuttingDown || Amount <= 0 || !DamageHUD.IsValid() || !IsValid(View)
+		|| !View->GetGameplayPartDamageLocation(PartId, Location)) return;
+	const bool bSmall = Kind == EBattleDamageKind::Connected || Kind == EBattleDamageKind::DisabledDispersion
+		|| Kind == EBattleDamageKind::DamagedDispersion;
+	DamageHUD->AddDamageNumber(UnitInstanceId, PartId, Location, Amount, bSmall);
+}
+
 void UBattlePresentation::HandleUnitHit(const FGuid UnitInstanceId, const FName PartId)
 {
 	if (ABattleUnitViewActor* View = GetUnitView(UnitInstanceId))
@@ -501,6 +521,7 @@ void UBattlePresentation::Shutdown()
 	Camera.Reset();
 	bReady = false;
 	UnbindRuntime();
+	DamageHUD.Reset();
 	TArray<TWeakObjectPtr<ABattleUnitViewActor>> Views;
 	Registry.GenerateValueArray(Views);
 	for (const TPair<FGuid, FDelegateHandle>& Entry : PendingDeaths)

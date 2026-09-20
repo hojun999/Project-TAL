@@ -991,6 +991,10 @@ void UBattleRuntime::ApplyDirectDamage(const FDirectDamageResult& Damage, const 
 	const FPartRuntime* Part = Unit ? Unit->FindPart(Damage.TargetPartId) : nullptr;
 	check(Part);
 	const int32 PartHPBeforeDirectDamage = Part->CurrentHP;
+	if (Damage.FinalDamage > 0)
+	{
+		OnDamageReported.Broadcast(Damage.TargetUnitInstanceId, Damage.TargetPartId, Damage.FinalDamage, EBattleDamageKind::Direct);
+	}
 	OnUnitHit.Broadcast(Damage.TargetUnitInstanceId, Damage.TargetPartId);
 	verify(ChangePartHP(Damage.TargetUnitInstanceId, Damage.TargetPartId, -Damage.FinalDamage));
 	verify(ChangeTotalHP(Damage.TargetUnitInstanceId, -Damage.FinalDamage));
@@ -1077,6 +1081,10 @@ int32 UBattleRuntime::ApplySevering(const FGuid& UnitInstanceId, const FName Par
 	check(Part);
 
 	const int32 RemainingHP = Part->CurrentHP;
+	if (RemainingHP > 0)
+	{
+		OnDamageReported.Broadcast(UnitInstanceId, PartId, RemainingHP, EBattleDamageKind::Severing);
+	}
 	verify(SetPartState(UnitInstanceId, PartId, EPartState::Severed));
 	if (RemainingHP > 0)
 	{
@@ -1127,6 +1135,10 @@ void UBattleRuntime::ApplyBleedingAtActivationStart(const FGuid& UnitInstanceId)
 		const FPartDefinition* Source = Unit->Definition->FindPartDefinition(Bleed.SourcePartId);
 		check(Source);
 		const int32 Damage = static_cast<int32>((static_cast<int64>(Source->MaxHP) * 3 + 99) / 100);
+		if (Damage > 0 && Unit->CurrentTotalHP > 0)
+		{
+			OnDamageReported.Broadcast(UnitInstanceId, Bleed.SourcePartId, Damage, EBattleDamageKind::Bleeding);
+		}
 		verify(ChangeTotalHP(UnitInstanceId, -Damage));
 	}
 }
@@ -1189,6 +1201,10 @@ bool UBattleRuntime::ApplySecondaryDamage(const FGuid& UnitInstanceId,
 		DamageResult.AppliedDamage = FMath::Min(DamageResult.AllocatedDamage, Part->CurrentHP);
 		if (DamageResult.AppliedDamage > 0)
 		{
+			const EBattleDamageKind Kind = Allocation.DamageType == ESecondaryDamageType::Connected
+				? EBattleDamageKind::Connected : Allocation.DamageType == ESecondaryDamageType::DisabledDispersion
+				? EBattleDamageKind::DisabledDispersion : EBattleDamageKind::DamagedDispersion;
+			OnDamageReported.Broadcast(UnitInstanceId, Allocation.ReceiverPartId, DamageResult.AppliedDamage, Kind);
 			OnUnitHit.Broadcast(UnitInstanceId, Allocation.ReceiverPartId);
 			verify(ChangePartHP(UnitInstanceId, Allocation.ReceiverPartId, -DamageResult.AppliedDamage));
 			verify(ChangeTotalHP(UnitInstanceId, -DamageResult.AppliedDamage));

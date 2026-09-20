@@ -1,6 +1,10 @@
 #include "BattleHUDWidget.h"
 
 #include "Blueprint/WidgetTree.h"
+#include "Blueprint/WidgetLayoutLibrary.h"
+#include "Rendering/DrawElements.h"
+#include "Rendering/SlateRenderer.h"
+#include "Fonts/FontMeasure.h"
 #include "Components/ProgressBar.h"
 #include "Components/ScrollBox.h"
 #include "Components/TextBlock.h"
@@ -192,11 +196,13 @@ void UBattleHUDWidget::InitializeWorldInput(UBattlePresentation* Presentation,
 	UBattleTargetingController* Targeting, UBattleRuntime* Runtime)
 {
 	ShutdownWorldInput();
+	DamageNumbers.Reset();
 	APlayerController* Player = GetOwningPlayer();
 	if (!Player || !Presentation || !Targeting || !Runtime) return;
 	InputPresentation = Presentation;
 	InputTargeting = Targeting;
 	InputRuntime = Runtime;
+	Presentation->SetDamageHUD(this);
 	BattleInput = NewObject<UInputComponent>(Player);
 	BattleInput->bBlockInput = true;
 	BattleInput->RegisterComponent();
@@ -209,7 +215,11 @@ void UBattleHUDWidget::InitializeWorldInput(UBattlePresentation* Presentation,
 void UBattleHUDWidget::ShutdownWorldInput()
 {
 	if (InputRuntime) InputRuntime->OnBattleEnded.Remove(BattleEndHandle);
-	if (InputPresentation) InputPresentation->HighlightSelection(FBattleTargetSelection());
+	if (InputPresentation)
+	{
+		InputPresentation->HighlightSelection(FBattleTargetSelection());
+		InputPresentation->SetDamageHUD(nullptr);
+	}
 	if (BattleInput)
 	{
 		if (APlayerController* Player = GetOwningPlayer()) Player->PopInputComponent(BattleInput);
@@ -227,7 +237,60 @@ void UBattleHUDWidget::ShutdownWorldInput()
 void UBattleHUDWidget::NativeDestruct()
 {
 	ShutdownWorldInput();
+	DamageNumbers.Reset();
 	Super::NativeDestruct();
+}
+
+void UBattleHUDWidget::AddDamageNumber(const FGuid UnitInstanceId, const FName PartId,
+	const FVector& WorldLocation, const int32 Amount, const bool bSmall)
+{
+	if (Amount <= 0 || WorldLocation.ContainsNaN()) return;
+	for (FDamageNumber& Number : DamageNumbers)
+	{
+		if (Number.UnitInstanceId == UnitInstanceId && Number.PartId == PartId)
+		{
+			Number.StackOffset += DamageFontSize + DamageGap;
+		}
+	}
+	FDamageNumber& Number = DamageNumbers.AddDefaulted_GetRef();
+	Number.UnitInstanceId = UnitInstanceId;
+	Number.PartId = PartId;
+	Number.WorldLocation = WorldLocation;
+	Number.Text = FString::FromInt(Amount);
+	Number.bSmall = bSmall;
+}
+
+int32 UBattleHUDWidget::NativePaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry,
+	const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements, const int32 LayerId,
+	const FWidgetStyle& InWidgetStyle, const bool bParentEnabled) const
+{
+	const int32 TopLayer = Super::NativePaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements,
+		LayerId, InWidgetStyle, bParentEnabled);
+	APlayerController* Player = GetOwningPlayer();
+	if (!Player || DamageNumbers.IsEmpty() || !FSlateApplication::IsInitialized()) return TopLayer;
+	const FGeometry PlayerGeometry = UWidgetLayoutLibrary::GetPlayerScreenWidgetGeometry(Player);
+	const auto FontMeasure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+	for (const FDamageNumber& Number : DamageNumbers)
+	{
+		FVector2D Position;
+		if (!UWidgetLayoutLibrary::ProjectWorldLocationToWidgetPosition(Player, Number.WorldLocation, Position, true)) continue;
+		Position = AllottedGeometry.AbsoluteToLocal(PlayerGeometry.LocalToAbsolute(Position));
+		const float Progress = FMath::Clamp(Number.Age / DamageLifetime, 0.0f, 1.0f);
+		const int32 FontSize = Number.bSmall
+			? FMath::Clamp(FMath::RoundToInt(DamageFontSize * SecondaryDamageScale), 1, DamageFontSize - 1) : DamageFontSize;
+		const FSlateFontInfo Font = FCoreStyle::GetDefaultFontStyle("Bold", FontSize);
+		const FVector2D Size = FontMeasure->Measure(Number.Text, Font);
+		Position -= FVector2D(Size.X * 0.5, Size.Y + DamageGap + Number.StackOffset + DamageRise * Progress);
+		FLinearColor Color = InWidgetStyle.GetColorAndOpacityTint();
+		Color.A *= 1.0f - Progress;
+		FSlateDrawElement::MakeText(OutDrawElements, TopLayer + 1,
+			AllottedGeometry.ToPaintGeometry(Size, FSlateLayoutTransform(Position + FVector2D(1.0, 1.0))),
+			Number.Text, Font, ESlateDrawEffect::None, FLinearColor(0.0f, 0.0f, 0.0f, Color.A));
+		FSlateDrawElement::MakeText(OutDrawElements, TopLayer + 2,
+			AllottedGeometry.ToPaintGeometry(Size, FSlateLayoutTransform(Position)),
+			Number.Text, Font, ESlateDrawEffect::None, Color);
+	}
+	return TopLayer + 2;
 }
 
 bool UBattleHUDWidget::CanUseWorldInput() const
@@ -269,6 +332,8 @@ void UBattleHUDWidget::UpdatePointerHighlight()
 void UBattleHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
+	for (FDamageNumber& Number : DamageNumbers) Number.Age += InDeltaTime;
+	DamageNumbers.RemoveAll([this](const FDamageNumber& Number) { return Number.Age >= DamageLifetime; });
 	UpdatePointerHighlight();
 }
 

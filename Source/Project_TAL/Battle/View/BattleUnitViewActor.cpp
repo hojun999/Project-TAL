@@ -334,6 +334,24 @@ bool ABattleUnitViewActor::GetGameplayPartFocusTransform(const FName GameplayPar
 	return true;
 }
 
+bool ABattleUnitViewActor::GetGameplayPartDamageLocation(const FName GameplayPartId, FVector& OutLocation) const
+{
+	OutLocation = FVector::ZeroVector;
+	if (!Definition) return false;
+	FBox Bounds(ForceInit);
+	for (const FVisualPartDefinition& Part : Definition->Parts)
+	{
+		if (Part.GameplayPartId != GameplayPartId) continue;
+		const FVisualPartRuntime* Visual = RuntimeParts.Find(Part.VisualPartId);
+		// 절단 뒤 출혈도 숨겨진 원래 부위의 위치를 사용한다.
+		if (Visual && IsValid(Visual->Component)) Bounds += Visual->Component->Bounds.GetBox();
+	}
+	if (!Bounds.IsValid) return false;
+	OutLocation = Bounds.GetCenter();
+	OutLocation.Z = Bounds.Max.Z;
+	return true;
+}
+
 bool ABattleUnitViewActor::GetUnitFocusTransform(FTransform& OutWorldTransform) const
 {
 	OutWorldTransform = FTransform::Identity;
