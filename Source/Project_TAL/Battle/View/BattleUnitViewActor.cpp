@@ -90,6 +90,26 @@ bool ABattleUnitViewActor::InitializeView(const FGuid InUnitInstanceId, UUnitVis
 	return true;
 }
 
+#if WITH_EDITOR
+FName ABattleUnitViewActor::FindPreviewVisualPartId(const USceneComponent* Component) const
+{
+	for (const auto& Entry : RuntimeParts)
+		if (Entry.Value.Component == Component) return Entry.Key;
+	return NAME_None;
+}
+
+void ABattleUnitViewActor::ApplyPreviewPartTransforms()
+{
+	if (!Definition) return;
+	for (const FVisualPartDefinition& Part : Definition->Parts)
+	{
+		FVisualPartRuntime* Runtime = RuntimeParts.Find(Part.VisualPartId);
+		if (Runtime && IsValid(Runtime->Component) && Part.RelativeTransform.IsValid())
+			Runtime->Component->SetRelativeTransform(Part.RelativeTransform);
+	}
+}
+#endif
+
 UPaperFlipbook* ABattleUnitViewActor::GetStateFlipbook(const FVisualPartDefinition& Part, const EPartState State) const
 {
 	switch (State)

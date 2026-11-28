@@ -12,6 +12,8 @@ class ABattleUnitViewActor;
 class ABattleCameraActor;
 class UBattleRuntime;
 class UBattleHUDWidget;
+class UBattleEncounterDefinition;
+class UBattleCameraPreset;
 
 UCLASS(BlueprintType)
 class PROJECT_TAL_API UBattlePresentation : public UObject
@@ -22,6 +24,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation", meta = (WorldContext = "WorldContextObject"))
 	bool Initialize(UObject* WorldContextObject, UBattleRuntime* InRuntime,
 		const TArray<FBattleUnitViewSpawnRequest>& SpawnRequests, FBattlePresentationInitResult& OutResult);
+	UFUNCTION(BlueprintCallable, Category = "Battle Presentation", meta = (WorldContext = "WorldContextObject"))
+	bool InitializeEncounter(UObject* WorldContextObject, UBattleRuntime* InRuntime,
+		const TArray<FBattleUnitViewSpawnRequest>& SpawnRequests, UBattleEncounterDefinition* Encounter,
+		FBattlePresentationInitResult& OutResult);
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	void Shutdown();
@@ -40,6 +46,8 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	bool AttachCamera(ABattleCameraActor* InCamera, float AspectRatio, float HUDHeightFraction);
+	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
+	bool AttachCameraPreset(ABattleCameraActor* InCamera, UBattleCameraPreset* Preset, float AspectRatio, float HUDHeightFraction);
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	void FocusSelection(const FBattleTargetSelection& Selection);
@@ -51,6 +59,9 @@ public:
 	void SetDamageHUD(UBattleHUDWidget* InHUD);
 
 private:
+	bool InitializeInternal(UObject* WorldContextObject, UBattleRuntime* InRuntime,
+		const TArray<FBattleUnitViewSpawnRequest>& SpawnRequests, const UBattleEncounterDefinition* Encounter,
+		FBattlePresentationInitResult& OutResult);
 	UPROPERTY(Transient)
 	TObjectPtr<UBattleRuntime> Runtime;
 

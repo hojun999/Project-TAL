@@ -75,6 +75,56 @@ bool ABattleCameraActor::InitializeFraming(const FBox& Bounds, float AspectRatio
 	DefaultLocation = CameraLocation(Bounds.GetCenter(), DefaultWidth);
 	bInitialized = true;
 	MoveTo(DefaultLocation, DefaultWidth, 0.0f);
+	DefaultCamera = CaptureCamera();
+	return true;
+}
+
+FBattleCameraState ABattleCameraActor::CaptureCamera() const
+{
+	FBattleCameraState State;
+	State.Location = GetActorLocation();
+	State.Rotation = GetActorRotation();
+	State.Projection = GetCameraComponent()->ProjectionMode;
+	State.FOV = GetCameraComponent()->FieldOfView;
+	State.OrthoWidth = GetCameraComponent()->OrthoWidth;
+	return State;
+}
+
+void ABattleCameraActor::ApplyCamera(const FBattleCameraState& State)
+{
+	SetActorLocationAndRotation(State.Location, State.Rotation);
+	BattleRotation = State.Rotation;
+	GetCameraComponent()->SetProjectionMode(State.Projection);
+	GetCameraComponent()->SetFieldOfView(State.FOV);
+	GetCameraComponent()->SetOrthoWidth(State.OrthoWidth);
+	GetCameraComponent()->bOverrideAspectRatioAxisConstraint = true;
+	GetCameraComponent()->SetAspectRatioAxisConstraint(AspectRatio_MaintainXFOV);
+}
+
+bool ABattleCameraActor::InitializeSavedCamera(const FBattleCameraState& State, const FBox& Bounds,
+	float AspectRatio, float HUDHeightFraction)
+{
+	if (!State.IsValid() || !Bounds.IsValid || Bounds.Min.ContainsNaN() || Bounds.Max.ContainsNaN()
+		|| !FMath::IsFinite(AspectRatio) || AspectRatio <= 0.0f
+		|| !FMath::IsFinite(HUDHeightFraction) || HUDHeightFraction < 0.0f || HUDHeightFraction >= 1.0f
+		|| !FMath::IsFinite(Distance) || Distance <= 0.0f || !FMath::IsFinite(Margin) || Margin < 0.0f
+		|| !FMath::IsFinite(PartFocusBlend) || PartFocusBlend < 0.0f || PartFocusBlend > 1.0f
+		|| !FMath::IsFinite(FocusWidthScale) || FocusWidthScale <= 0.0f
+		|| !FMath::IsFinite(FocusSeconds) || FocusSeconds < 0.0f
+		|| !FMath::IsFinite(ReturnSeconds) || ReturnSeconds < 0.0f) return false;
+	const double Depth = FVector::DotProduct(Bounds.GetCenter() - State.Location, State.Rotation.Vector());
+	const double Width = State.Projection == ECameraProjectionMode::Perspective
+		? 2.0 * Depth * FMath::Tan(FMath::DegreesToRadians(State.FOV * 0.5)) : State.OrthoWidth;
+	if (!FMath::IsFinite(Width) || Width <= 0.0 || Width > TNumericLimits<float>::Max()) return false;
+	Aspect = AspectRatio;
+	HUDHeight = HUDHeightFraction;
+	DefaultCamera = State;
+	DefaultWidth = Width;
+	DefaultLocation = State.Location;
+	ApplyCamera(State);
+	GetCameraComponent()->SetAspectRatio(Aspect);
+	SetActorTickEnabled(false);
+	bInitialized = true;
 	return true;
 }
 
@@ -88,7 +138,13 @@ void ABattleCameraActor::Focus(const FVector& UnitFocus, const FVector& PartFocu
 
 void ABattleCameraActor::ReturnToDefault()
 {
-	if (bInitialized) MoveTo(DefaultLocation, DefaultWidth, ReturnSeconds);
+	if (!bInitialized) return;
+	const FVector CurrentLocation = GetActorLocation();
+	const float CurrentWidth = GetCameraComponent()->OrthoWidth;
+	ApplyCamera(DefaultCamera);
+	SetActorLocation(CurrentLocation);
+	if (DefaultCamera.Projection == ECameraProjectionMode::Orthographic) GetCameraComponent()->SetOrthoWidth(CurrentWidth);
+	MoveTo(DefaultLocation, DefaultWidth, ReturnSeconds);
 }
 
 void ABattleCameraActor::MoveTo(const FVector& Location, float Width, float Seconds)
@@ -100,7 +156,12 @@ void ABattleCameraActor::MoveTo(const FVector& Location, float Width, float Seco
 	Elapsed = 0.0f;
 	Duration = Seconds;
 	SetActorTickEnabled(true);
-	if (Seconds == 0.0f) Tick(0.0f);
+	if (Seconds == 0.0f)
+	{
+		SetActorLocation(TargetLocation);
+		if (GetCameraComponent()->ProjectionMode == ECameraProjectionMode::Orthographic) GetCameraComponent()->SetOrthoWidth(TargetWidth);
+		SetActorTickEnabled(false);
+	}
 }
 
 void ABattleCameraActor::Tick(float DeltaSeconds)

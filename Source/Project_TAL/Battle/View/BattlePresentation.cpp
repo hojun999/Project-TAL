@@ -1,6 +1,7 @@
 #include "BattlePresentation.h"
 
 #include "Battle/Camera/BattleCameraActor.h"
+#include "Battle/Encounter/BattleEncounterDefinition.h"
 #include "PaperFlipbookComponent.h"
 #include "Battle/Placement/BattleSlotAnchor.h"
 #include "Battle/Runtime/BattleRuntime.h"
@@ -40,6 +41,24 @@ namespace
 bool UBattlePresentation::Initialize(UObject* WorldContextObject, UBattleRuntime* InRuntime,
 	const TArray<FBattleUnitViewSpawnRequest>& SpawnRequests, FBattlePresentationInitResult& OutResult)
 {
+	return InitializeInternal(WorldContextObject, InRuntime, SpawnRequests, nullptr, OutResult);
+}
+
+bool UBattlePresentation::InitializeEncounter(UObject* WorldContextObject, UBattleRuntime* InRuntime,
+	const TArray<FBattleUnitViewSpawnRequest>& SpawnRequests, UBattleEncounterDefinition* Encounter,
+	FBattlePresentationInitResult& OutResult)
+{
+	OutResult = FBattlePresentationInitResult();
+	FString Error = TEXT("encounter missing");
+	if (!Encounter || !Encounter->ValidateDefinition(Error))
+		return FailPresentation(OutResult, EBattlePresentationFailure::InvalidRequest, *Error);
+	return InitializeInternal(WorldContextObject, InRuntime, SpawnRequests, Encounter, OutResult);
+}
+
+bool UBattlePresentation::InitializeInternal(UObject* WorldContextObject, UBattleRuntime* InRuntime,
+	const TArray<FBattleUnitViewSpawnRequest>& SpawnRequests, const UBattleEncounterDefinition* Encounter,
+	FBattlePresentationInitResult& OutResult)
+{
 	OutResult = FBattlePresentationInitResult();
 	if (bReady || Runtime || !InRuntime || InRuntime->GetBattlePhase() != EBattlePhase::InProgress)
 	{
@@ -53,6 +72,8 @@ bool UBattlePresentation::Initialize(UObject* WorldContextObject, UBattleRuntime
 	}
 
 	const int32 UnitCount = InRuntime->GetAllies().Num() + InRuntime->GetEnemies().Num();
+	if (Encounter && (!Encounter->MatchesWorld(World) || Encounter->EnemyVisuals.Num() != InRuntime->GetEnemies().Num()))
+		return FailPresentation(OutResult, EBattlePresentationFailure::InvalidRequest, TEXT("encounter stage or enemy count mismatch"));
 	if (SpawnRequests.Num() != UnitCount)
 	{
 		return FailPresentation(OutResult, EBattlePresentationFailure::InvalidRequest, TEXT("request count mismatch"));
@@ -87,46 +108,67 @@ bool UBattlePresentation::Initialize(UObject* WorldContextObject, UBattleRuntime
 				TEXT("visual definition mismatch or validation failure"), Request.VisualDefinition);
 		}
 		RequestsById.Add(Request.UnitInstanceId, &Request);
+		if (Encounter && Unit->SlotId.Side == EBattleSide::Enemy
+			&& (!Encounter->EnemyVisuals.IsValidIndex(Unit->SlotId.Index)
+				|| Encounter->EnemyVisuals[Unit->SlotId.Index] != Request.VisualDefinition))
+			return FailPresentation(OutResult, EBattlePresentationFailure::InvalidVisualDefinition, TEXT("encounter enemy visual mismatch"));
 	}
 
 	TArray<ABattleSlotAnchor*> Anchors;
-	for (TActorIterator<ABattleSlotAnchor> It(World); It; ++It)
+	TMap<FGuid, FTransform> Transforms;
+	if (!Encounter)
 	{
-		ABattleSlotAnchor* Anchor = *It;
-		if (!Anchor->SlotId.IsValid() || !Anchor->GetActorTransform().IsValid())
+		for (TActorIterator<ABattleSlotAnchor> It(World); It; ++It)
 		{
-			return FailPresentation(OutResult, EBattlePresentationFailure::InvalidRequest,
-				TEXT("invalid slot anchor"));
+			ABattleSlotAnchor* Anchor = *It;
+			if (!Anchor->SlotId.IsValid() || !Anchor->GetActorTransform().IsValid())
+			{
+				return FailPresentation(OutResult, EBattlePresentationFailure::InvalidRequest,
+					TEXT("invalid slot anchor"));
+			}
+			if (Anchors.ContainsByPredicate([Anchor](const ABattleSlotAnchor* Existing)
+			{
+				return Existing->SlotId == Anchor->SlotId;
+			}))
+			{
+				OutResult.SlotId = Anchor->SlotId;
+				return FailPresentation(OutResult, EBattlePresentationFailure::DuplicateSlotAnchor,
+					TEXT("duplicate slot anchor"));
+			}
+			Anchors.Add(Anchor);
 		}
-		if (Anchors.ContainsByPredicate([Anchor](const ABattleSlotAnchor* Existing)
-		{
-			return Existing->SlotId == Anchor->SlotId;
-		}))
-		{
-			OutResult.SlotId = Anchor->SlotId;
-			return FailPresentation(OutResult, EBattlePresentationFailure::DuplicateSlotAnchor,
-				TEXT("duplicate slot anchor"));
-		}
-		Anchors.Add(Anchor);
 	}
-	const auto ValidateUnitAnchors = [&](const TArray<FBattleUnitRuntime>& Units)
+	const auto ResolveUnitTransforms = [&](const TArray<FBattleUnitRuntime>& Units)
 	{
 		for (const FBattleUnitRuntime& Unit : Units)
 		{
 			OutResult.UnitInstanceId = Unit.UnitInstanceId;
 			OutResult.SlotId = Unit.SlotId;
-			if (!Anchors.ContainsByPredicate([&Unit](const ABattleSlotAnchor* Anchor)
+			FTransform Transform;
+			if (Encounter)
 			{
-				return Anchor->SlotId == Unit.SlotId;
-			}))
-			{
-				return FailPresentation(OutResult, EBattlePresentationFailure::MissingSlotAnchor,
-					TEXT("slot anchor missing"), RequestsById.FindChecked(Unit.UnitInstanceId)->VisualDefinition);
+				FString Error;
+				if (!Encounter->ResolveTransform(Unit.SlotId, Transform, Error))
+					return FailPresentation(OutResult, EBattlePresentationFailure::InvalidRequest, *Error);
 			}
+			else
+			{
+				ABattleSlotAnchor** Anchor = Anchors.FindByPredicate([&Unit](const ABattleSlotAnchor* Anchor)
+				{
+					return Anchor->SlotId == Unit.SlotId;
+				});
+				if (!Anchor)
+				{
+					return FailPresentation(OutResult, EBattlePresentationFailure::MissingSlotAnchor,
+						TEXT("slot anchor missing"), RequestsById.FindChecked(Unit.UnitInstanceId)->VisualDefinition);
+				}
+				Transform = (*Anchor)->GetActorTransform();
+			}
+			Transforms.Add(Unit.UnitInstanceId, Transform);
 		}
 		return true;
 	};
-	if (!ValidateUnitAnchors(InRuntime->GetAllies()) || !ValidateUnitAnchors(InRuntime->GetEnemies()))
+	if (!ResolveUnitTransforms(InRuntime->GetAllies()) || !ResolveUnitTransforms(InRuntime->GetEnemies()))
 	{
 		return false;
 	}
@@ -149,16 +191,12 @@ bool UBattlePresentation::Initialize(UObject* WorldContextObject, UBattleRuntime
 			OutResult.UnitInstanceId = Unit.UnitInstanceId;
 			OutResult.SlotId = Unit.SlotId;
 			const FBattleUnitViewSpawnRequest* const* Request = RequestsById.Find(Unit.UnitInstanceId);
-			ABattleSlotAnchor** Anchor = Anchors.FindByPredicate([&Unit](const ABattleSlotAnchor* Candidate)
-			{
-				return Candidate->SlotId == Unit.SlotId;
-			});
 			if (!Request)
 			{
 				return FailPresentation(OutResult, EBattlePresentationFailure::MissingUnit,
 					TEXT("spawn request missing"));
 			}
-			const FTransform SpawnTransform = (*Anchor)->GetActorTransform();
+			const FTransform SpawnTransform = Transforms.FindChecked(Unit.UnitInstanceId);
 			ABattleUnitViewActor* View = World->SpawnActorDeferred<ABattleUnitViewActor>(
 				(*Request)->ViewActorClass, SpawnTransform, nullptr, nullptr,
 				ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
@@ -276,6 +314,19 @@ bool UBattlePresentation::AttachCamera(ABattleCameraActor* InCamera, float Aspec
 		if (ABattleUnitViewActor* View = Entry.Value.Get()) Bounds += VisibleBounds(View);
 	}
 	if (!InCamera->InitializeFraming(Bounds, AspectRatio, HUDHeightFraction)) return false;
+	RestoreCamera();
+	Camera = InCamera;
+	return true;
+}
+
+bool UBattlePresentation::AttachCameraPreset(ABattleCameraActor* InCamera, UBattleCameraPreset* Preset,
+	float AspectRatio, float HUDHeightFraction)
+{
+	if (!bReady || !IsValid(InCamera) || !Preset) return false;
+	FBox Bounds(ForceInit);
+	for (const auto& Entry : Registry)
+		if (ABattleUnitViewActor* View = Entry.Value.Get()) Bounds += VisibleBounds(View);
+	if (!InCamera->InitializeSavedCamera(Preset->Camera, Bounds, AspectRatio, HUDHeightFraction)) return false;
 	RestoreCamera();
 	Camera = InCamera;
 	return true;

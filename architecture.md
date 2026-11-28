@@ -1,5 +1,26 @@
 # Project TAL 아키텍처
 
+## 장산범 외형 교체의 적용 상태 (2026-10-01)
+
+- `/Game/DataAssets/Encounter/DA_Encounter_Stage2`의 `EnemyVisuals[0]`을 TEST 외형에서 기존 `DA_P19_JangsanVisual`로 변경·저장했다. `[1]`도 같은 외형을 사용하며 두 슬롯은 기존 `UDA_Jangsan`의 7부위·AI·전체 HP/머리 HP 사망 규칙을 읽는다. 맵·배치·카메라 참조와 TEST/Origin 자산은 보존했다.
+- 기존 꼬리 `j_tail`의 HP120·방어10·타격저항72·절단저항54·Layer1·몸통 양방향 연결은 실제 저장값을 유지하고 노션의 누락 설명만 보완했다. 작업자가 Texture7을 새 PNG로 재임포트했고 크기·MD5 일치를 조회했다. MCP로 Sprite7의 유효 영역·중심 피벗과 P19 부위 Transform·Focus를 저장했다. PPU5·기존 반전·부모·깊이·RenderLayer·Flipbook은 유지하며 새 알파7개의 저장 내용과 dirty=false를 확인했다. 화면 배치·선택·절단 검증은 아직 수동 확인 전이다. [교체 설계와 수동 인계](Docs/Design/TAL-Jangsan-Image-Replacement.md)에 실제 수치와 남은 검증을 기록한다.
+
+## 모듈식 Encounter와 에디터 배치 미리보기 (2026-09-20)
+
+- `UBattleEncounterDefinition`은 기존 Stage 맵, `UBattleSlotLayoutDefinition`, `UBattleUnitLayoutDefinition`, `UBattleCameraPreset`과 적 Visual 배열을 참조한다. Stage는 구조물·바닥·조명을 포함하는 기존 `UWorld`이며 별도 Stage 클래스는 없다.
+- SlotLayout은 `SlotId`별 기준 위치만, UnitLayout은 같은 ID의 추가 위치·회전·크기를 저장한다. 맵 월드 좌표/cm 기준으로 `UnitRelative * TranslationOnlySlot`을 합성한다. 유닛 내부 파츠 Transform은 기존 `UUnitVisualDefinition`이 소유한다. 점유 슬롯 누락·중복·무효값에 대체값을 넣지 않는다.
+- `BuildEnemyParticipants`가 기존 적 입력 배열을 만들고, 실제 아군 입력·배열 순서에 따른 SlotId·Runtime 상태는 기존 구조를 사용한다. `UBattlePresentation::InitializeEncounter`는 모듈 배치만 읽고 기존 `Initialize`는 앵커를 읽는다. 요청 검사·View 생성·실패 정리는 내부 공용 경로를 사용한다.
+- `AttachCameraPreset`은 저장 카메라 위치·회전·렌즈를 적용한다. `ABattleCameraActor`는 원근 포커스 기준 폭만 계산하며 저장 pose를 재배치하지 않고, 복귀 시 저장 기본 구도를 사용한다. 기존 `AttachCamera` 자동 구도 경로는 유지한다.
+- `ABattleEncounterPreviewActor`는 EditorOnly native 카메라이며 Slot/Unit/Camera 편집 대상의 DataAsset 원본을 기즈모·Details에서 수정한다. 변경/Undo 이벤트로 파생 표시를 갱신하고, 임시 앵커와 기존 UnitView를 사용한다. 원본은 dirty 처리하고 디스크 저장은 UE Save가 맡는다. 프리뷰는 PIE 직전 정리하고 종료 뒤 복구하며 Cook/복제에서 제외한다.
+- 일반 속성 편집의 컴포넌트 재등록 때는 파생 핸들을 유지한다. Preview의 상속 BattleRotation은 읽기 전용이며 카메라 회전은 Actor Transform/CameraPreset에서 편집한다. EditTarget·EditingAsset은 제거했고, 소유 Slot 핸들→SlotLayout, Unit 핸들→UnitLayout, PreviewActor/CameraComponent→CameraPreset으로 변경 객체를 자동 판정한다. 슬롯은 항상 표시하고 원본 DataAsset 직접 편집도 감지한다. 2026-09-21 자동 판정 변경의 Editor 빌드·동작 확인은 아직 수행하지 않았다.
+- CameraComponent 편집 중 임시 컴포넌트 해제에도 에디터 변경 구독을 유지한다. 기존 FOV·ProjectionMode·OrthoWidth 처리에서 CameraPreset을 먼저 기록하고 Refresh가 그 값을 표시한다. 구독 해제는 실제 Destroyed/BeginDestroy에서 수행한다. 작업자가 Transform·Slot·Unit 정상 동작을 확인했고, 렌즈 알림 누락 수정 후 Editor 빌드·동작 확인은 남아 있다.
+- Details의 부위 컴포넌트 Transform은 UnitView의 실제 RuntimeParts 키로 VisualPartId를 찾아 VisualDefinition에 기록한다. 부위 Transform만 바뀌면 기존 Actor·Component를 유지하고 공유 외형의 상대 Transform을 다음 에디터 Tick에 적용한다. 배치·외형 구조 변경의 Refresh와 Unit·Camera 이동 후 화면 다시 그리기도 속성 알림이 끝난 다음 Tick에 처리한다. 표시 적용에서는 원본을 다시 수정하지 않는다.
+- 에디터 의존성 `UnrealEd`는 editor 빌드에만 추가했다. 실행용 별도 StageRoot·Subsystem·배치 Provider·전용 Editor Module은 없다.
+- PreviewActor의 Handle/Owner 이름 가림을 수정한 뒤 작업자가 Development Editor 빌드 성공을 보고했고 신규 native 클래스5개 반영도 조회했다.
+- `/Game/DataAssets/Encounter/DA_Encounter_Stage2`, `/Game/DataAssets/Layout/DA_SlotLayout_Stage2`, `DA_UnitLayout_Stage2`, `/Game/DataAssets/Camera/DA_CameraPreset_Stage2`를 생성·저장했다. Stage2에 `BattleEncounterPreviewActor_0`을 배치하고 기존4 앵커의 위치/회전/크기, 아군 돌쇠/무사와 적 장산범2개 외형을 연결했다. 기존 앵커와 Stage1 맵은 보존했다.
+- 카메라는 실제 Play 설정1280×720과 HUD0.3으로 Frame All Units를 적용했다. Perspective/FOV50/회전(-20,-50,0), 위치 약(-1610.633,1929.816,822.904)를 CameraPreset에 저장했다. 네 자산·Stage2·Debug BP 총 여섯 패키지 Save와 dirty=false, 변경 필드·참조·BP 핀을 재조회했다.
+- Debug BP의 P18 참가자 입력, P20 모듈 View 생성, P22 초기 선택 후 저장 카메라 연결 분기를 편집·저장했다. 한글 DSL 도구 제한으로 개별 노드 도구를 사용했고 에이전트의 별도 Compile은 없었다. 작업자의 BP Compile·Save 완료 확인 뒤 2026-09-21 Stage2 `BP_EquipmentStateDebug_C_0.stageEncounter`만 DA_Encounter_Stage2로 지정했다. 맵 Save·참조 재조회·dirty=false, CDO None 유지와 Stage1 무변경을 확인했다. 런타임 참조 연결까지 끝났으며 PIE·Undo/화면 동작의 수동 확인은 남아 있다. 정확한 저장값·핀 근거·수동 절차는 [설계 및 인계 문서](Docs/Design/TAL-Modular-Encounter-Preview.md)에 있다.
+
 ## Stage2 원근 구도와 피해 숫자 (2026-09-18)
 
 - `ABattleCameraActor`는 기존 직교 기본값을 유지하며 Perspective일 때 View Bounds 8개 꼭짓점의 깊이·수평 FOV·화면비·하단 HUD 영역으로 필요한 거리를 계산한다. 기존 포커스·복귀 위치 보간을 재사용한다. 화면비는 기존처럼 초기화 시 읽는다.

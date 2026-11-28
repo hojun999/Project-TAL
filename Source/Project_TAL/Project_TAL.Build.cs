@@ -28,11 +28,13 @@ public class Project_TAL : ModuleRules
 		if (Target.bBuildEditor)
 		{
 			PrivateDependencyModuleNames.Add("ImageCore");
+			PrivateDependencyModuleNames.Add("UnrealEd");
 		}
 
 		PublicIncludePaths.AddRange(new string[] {
 			"Project_TAL",
 			"Project_TAL/Battle",
+			"Project_TAL/Battle/Runtime",
 			"Project_TAL/Battle/Runtime",
             "Project_TAL/Battle/Parts",
             "Project_TAL/Battle/Turns",
