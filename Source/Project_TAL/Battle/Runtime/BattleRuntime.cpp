@@ -1737,6 +1737,10 @@ bool UBattleRuntime::ExecuteSkillInternal(const FSkillExecutionRequest& Request,
 			verify(ApplySecondaryDamage(Request.TargetUnitInstanceId, Planned.DispersionAllocations, SecondaryResults));
 			OutResult.SecondaryResults.Append(SecondaryResults);
 		}
+		else if (TargetResult.Outcome == ESkillTargetOutcome::Miss)
+		{
+			OnDamageReported.Broadcast(TargetResult.TargetUnitInstanceId, TargetResult.TargetPartId, 0, EBattleDamageKind::Miss);
+		}
 		OutResult.Stages.Append(TargetResult.Stages);
 	}
 	RandomStream = Context.RandomAfterExecution;

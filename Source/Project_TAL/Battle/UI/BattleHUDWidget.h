@@ -36,6 +36,7 @@ public:
 	void ShutdownWorldInput();
 
 	void AddDamageNumber(FGuid UnitInstanceId, FName PartId, const FVector& WorldLocation, int32 Amount, bool bSmall);
+	void AddFloatingText(FGuid UnitInstanceId, FName PartId, const FVector& WorldLocation, const FString& Text, bool bSmall);
 
 	UPROPERTY(BlueprintAssignable) FOnHUDUnitSelected OnUnitSelected;
 	UPROPERTY(BlueprintAssignable) FOnHUDPartSelected OnPartSelected;
@@ -95,5 +96,6 @@ private:
 	void UpdatePointerHighlight();
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FBattleHUDSelectionTest;
+	friend class FBattlePresentationTest;
 #endif
 };

@@ -435,8 +435,13 @@ void UBattlePresentation::HandleDamageReported(const FGuid UnitInstanceId, const
 {
 	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
 	FVector Location;
-	if (!bReady || bShuttingDown || Amount <= 0 || !DamageHUD.IsValid() || !IsValid(View)
-		|| !View->GetGameplayPartDamageLocation(PartId, Location)) return;
+	if (!bReady || bShuttingDown || (Amount <= 0 && Kind != EBattleDamageKind::Miss) || !DamageHUD.IsValid()
+		|| !IsValid(View) || !View->GetGameplayPartDamageLocation(PartId, Location)) return;
+	if (Kind == EBattleDamageKind::Miss)
+	{
+		DamageHUD->AddFloatingText(UnitInstanceId, PartId, Location, TEXT("Miss"), false);
+		return;
+	}
 	const bool bSmall = Kind == EBattleDamageKind::Connected || Kind == EBattleDamageKind::DisabledDispersion
 		|| Kind == EBattleDamageKind::DamagedDispersion;
 	DamageHUD->AddDamageNumber(UnitInstanceId, PartId, Location, Amount, bSmall);
@@ -596,6 +601,7 @@ void UBattlePresentation::Shutdown()
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Battle/Skills/SkillDefinition.h"
 #include "Equipment/PartyEquipmentState.h"
 #include "Misc/AutomationTest.h"
 #include "PaperFlipbook.h"
@@ -708,6 +714,55 @@ bool FBattlePresentationTest::RunTest(const FString& Parameters)
 	FBattleUnitRuntime BeforePresentation;
 	TestTrue(TEXT("Presentation 전 Runtime 복사"), TestRuntime->GetUnitRuntime(AllyOneId, BeforePresentation));
 
+	// 최소 명중률 5% 때문에 회피가 나올 때까지 시드를 바꾼다.
+	UUnitDefinition* MissAttacker = MakePresentationUnit(EDeathConditionType::TotalHPDepleted);
+	MissAttacker->Speed = 100.0f;
+	MissAttacker->bUsesActionPoints = true;
+	MissAttacker->MaxActionPoints = 10;
+	MissAttacker->InitialActionPoints = 10;
+	MissAttacker->Accuracy = 0.0f;
+	UUnitDefinition* MissTarget = MakePresentationUnit(EDeathConditionType::TotalHPDepleted);
+	MissTarget->EvasionRate = 1000.0f;
+	USkillDefinition* MissSkill = NewObject<USkillDefinition>();
+	MissSkill->SkillId = TEXT("P20MissSkill");
+	MissSkill->DisplayName = FText::FromString(TEXT("P20 Miss Skill"));
+	MissSkill->AttackType = EAttackType::Slash;
+	MissSkill->BaseDamage = 5.0f;
+	MissSkill->UsageParts.PartIds.Add(TEXT("core"));
+	MissSkill->ActionPointCost = 1;
+	MissSkill->bAlwaysHits = false;
+	const FGuid MissTargetCharacterId = FGuid::NewGuid();
+	TestTrue(TEXT("회피 대상 등록"), Party->RegisterCharacter(MissTargetCharacterId, MissTarget));
+	FBattleParticipantInput MissTargetInput;
+	MissTargetInput.Definition = MissTarget;
+	MissTargetInput.PartyEquipmentState = Party;
+	MissTargetInput.CharacterId = MissTargetCharacterId;
+	FBattleParticipantInput MissAttackerInput;
+	MissAttackerInput.Definition = MissAttacker;
+	bool bMissed = false;
+	TArray<TPair<int32, EBattleDamageKind>> MissReports;
+	for (int32 Seed = 0; Seed < 50 && !bMissed; ++Seed)
+	{
+		UBattleRuntime* MissRuntime = NewObject<UBattleRuntime>();
+		FSkillExecutionRequest MissRequest;
+		if (!MissRuntime->StartBattle({MissTargetInput}, {MissAttackerInput}, Seed)
+			|| !MissRuntime->BeginCurrentActivation(MissRequest.UnitInstanceId, MissRequest.ExpectedRoundNumber)) break;
+		MissReports.Reset();
+		MissRuntime->OnDamageReported.AddLambda([&MissReports](FGuid, FName, const int32 Amount, const EBattleDamageKind Kind)
+		{
+			MissReports.Emplace(Amount, Kind);
+		});
+		MissRequest.Skill = MissSkill;
+		MissRequest.TargetUnitInstanceId = MissRuntime->GetAllies()[0].UnitInstanceId;
+		MissRequest.TargetPartId = TEXT("core");
+		FSkillExecutionResult MissResult;
+		if (!MissRuntime->ExecuteSkill(MissRequest, MissResult)) break;
+		bMissed = MissResult.DirectResults.Num() == 1 && MissResult.DirectResults[0].Outcome == ESkillTargetOutcome::Miss;
+	}
+	TestTrue(TEXT("회피 실행"), bMissed);
+	TestTrue(TEXT("회피 시 Miss 신호 1회, 피해 0"), MissReports.Num() == 1 && MissReports[0].Key == 0
+		&& MissReports[0].Value == EBattleDamageKind::Miss);
+
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
 	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
 	WorldContext.SetCurrentWorld(World);
@@ -733,6 +788,13 @@ bool FBattlePresentationTest::RunTest(const FString& Parameters)
 	AddPresentationAnchor(World, EBattleSide::Enemy, 1);
 	TestTrue(TEXT("4개 View Ready"), Presentation->Initialize(World, TestRuntime, Requests, InitResult)
 		&& Presentation->IsReady());
+	UBattleHUDWidget* DamageHUD = NewObject<UBattleHUDWidget>();
+	Presentation->SetDamageHUD(DamageHUD);
+	TestRuntime->OnDamageReported.Broadcast(EnemyIds[0], TEXT("core"), 0, EBattleDamageKind::Miss);
+	TestTrue(TEXT("회피 시 큰 Miss 글자"), DamageHUD->DamageNumbers.Num() == 1
+		&& DamageHUD->DamageNumbers[0].Text == TEXT("Miss") && !DamageHUD->DamageNumbers[0].bSmall);
+	TestRuntime->OnDamageReported.Broadcast(EnemyIds[0], TEXT("core"), 0, EBattleDamageKind::Direct);
+	TestEqual(TEXT("피해 0 숫자는 계속 무시"), DamageHUD->DamageNumbers.Num(), 1);
 	ABattleUnitViewActor* EnemyOneView = Presentation->GetUnitView(EnemyIds[0]);
 	ABattleUnitViewActor* EnemyTwoView = Presentation->GetUnitView(EnemyIds[1]);
 	ABattleUnitViewActor* AllyTwoView = Presentation->GetUnitView(AllyTwoId);

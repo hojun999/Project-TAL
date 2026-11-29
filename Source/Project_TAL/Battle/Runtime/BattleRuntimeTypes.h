@@ -15,7 +15,8 @@ enum class EBattleDamageKind : uint8
 	DisabledDispersion,
 	DamagedDispersion,
 	Bleeding,
-	Severing
+	Severing,
+	Miss
 };
 
 USTRUCT(BlueprintType)

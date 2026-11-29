@@ -244,7 +244,13 @@ void UBattleHUDWidget::NativeDestruct()
 void UBattleHUDWidget::AddDamageNumber(const FGuid UnitInstanceId, const FName PartId,
 	const FVector& WorldLocation, const int32 Amount, const bool bSmall)
 {
-	if (Amount <= 0 || WorldLocation.ContainsNaN()) return;
+	if (Amount > 0) AddFloatingText(UnitInstanceId, PartId, WorldLocation, FString::FromInt(Amount), bSmall);
+}
+
+void UBattleHUDWidget::AddFloatingText(const FGuid UnitInstanceId, const FName PartId,
+	const FVector& WorldLocation, const FString& Text, const bool bSmall)
+{
+	if (Text.IsEmpty() || WorldLocation.ContainsNaN()) return;
 	for (FDamageNumber& Number : DamageNumbers)
 	{
 		if (Number.UnitInstanceId == UnitInstanceId && Number.PartId == PartId)
@@ -256,7 +262,7 @@ void UBattleHUDWidget::AddDamageNumber(const FGuid UnitInstanceId, const FName P
 	Number.UnitInstanceId = UnitInstanceId;
 	Number.PartId = PartId;
 	Number.WorldLocation = WorldLocation;
-	Number.Text = FString::FromInt(Amount);
+	Number.Text = Text;
 	Number.bSmall = bSmall;
 }
 
