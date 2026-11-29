@@ -136,6 +136,7 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 
 | 테스트 | 위치 |
 | --- | --- |
+| `ProjectTAL.P01.BattleRuntimeDataBoundary` | `Battle/Runtime/BattleRuntimeTypes.cpp` (복수 유닛 독립·Definition/Stage/Runtime 경계·Snapshot 중립값·종료 반환과 복원) |
 | `ProjectTAL.P10.PartStateResolver` | `Battle/Parts/PartStateResolver.cpp` (부위·피해·상태이상·AI·Snapshot 회귀 포함) |
 | `ProjectTAL.P15.EquipmentDefinition`, `ProjectTAL.P16.PartyEquipmentState` | `Equipment/EquipmentDefinition.cpp` |
 | `ProjectTAL.P19.UnitView` | `Battle/View/BattleUnitViewActor.cpp` |
