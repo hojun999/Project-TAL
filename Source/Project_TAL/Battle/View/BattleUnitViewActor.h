@@ -50,6 +50,12 @@ public:
 	bool GetUnitFocusTransform(FTransform& OutWorldTransform) const;
 
 	bool TraceGameplayPart(const FVector& Start, const FVector& End, FName& OutPartId, double& OutDistance) const;
+	bool GetGameplayPartDamageLocation(FName GameplayPartId, FVector& OutLocation) const;
+
+#if WITH_EDITOR
+	FName FindPreviewVisualPartId(const USceneComponent* Component) const;
+	void ApplyPreviewPartTransforms();
+#endif
 
 	FOnUnitVisualPlaybackFinished OnPlaybackFinished;
 

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Camera/CameraActor.h"
+#include "BattleCameraPreset.h"
 #include "BattleCameraActor.generated.h"
 
 UCLASS(Blueprintable)
@@ -20,11 +21,15 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Battle Camera", meta = (ClampMin = "0")) float ReturnSeconds = 0.25f;
 
 	bool InitializeFraming(const FBox& Bounds, float AspectRatio, float HUDHeightFraction);
+	bool InitializeSavedCamera(const FBattleCameraState& State, const FBox& Bounds, float AspectRatio, float HUDHeightFraction);
+	FBattleCameraState CaptureCamera() const;
+	void ApplyCamera(const FBattleCameraState& State);
 	void Focus(const FVector& UnitFocus, const FVector& PartFocus, const FBox& UnitBounds);
 	UFUNCTION(BlueprintCallable, Category = "Battle Camera") void ReturnToDefault();
 	virtual void Tick(float DeltaSeconds) override;
 private:
 	bool bInitialized = false;
+	FBattleCameraState DefaultCamera;
 	float Aspect = 1.0f;
 	float HUDHeight = 0.0f;
 	FVector DefaultLocation, StartLocation, TargetLocation;

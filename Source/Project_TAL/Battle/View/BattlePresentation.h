@@ -11,6 +11,9 @@
 class ABattleUnitViewActor;
 class ABattleCameraActor;
 class UBattleRuntime;
+class UBattleHUDWidget;
+class UBattleEncounterDefinition;
+class UBattleCameraPreset;
 
 UCLASS(BlueprintType)
 class PROJECT_TAL_API UBattlePresentation : public UObject
@@ -21,6 +24,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation", meta = (WorldContext = "WorldContextObject"))
 	bool Initialize(UObject* WorldContextObject, UBattleRuntime* InRuntime,
 		const TArray<FBattleUnitViewSpawnRequest>& SpawnRequests, FBattlePresentationInitResult& OutResult);
+	UFUNCTION(BlueprintCallable, Category = "Battle Presentation", meta = (WorldContext = "WorldContextObject"))
+	bool InitializeEncounter(UObject* WorldContextObject, UBattleRuntime* InRuntime,
+		const TArray<FBattleUnitViewSpawnRequest>& SpawnRequests, UBattleEncounterDefinition* Encounter,
+		FBattlePresentationInitResult& OutResult);
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	void Shutdown();
@@ -39,6 +46,8 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	bool AttachCamera(ABattleCameraActor* InCamera, float AspectRatio, float HUDHeightFraction);
+	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
+	bool AttachCameraPreset(ABattleCameraActor* InCamera, UBattleCameraPreset* Preset, float AspectRatio, float HUDHeightFraction);
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	void FocusSelection(const FBattleTargetSelection& Selection);
@@ -47,8 +56,12 @@ public:
 	void HighlightSelection(const FBattleTargetSelection& Selection);
 
 	bool TraceEnemyPart(const FVector& Start, const FVector& End, FBattleTargetSelection& OutSelection) const;
+	void SetDamageHUD(UBattleHUDWidget* InHUD);
 
 private:
+	bool InitializeInternal(UObject* WorldContextObject, UBattleRuntime* InRuntime,
+		const TArray<FBattleUnitViewSpawnRequest>& SpawnRequests, const UBattleEncounterDefinition* Encounter,
+		FBattlePresentationInitResult& OutResult);
 	UPROPERTY(Transient)
 	TObjectPtr<UBattleRuntime> Runtime;
 
@@ -56,6 +69,8 @@ private:
 	TMap<FGuid, FDelegateHandle> PendingDeaths;
 	FDelegateHandle ActionPreparedHandle;
 	FDelegateHandle HitHandle;
+	FDelegateHandle DamageHandle;
+	TWeakObjectPtr<UBattleHUDWidget> DamageHUD;
 	FDelegateHandle PartStateHandle;
 	FDelegateHandle DeathHandle;
 	FDelegateHandle BattleEndedHandle;
@@ -75,6 +90,7 @@ private:
 	void UnbindRuntime();
 	void HandleActionPrepared(FGuid UnitInstanceId, FGuid TargetUnitInstanceId, FName TargetPartId);
 	void HandleUnitHit(FGuid UnitInstanceId, FName PartId);
+	void HandleDamageReported(FGuid UnitInstanceId, FName PartId, int32 Amount, EBattleDamageKind Kind);
 	void HandlePartStateChanged(FGuid UnitInstanceId, FName PartId, EPartState State);
 	void HandleUnitDied(FGuid UnitInstanceId);
 	void HandleBattleEnded(EBattleResult Result);

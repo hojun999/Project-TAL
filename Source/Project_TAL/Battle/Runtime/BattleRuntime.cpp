@@ -15,6 +15,7 @@ struct FPlannedDirectTarget
 	bool bAccumulatesDamageType = false;
 	int32 TypeAccumulationAfterDamage = 0;
 	TArray<FSecondaryDamageAllocation> SecondaryAllocations;
+	TArray<FSecondaryDamageAllocation> DispersionAllocations;
 };
 
 // 동기 호출에만 존재한다. 실제 전투 상태나 난수 원본을 소유하지 않는다.
@@ -990,6 +991,10 @@ void UBattleRuntime::ApplyDirectDamage(const FDirectDamageResult& Damage, const 
 	const FPartRuntime* Part = Unit ? Unit->FindPart(Damage.TargetPartId) : nullptr;
 	check(Part);
 	const int32 PartHPBeforeDirectDamage = Part->CurrentHP;
+	if (Damage.FinalDamage > 0)
+	{
+		OnDamageReported.Broadcast(Damage.TargetUnitInstanceId, Damage.TargetPartId, Damage.FinalDamage, EBattleDamageKind::Direct);
+	}
 	OnUnitHit.Broadcast(Damage.TargetUnitInstanceId, Damage.TargetPartId);
 	verify(ChangePartHP(Damage.TargetUnitInstanceId, Damage.TargetPartId, -Damage.FinalDamage));
 	verify(ChangeTotalHP(Damage.TargetUnitInstanceId, -Damage.FinalDamage));
@@ -1076,6 +1081,10 @@ int32 UBattleRuntime::ApplySevering(const FGuid& UnitInstanceId, const FName Par
 	check(Part);
 
 	const int32 RemainingHP = Part->CurrentHP;
+	if (RemainingHP > 0)
+	{
+		OnDamageReported.Broadcast(UnitInstanceId, PartId, RemainingHP, EBattleDamageKind::Severing);
+	}
 	verify(SetPartState(UnitInstanceId, PartId, EPartState::Severed));
 	if (RemainingHP > 0)
 	{
@@ -1126,6 +1135,10 @@ void UBattleRuntime::ApplyBleedingAtActivationStart(const FGuid& UnitInstanceId)
 		const FPartDefinition* Source = Unit->Definition->FindPartDefinition(Bleed.SourcePartId);
 		check(Source);
 		const int32 Damage = static_cast<int32>((static_cast<int64>(Source->MaxHP) * 3 + 99) / 100);
+		if (Damage > 0 && Unit->CurrentTotalHP > 0)
+		{
+			OnDamageReported.Broadcast(UnitInstanceId, Bleed.SourcePartId, Damage, EBattleDamageKind::Bleeding);
+		}
 		verify(ChangeTotalHP(UnitInstanceId, -Damage));
 	}
 }
@@ -1188,6 +1201,10 @@ bool UBattleRuntime::ApplySecondaryDamage(const FGuid& UnitInstanceId,
 		DamageResult.AppliedDamage = FMath::Min(DamageResult.AllocatedDamage, Part->CurrentHP);
 		if (DamageResult.AppliedDamage > 0)
 		{
+			const EBattleDamageKind Kind = Allocation.DamageType == ESecondaryDamageType::Connected
+				? EBattleDamageKind::Connected : Allocation.DamageType == ESecondaryDamageType::DisabledDispersion
+				? EBattleDamageKind::DisabledDispersion : EBattleDamageKind::DamagedDispersion;
+			OnDamageReported.Broadcast(UnitInstanceId, Allocation.ReceiverPartId, DamageResult.AppliedDamage, Kind);
 			OnUnitHit.Broadcast(UnitInstanceId, Allocation.ReceiverPartId);
 			verify(ChangePartHP(UnitInstanceId, Allocation.ReceiverPartId, -DamageResult.AppliedDamage));
 			verify(ChangeTotalHP(UnitInstanceId, -DamageResult.AppliedDamage));
@@ -1556,6 +1573,7 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 				TargetResult.Stages.Add(ESkillExecutionStage::StatusEffectCalculated);
 				continue;
 			}
+			const EPartState StateBeforeHit = Part->State;
 			TargetResult.DirectDamageResult = Damage;
 			Preview->ApplyDirectDamage(Damage, Planned.bAccumulatesDamageType,
 				Planned.TypeAccumulationAfterDamage, TargetResult.PartStateTransitionResult);
@@ -1592,16 +1610,24 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 			}
 			Preview->ApplyStatusEffects(Request.TargetUnitInstanceId, TargetResult.StatusEffectResults);
 			TargetResult.Stages.Add(ESkillExecutionStage::StatusEffectCalculated);
-			if (OutContext.TargetMode == ESkillTargetMode::Connected
-				&& Target->FindPart(Request.TargetPartId)->State != EPartState::Severed)
+			// 같은 수신 부위도 Connected와 상태 분산을 별도 배열로 순서대로 정산한다.
+			for (const bool bDispersion : {false, true})
 			{
-				const FPartDefinition* Origin = Target->Definition->FindPartDefinition(Request.TargetPartId);
+				if (Target->FindPart(PartId)->State == EPartState::Severed
+					|| (bDispersion ? StateBeforeHit != EPartState::Disabled && StateBeforeHit != EPartState::Damaged
+						: OutContext.TargetMode != ESkillTargetMode::Connected))
+				{
+					continue;
+				}
 				FSecondaryDamageInput SecondaryInput;
-				SecondaryInput.StartingPartId = Request.TargetPartId;
+				SecondaryInput.StartingPartId = PartId;
 				SecondaryInput.FinalDirectDamage = TargetResult.DirectDamageResult.FinalDamage;
-				SecondaryInput.ConnectionCoefficient = Origin->ConnectionCoefficient;
-				SecondaryInput.DamageType = ESecondaryDamageType::Connected;
-				for (const FName ReceiverPartId : Origin->ConnectedPartIds)
+				SecondaryInput.ConnectionCoefficient = bDispersion
+					? (StateBeforeHit == EPartState::Damaged ? 0.75 : 0.2) : Definition->ConnectionCoefficient;
+				SecondaryInput.DamageType = bDispersion
+					? (StateBeforeHit == EPartState::Damaged ? ESecondaryDamageType::DamagedDispersion
+						: ESecondaryDamageType::DisabledDispersion) : ESecondaryDamageType::Connected;
+				for (const FName ReceiverPartId : Definition->ConnectedPartIds)
 				{
 					const FPartRuntime* ReceiverPart = Target->FindPart(ReceiverPartId);
 					if (ReceiverPart && ReceiverPart->State != EPartState::Severed)
@@ -1610,10 +1636,12 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 					}
 				}
 				SecondaryInput.ReceiverPartIds.Sort(FNameLexicalLess());
+				TArray<FSecondaryDamageAllocation>& Allocations = bDispersion
+					? Planned.DispersionAllocations : Planned.SecondaryAllocations;
 				TArray<FSecondaryDamageResult> SecondaryResults;
-				if (!FBattleDamageCalculator::CalculateSecondaryDamage(SecondaryInput, Planned.SecondaryAllocations)
+				if (!FBattleDamageCalculator::CalculateSecondaryDamage(SecondaryInput, Allocations)
 					|| !Preview->ApplySecondaryDamage(Request.TargetUnitInstanceId,
-						Planned.SecondaryAllocations, SecondaryResults))
+						Allocations, SecondaryResults))
 				{
 					return ESkillExecutionFailure::InvalidRequest;
 				}
@@ -1706,6 +1734,12 @@ bool UBattleRuntime::ExecuteSkillInternal(const FSkillExecutionRequest& Request,
 			TArray<FSecondaryDamageResult> SecondaryResults;
 			verify(ApplySecondaryDamage(Request.TargetUnitInstanceId, Planned.SecondaryAllocations, SecondaryResults));
 			OutResult.SecondaryResults.Append(SecondaryResults);
+			verify(ApplySecondaryDamage(Request.TargetUnitInstanceId, Planned.DispersionAllocations, SecondaryResults));
+			OutResult.SecondaryResults.Append(SecondaryResults);
+		}
+		else if (TargetResult.Outcome == ESkillTargetOutcome::Miss)
+		{
+			OnDamageReported.Broadcast(TargetResult.TargetUnitInstanceId, TargetResult.TargetPartId, 0, EBattleDamageKind::Miss);
 		}
 		OutResult.Stages.Append(TargetResult.Stages);
 	}
