@@ -90,6 +90,7 @@ private:
 	void SelectAttack(FName SkillId);
 	void ConfirmAttack();
 	void SelectWorldPart();
+	void MoveSelectedPart(FKey Key);
 	bool CanUseWorldInput() const;
 	bool IsPointerOverBattleWorld() const;
 	bool FindPointerPart(struct FBattleTargetSelection& Selection) const;

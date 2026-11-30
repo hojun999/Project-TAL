@@ -99,6 +99,21 @@ TArray<FString> UUnitDefinition::GetPartIdOptions() const
 	return Options;
 }
 
+bool UUnitDefinition::MovePartInSelectionLayers(TArray<FPartSelectionLayer>& Layers, const FName PartId, const int32 Layer, const int32 Index)
+{
+	if (PartId.IsNone() || Layer < 0 || Layer > Layers.Num()) return false;
+	TArray<FPartSelectionLayer> Result = Layers;
+	for (FPartSelectionLayer& Row : Result) Row.PartIds.Remove(PartId);
+	if (Layer == Result.Num()) Result.AddDefaulted();
+	TArray<FName>& Target = Result[Layer].PartIds;
+	Target.Insert(PartId, FMath::Clamp(Index, 0, Target.Num()));
+	Result.RemoveAll([](const FPartSelectionLayer& Row) { return Row.PartIds.IsEmpty(); });
+	bool bChanged = Result.Num() != Layers.Num();
+	for (int32 Row = 0; !bChanged && Row < Result.Num(); ++Row) bChanged = Result[Row].PartIds != Layers[Row].PartIds;
+	if (bChanged) Layers = MoveTemp(Result);
+	return bChanged;
+}
+
 bool UUnitDefinition::ValidateDefinition(FString& OutError) const
 {
 	OutError.Reset();
@@ -202,6 +217,31 @@ bool UUnitDefinition::ValidateDefinition(FString& OutError) const
 	{
 		return Fail(FString::Printf(TEXT("InitialTargetPartId=%s must reference an existing Part (None only when Parts is empty)."),
 			*InitialTargetPartId.ToString()));
+	}
+	if (!PartSelectionLayers.IsEmpty())
+	{
+		TSet<FName> LayeredIds;
+		for (int32 Row = 0; Row < PartSelectionLayers.Num(); ++Row)
+		{
+			const TArray<FName>& RowIds = PartSelectionLayers[Row].PartIds;
+			if (RowIds.IsEmpty())
+			{
+				return Fail(FString::Printf(TEXT("PartSelectionLayers[%d] is empty."), Row));
+			}
+			for (const FName Id : RowIds)
+			{
+				if (!PartIds.Contains(Id) || LayeredIds.Contains(Id))
+				{
+					return Fail(FString::Printf(TEXT("PartSelectionLayers[%d] PartId=%s: None, missing or duplicated."),
+						Row, *Id.ToString()));
+				}
+				LayeredIds.Add(Id);
+			}
+		}
+		if (LayeredIds.Num() != PartIds.Num())
+		{
+			return Fail(TEXT("PartSelectionLayers must contain every Part exactly once."));
+		}
 	}
 
 	TSet<FName> VisualIds;
