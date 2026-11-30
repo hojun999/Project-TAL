@@ -139,6 +139,7 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 | `ProjectTAL.P01.BattleRuntimeDataBoundary` | `Battle/Runtime/BattleRuntimeTypes.cpp` (복수 유닛 독립·Definition/Stage/Runtime 경계·Snapshot 중립값·종료 반환과 복원) |
 | `ProjectTAL.P02.BattleSessionFlow` | `Battle/Runtime/BattleRuntime.cpp` (패배·승리·동시 전멸 Invalid·종료 멱등성·종료 후 행동 차단·유닛별 사망 조건) |
 | `ProjectTAL.P03.BattleSlotPlacement` | `Battle/View/BattlePresentation.cpp` (1vs1~4vs4 진영별 SlotId 순번·중복 없음·없는 GUID 조회 실패·사망 후 SlotId 불변·Anchor 위치와 SlotId 분리) |
+| `ProjectTAL.P05.RoundTurnOrder` | `Battle/Runtime/BattleRuntime.cpp` (고정 Seed 3라운드 재계산·재현성·Roll 1~8과 최종 속도·라운드당 생존 유닛 한 번씩·미행동/행동함/진행 중 유닛 사망 제거와 위치 보정·Seed 1~200 동률 규칙·라운드 조회 복사본 경계) |
 | `ProjectTAL.P10.PartStateResolver` | `Battle/Parts/PartStateResolver.cpp` (부위·피해·상태이상·AI·Snapshot 회귀 포함) |
 | `ProjectTAL.P15.EquipmentDefinition`, `ProjectTAL.P16.PartyEquipmentState` | `Equipment/EquipmentDefinition.cpp` |
 | `ProjectTAL.P19.UnitView` | `Battle/View/BattleUnitViewActor.cpp` |
