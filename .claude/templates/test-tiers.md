@@ -17,6 +17,7 @@ P는 우선순위(Priority)다. 숫자가 작을수록 핵심이다.
 
 ### P1 (P0 포함)
 - ProjectTAL.P01.BattleRuntimeDataBoundary
+- ProjectTAL.P02.BattleSessionFlow
 - ProjectTAL.P10.PartStateResolver
 - ProjectTAL.P15.EquipmentDefinition
 - ProjectTAL.P16.PartyEquipmentState

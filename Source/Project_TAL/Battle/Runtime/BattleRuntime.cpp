@@ -2004,3 +2004,243 @@ bool UBattleRuntime::BuildStageUnitState(const FGuid& UnitInstanceId, FStageUnit
 	OutStageState = MoveTemp(StageState);
 	return true;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleSessionFlowTest, "ProjectTAL.P02.BattleSessionFlow",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FBattleSessionFlowTest::RunTest(const FString& Parameters)
+{
+	const auto MakeUnit = [](const FName PartId, const int32 PartHP, const int32 TotalHP, const bool bUsesActionPoints)
+	{
+		UUnitDefinition* Unit = NewObject<UUnitDefinition>();
+		Unit->MaxTotalHP = TotalHP;
+		Unit->Speed = bUsesActionPoints ? 100.0f : 0.0f;
+		Unit->bUsesActionPoints = bUsesActionPoints;
+		Unit->MaxActionPoints = bUsesActionPoints ? 10 : 0;
+		Unit->InitialActionPoints = bUsesActionPoints ? 2 : 0;
+		FPartDefinition Part;
+		Part.PartId = PartId;
+		Part.DisplayName = FText::FromName(PartId);
+		Part.MaxHP = PartHP;
+		Unit->Parts.Add(Part);
+		Unit->InitialTargetPartId = PartId;
+		return Unit;
+	};
+	const FName BodyId(TEXT("Body"));
+	const FName HeadId(TEXT("Head"));
+	UUnitDefinition* AllyDefinition = MakeUnit(BodyId, 50, 100, true);
+	UUnitDefinition* EnemyDefinition = MakeUnit(HeadId, 30, 60, false);
+
+	// 아군 2명과 적 1마리로 새 전투를 시작한다. 실패하면 nullptr.
+	const auto StartTwoAlliesOneEnemy = [&](const TCHAR* Label) -> UBattleRuntime*
+	{
+		UBattleRuntime* Battle = NewObject<UBattleRuntime>();
+		UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>(Battle);
+		const FGuid AllyAId = FGuid::NewGuid();
+		const FGuid AllyBId = FGuid::NewGuid();
+		if (!Party->RegisterCharacter(AllyAId, AllyDefinition) || !Party->RegisterCharacter(AllyBId, AllyDefinition))
+		{
+			AddError(FString::Printf(TEXT("P02 %s: 아군 파티 등록 실패"), Label));
+			return nullptr;
+		}
+		const auto MakeAllyInput = [&](const FGuid CharacterId)
+		{
+			FBattleParticipantInput Input;
+			Input.Definition = AllyDefinition;
+			Input.PartyEquipmentState = Party;
+			Input.CharacterId = CharacterId;
+			return Input;
+		};
+		FBattleParticipantInput EnemyInput;
+		EnemyInput.Definition = EnemyDefinition;
+		if (!Battle->StartBattle({MakeAllyInput(AllyAId), MakeAllyInput(AllyBId)}, {EnemyInput}, 1))
+		{
+			AddError(FString::Printf(TEXT("P02 %s: 전투 시작 실패"), Label));
+			return nullptr;
+		}
+		return Battle;
+	};
+
+	// 모든 유닛의 전체 HP·AP·부위 HP를 한 배열로 모은다.
+	const auto CaptureValues = [](const UBattleRuntime* Battle)
+	{
+		TArray<int32> Values;
+		for (const TArray<FBattleUnitRuntime>* Units : {&Battle->GetAllies(), &Battle->GetEnemies()})
+		{
+			for (const FBattleUnitRuntime& Unit : *Units)
+			{
+				Values.Add(Unit.CurrentTotalHP);
+				Values.Add(Unit.CurrentActionPoints);
+				for (const FPartRuntime& Part : Unit.Parts)
+				{
+					Values.Add(Part.CurrentHP);
+				}
+			}
+		}
+		return Values;
+	};
+
+	// (1)(2) 아군 1명 사망은 계속, 아군 전멸은 Defeat
+	{
+		UBattleRuntime* Battle = StartTwoAlliesOneEnemy(TEXT("패배 전투"));
+		if (!Battle)
+		{
+			return false;
+		}
+		TArray<FGuid> AllyIds;
+		TArray<FGuid> EnemyIds;
+		Battle->GetUnitInstanceIds(EBattleSide::Ally, AllyIds);
+		Battle->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+		if (!TestEqual(TEXT("P02 아군 Runtime은 2개다"), AllyIds.Num(), 2)
+			|| !TestEqual(TEXT("P02 적 Runtime은 1개다"), EnemyIds.Num(), 1))
+		{
+			return false;
+		}
+		TestEqual(TEXT("P02 시작 직후 Phase는 InProgress다"), Battle->GetBattlePhase(), EBattlePhase::InProgress);
+
+		TestTrue(TEXT("P02 첫 아군 전체 HP를 0으로 만든다"), Battle->ChangeTotalHP(AllyIds[0], -1000));
+		TestTrue(TEXT("P02 첫 아군은 사망이다"), Battle->IsUnitDead(AllyIds[0]));
+		TestEqual(TEXT("P02 아군 1명 사망 후 결과는 None이다"), Battle->EvaluateBattleResult(), EBattleResult::None);
+		TestEqual(TEXT("P02 아군 1명 사망 후 Phase는 InProgress다"), Battle->GetBattlePhase(), EBattlePhase::InProgress);
+
+		TestTrue(TEXT("P02 남은 아군 전체 HP를 0으로 만든다"), Battle->ChangeTotalHP(AllyIds[1], -1000));
+		TestEqual(TEXT("P02 아군 전멸 후 결과는 Defeat다"), Battle->EvaluateBattleResult(), EBattleResult::Defeat);
+		TestEqual(TEXT("P02 아군 전멸 후 Phase는 Finished다"), Battle->GetBattlePhase(), EBattlePhase::Finished);
+
+		FBattleEndResult FirstEnd;
+		FBattleEndResult SecondEnd;
+		TestTrue(TEXT("P02 FinishBattle 첫 호출이 성공한다"), Battle->FinishBattle(FirstEnd));
+		TestTrue(TEXT("P02 FinishBattle 두 번째 호출이 성공한다"), Battle->FinishBattle(SecondEnd));
+		TestEqual(TEXT("P02 첫 종료 결과는 Defeat다"), FirstEnd.Result, EBattleResult::Defeat);
+		TestEqual(TEXT("P02 두 번째 종료 결과도 같다"), SecondEnd.Result, FirstEnd.Result);
+		TestEqual(TEXT("P02 아군 Stage 상태 수가 같다"), SecondEnd.AllyStates.Num(), FirstEnd.AllyStates.Num());
+		TestEqual(TEXT("P02 적 Stage 상태 수가 같다"), SecondEnd.EnemyStates.Num(), FirstEnd.EnemyStates.Num());
+		TestEqual(TEXT("P02 아군 Stage 상태는 2개다"), FirstEnd.AllyStates.Num(), 2);
+		TestEqual(TEXT("P02 적 Stage 상태는 1개다"), FirstEnd.EnemyStates.Num(), 1);
+		TestEqual(TEXT("P02 확정 후 재평가해도 Defeat다"), Battle->EvaluateBattleResult(), EBattleResult::Defeat);
+		TestEqual(TEXT("P02 확정 후 결과 조회도 Defeat다"), Battle->GetBattleResult(), EBattleResult::Defeat);
+
+		// (3) 종료 후 모든 변경·행동 요청 차단
+		const TArray<int32> BeforeValues = CaptureValues(Battle);
+		TestFalse(TEXT("P02 종료 후 전체 HP 변경은 실패한다"), Battle->ChangeTotalHP(EnemyIds[0], -10));
+		TestFalse(TEXT("P02 종료 후 부위 HP 변경은 실패한다"), Battle->ChangePartHP(EnemyIds[0], HeadId, -10));
+		TestFalse(TEXT("P02 종료 후 AP 변경은 실패한다"), Battle->ChangeActionPoints(AllyIds[0], 1));
+		TestFalse(TEXT("P02 종료 후 부위 상태 변경은 실패한다"),
+			Battle->SetPartState(EnemyIds[0], HeadId, EPartState::Damaged));
+		FGuid ActivatedId;
+		int32 ActivatedRound = 0;
+		TestFalse(TEXT("P02 종료 후 차례 시작은 실패한다"), Battle->BeginCurrentActivation(ActivatedId, ActivatedRound));
+
+		FBattleActionRequest WaitRequest;
+		WaitRequest.UnitInstanceId = AllyIds[0];
+		WaitRequest.ExpectedRoundNumber = 1;
+		WaitRequest.Type = EBattleActionType::Wait;
+		FActionCommitResult WaitResult;
+		TestFalse(TEXT("P02 종료 후 대기 행동은 실패한다"), Battle->ExecuteBasicAction(WaitRequest, WaitResult));
+		TestEqual(TEXT("P02 대기 실패 이유는 BattleUnavailable이다"), WaitResult.Failure,
+			EBattleActionFailure::BattleUnavailable);
+		TestEqual(TEXT("P02 종료 후 행동 가능 검사는 BattleUnavailable이다"), Battle->CanExecuteAction(WaitRequest),
+			EBattleActionFailure::BattleUnavailable);
+		FAIActionDecision Decision;
+		TestFalse(TEXT("P02 종료 후 적 행동은 실패한다"), Battle->RunEnemyActivation(EnemyIds[0], 1, Decision));
+		TestTrue(TEXT("P02 종료 후 차단 호출 전후 HP·부위 HP·AP가 같다"), CaptureValues(Battle) == BeforeValues);
+		TestEqual(TEXT("P02 차단 호출 후에도 Phase는 Finished다"), Battle->GetBattlePhase(), EBattlePhase::Finished);
+	}
+
+	// (4) 적 전멸은 Victory
+	{
+		UBattleRuntime* Battle = StartTwoAlliesOneEnemy(TEXT("승리 전투"));
+		if (!Battle)
+		{
+			return false;
+		}
+		TArray<FGuid> EnemyIds;
+		Battle->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+		TestTrue(TEXT("P02 적 전체 HP를 0으로 만든다"), EnemyIds.Num() == 1 && Battle->ChangeTotalHP(EnemyIds[0], -1000));
+		TestEqual(TEXT("P02 적 전멸 후 결과는 Victory다"), Battle->EvaluateBattleResult(), EBattleResult::Victory);
+		TestEqual(TEXT("P02 적 전멸 후 Phase는 Finished다"), Battle->GetBattlePhase(), EBattlePhase::Finished);
+	}
+
+	// (5) 실제 플레이에서는 생기지 않는 동시 전멸을 Invalid로 막는 방어 코드 검증
+	{
+		UBattleRuntime* Battle = StartTwoAlliesOneEnemy(TEXT("동시 전멸 전투"));
+		if (!Battle)
+		{
+			return false;
+		}
+		TArray<FGuid> AllIds;
+		TArray<FGuid> EnemyIds;
+		Battle->GetUnitInstanceIds(EBattleSide::Ally, AllIds);
+		Battle->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+		AllIds.Append(EnemyIds);
+		for (const FGuid& UnitId : AllIds)
+		{
+			TestTrue(TEXT("P02 직접 API로 유닛 전체 HP를 0으로 만든다"), Battle->ChangeTotalHP(UnitId, -1000));
+		}
+		TestEqual(TEXT("P02 양 진영 전멸 후 결과는 Invalid다"), Battle->EvaluateBattleResult(), EBattleResult::Invalid);
+		TestEqual(TEXT("P02 양 진영 전멸 후 Phase는 Finished다"), Battle->GetBattlePhase(), EBattlePhase::Finished);
+	}
+
+	// (6) 유닛별 사망 조건
+	{
+		const FName CoreId(TEXT("Core"));
+		const FName LeftId(TEXT("Left"));
+		const FName RightId(TEXT("Right"));
+		const auto MakeConditionUnit = [](const TOptional<EDeathConditionType> ConditionType,
+			const TArray<FName>& ConditionPartIds, const TArray<FName>& PartIds)
+		{
+			UUnitDefinition* Definition = NewObject<UUnitDefinition>();
+			Definition->MaxTotalHP = 100;
+			if (ConditionType.IsSet())
+			{
+				FDeathConditionDefinition& Condition = Definition->DeathConditions.AddDefaulted_GetRef();
+				Condition.Type = ConditionType.GetValue();
+				Condition.PartIds = ConditionPartIds;
+			}
+			FBattleUnitRuntime Unit;
+			Unit.Definition = Definition;
+			Unit.CurrentTotalHP = 100;
+			for (const FName PartId : PartIds)
+			{
+				FPartRuntime& Part = Unit.Parts.AddDefaulted_GetRef();
+				Part.PartId = PartId;
+				Part.CurrentHP = 10;
+			}
+			return Unit;
+		};
+		const auto FindPart = [](FBattleUnitRuntime& Unit, const FName PartId)
+		{
+			return Unit.Parts.FindByPredicate([PartId](const FPartRuntime& Part) { return Part.PartId == PartId; });
+		};
+
+		FBattleUnitRuntime NoCondition = MakeConditionUnit({}, {}, {CoreId});
+		FindPart(NoCondition, CoreId)->CurrentHP = 0;
+		TestFalse(TEXT("P02 조건 없음: 부위 HP 0이어도 전체 HP가 남으면 생존"), NoCondition.IsDead());
+		NoCondition.CurrentTotalHP = 0;
+		TestTrue(TEXT("P02 조건 없음: 전체 HP 0이면 사망"), NoCondition.IsDead());
+
+		FBattleUnitRuntime AnyPart = MakeConditionUnit(EDeathConditionType::AnyPartDepleted, {LeftId, RightId},
+			{LeftId, RightId});
+		TestFalse(TEXT("P02 AnyPartDepleted: 지정 부위 HP가 모두 남으면 생존"), AnyPart.IsDead());
+		FindPart(AnyPart, RightId)->CurrentHP = 0;
+		TestTrue(TEXT("P02 AnyPartDepleted: 지정 부위 하나가 0이면 사망"), AnyPart.IsDead());
+
+		FBattleUnitRuntime AllParts = MakeConditionUnit(EDeathConditionType::AllPartsDepleted, {LeftId, RightId},
+			{LeftId, RightId});
+		FindPart(AllParts, LeftId)->CurrentHP = 0;
+		TestFalse(TEXT("P02 AllPartsDepleted: 지정 부위 하나만 0이면 생존"), AllParts.IsDead());
+		FindPart(AllParts, RightId)->CurrentHP = 0;
+		TestTrue(TEXT("P02 AllPartsDepleted: 지정 부위 둘 다 0이면 사망"), AllParts.IsDead());
+
+		FBattleUnitRuntime DamagedCore = MakeConditionUnit(EDeathConditionType::AnyPartDepleted, {CoreId}, {CoreId});
+		FindPart(DamagedCore, CoreId)->State = EPartState::Damaged;
+		FindPart(DamagedCore, CoreId)->CurrentHP = 5;
+		TestFalse(TEXT("P02 핵심 부위가 손상 상태여도 HP가 남으면 생존"), DamagedCore.IsDead());
+	}
+
+	return true;
+}
+#endif
