@@ -305,7 +305,7 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 		FRandomStream Stream(MissSeed);
 		Stream.RandRange(1, 8);
 		Stream.RandRange(1, 8);
-		if (Stream.RandRange(1, 100) > 5)
+		if (Stream.RandRange(1, 1000) > 50)
 		{
 			break;
 		}
@@ -406,7 +406,7 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 		FRandomStream Probe(P12Seed);
 		Probe.RandRange(1, 8);
 		Probe.RandRange(1, 8);
-		if (Probe.RandRange(1, 100) <= 80)
+		if (Probe.RandRange(1, 1000) <= 800)
 		{
 			break;
 		}
@@ -550,7 +550,7 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 			if (Direct.Outcome == ESkillTargetOutcome::Hit)
 			{
 				++AttemptCount;
-				TestEqual(TEXT("P12 시도한 직접 대상만 난수 소비"), Direct.HitCheckResult.Roll, Expected.RandRange(1, 100));
+				TestEqual(TEXT("P12 시도한 직접 대상만 난수 소비"), Direct.HitCheckResult.Roll, Expected.RandRange(1, 1000));
 			}
 			else
 			{
@@ -624,7 +624,7 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	P12Expected.RandRange(1, 8);
 	for (const FSkillDirectTargetResult& Direct : P12Result.DirectResults)
 	{
-		TestEqual(TEXT("P12 조회와 거절은 원본 난수 유지"), Direct.HitCheckResult.Roll, P12Expected.RandRange(1, 100));
+		TestEqual(TEXT("P12 조회와 거절은 원본 난수 유지"), Direct.HitCheckResult.Roll, P12Expected.RandRange(1, 1000));
 		if (Direct.Outcome == ESkillTargetOutcome::Hit)
 		{
 			P12Expected.FRand();
@@ -662,7 +662,7 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	FRandomStream P13Expected(31);
 	P13Expected.RandRange(1, 8);
 	P13Expected.RandRange(1, 8);
-	TestEqual(TEXT("P13 타격 명중 난수 순서"), P13Result.HitCheckResult.Roll, P13Expected.RandRange(1, 100));
+	TestEqual(TEXT("P13 타격 명중 난수 순서"), P13Result.HitCheckResult.Roll, P13Expected.RandRange(1, 1000));
 	TestEqual(TEXT("P13 타격 상태 난수 순서"), P13Result.DirectResults[0].StatusEffectResults[0].FractureRoll, P13Expected.FRand());
 	FSkillExecutionRequest RejectedP13Request;
 	RejectedP13Request.Skill = P13Blunt;
@@ -689,7 +689,7 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("P13 참격 골절 교차 타입 차단"), P13Result.DirectResults[0].StatusEffectResults[0].bFractureRolled);
 	TestTrue(TEXT("P13 참격 출혈 난수"), P13Result.DirectResults[0].StatusEffectResults[0].bBleedingRolled);
 	TestTrue(TEXT("P13 참격 출혈 적용"), P13Result.DirectResults[0].StatusEffectResults[0].bBleedingApplied);
-	TestEqual(TEXT("P13 참격 명중 난수 순서"), P13Result.HitCheckResult.Roll, P13Expected.RandRange(1, 100));
+	TestEqual(TEXT("P13 참격 명중 난수 순서"), P13Result.HitCheckResult.Roll, P13Expected.RandRange(1, 1000));
 	TestEqual(TEXT("P13 참격 상태 난수 순서"), P13Result.DirectResults[0].StatusEffectResults[0].BleedingRoll, P13Expected.FRand());
 	TestTrue(TEXT("P13 타입별 상태 조회"), Runtime->GetUnitRuntime(EnemyId, UnitView));
 	TestEqual(TEXT("P13 동일 Source 출혈 하나"), UnitView.Bleeds.Num(), 1);
@@ -891,7 +891,7 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	Enemy->bUsesActionPoints = false;
 	Enemy->MaxActionPoints = 0;
 	Enemy->InitialActionPoints = 0;
-	Enemy->Accuracy = 100.0f;
+	Enemy->Accuracy = 150.0f;
 	USkillDefinition* MimicSkill = MakeSkill(RootId, EAttackType::Blunt, 999.0f);
 	MimicSkill->HitChanceModifier = 99.0f;
 	MimicSkill->bAlwaysHits = true;
@@ -972,9 +972,9 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	FRandomStream P14Expected(P14Seed);
 	P14Expected.RandRange(1, 8);
 	P14Expected.RandRange(1, 8);
-	P14Expected.RandRange(1, 100);
-	P14Expected.RandRange(1, 100);
-	P14Expected.RandRange(1, 100);
+	P14Expected.RandRange(1, 1000);
+	P14Expected.RandRange(1, 1000);
+	P14Expected.RandRange(1, 1000);
 	TestEqual(TEXT("P14 행동 난수 순서"), P14Decision.ActionRoll, P14Expected.RandRange(1, 20));
 	TestEqual(TEXT("P14 기록 난수 순서"), P14Decision.MimicRecordRoll, P14Expected.RandRange(0, 0));
 	TestEqual(TEXT("P14 유닛 난수 순서"), P14Decision.TargetUnitRoll, P14Expected.RandRange(0, 0));
@@ -982,7 +982,7 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 	if (!P14Decision.SkillResult.DirectResults.IsEmpty())
 	{
 		TestEqual(TEXT("P14 선택 뒤 기존 명중 난수"),
-			P14Decision.SkillResult.DirectResults[0].HitCheckResult.Roll, P14Expected.RandRange(1, 100));
+			P14Decision.SkillResult.DirectResults[0].HitCheckResult.Roll, P14Expected.RandRange(1, 1000));
 	}
 	Runtime = StartRuntime(Ally, Enemy, P14Seed, AllyId, EnemyId);
 	if (!TestNotNull(TEXT("P14 새 전투 시작"), Runtime))
@@ -1336,7 +1336,7 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 		const FName TargetId(TEXT("p18_body"));
 		UUnitDefinition* P18Ally = MakeUnit(RightArmId, 100, 100, 0.0f);
 		P18Ally->Parts.Add(MakePart(LeftArmId, 100));
-		P18Ally->Accuracy = 100.0f;
+		P18Ally->Accuracy = 150.0f;
 		P18Ally->InitialActionPoints = 0;
 		P18Ally->EquipmentSlotPartIds = {
 			{EEquipmentSlot::RightArm, RightArmId}, {EEquipmentSlot::LeftArm, LeftArmId}};
@@ -1537,7 +1537,7 @@ bool FPartStateResolverTest::RunTest(const FString& Parameters)
 
 		UUnitDefinition* MimicEnemy = DuplicateObject(P18Enemy, GetTransientPackage());
 		MimicEnemy->Speed = 0.0f;
-		MimicEnemy->Accuracy = 100.0f;
+		MimicEnemy->Accuracy = 150.0f;
 		MimicEnemy->bUsesActionPoints = false;
 		MimicEnemy->MaxActionPoints = 0;
 		MimicEnemy->InitialActionPoints = 0;

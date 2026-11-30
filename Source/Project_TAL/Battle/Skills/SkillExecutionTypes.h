@@ -47,6 +47,7 @@ struct PROJECT_TAL_API FHitCheckResult
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Hit Check")
 	float HitChance = 0.0f;
 
+	// 1~1000, 0은 판정 안 함.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Hit Check")
 	int32 Roll = 0;
 
@@ -73,6 +74,10 @@ struct PROJECT_TAL_API FSkillExecutionRequest
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skill Execution")
 	FName TargetPartId = NAME_None;
+
+	// 조건 평가 업무가 계산해 넘기는 명중 보정. 이 값은 명중 합에 더하기만 한다.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skill Execution")
+	float ConditionalAccuracyBonus = 0.0f;
 };
 
 UENUM(BlueprintType)

@@ -93,7 +93,7 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 | 시스템 | 주요 타입·파일 | 핵심 |
 | --- | --- | --- |
 | 부위 | `FPartDefinition`, `FPartRuntime`, `FPartStateResolver` | 정수 HP, 상태(정상→무력화→손상→절단, 내려가지 않음), 타격·참격 누적치. 절단은 종속 부위 목록만 처리, 재귀 없음 |
-| 명중 | `BattleRuntime.cpp` 내부 | 일반 5~95%, 필중 100%. 전투 난수 1회 사용 |
+| 명중 | `BattleRuntime.cpp` 내부 | 회피값 = 회피 + 대상 기본 속도×0.5 + 부위 보정. 적중률 = 명중 합(+`ConditionalAccuracyBonus`) − 회피값 → 5~95% → 소수 둘째 자리 이하 버림(소수 첫째 자리까지 남김). 필중 100%. 직접 타격마다 `RandRange(1,1000)` 1회, Roll ≤ 적중률×10이면 적중 |
 | 피해 | `FBattleDamageCalculator` | 직접 피해는 방어·타입 배율·Guard 적용 후 최소 1. 2차 피해(연결·분산)는 방어·최소값·누적·상태이상 미적용 |
 | 상태이상 | `FFractureRuntime`, `FBleedRuntime` | 타격→골절, 참격+`bCanBleed`→출혈. 차례 종료마다 횟수 감소 |
 | 행동력 | `UUnitDefinition`, `FBattleUnitRuntime` | 기본 공격 AP+2, 차례당 1회. 방어·대기·직접 종료 |
@@ -146,6 +146,7 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 | `ProjectTAL.P20.BattlePresentation` | `Battle/View/BattlePresentation.cpp` |
 | `ProjectTAL.P23.AttackSelection`, `ProjectTAL.P23.SavedPartPicking` | `Battle/UI/BattleHUDWidget.cpp` |
 | `ProjectTAL.P24.JangsanContent` | `Battle/AI/JangsanContentTest.cpp` (실제 자산을 읽어 검사) |
+| `ProjectTAL.P50.SpeedHitChance` | `Battle/Runtime/BattleRuntime.cpp` (속도 반영 회피·소수 버림·상하한·필중·명중 보정·1~1000 Roll 판정·Seed 재현성·타격별 판정·분산 무판정·잘못된 보정 거절) |
 
 ## 8. 작업할 때 주의
 

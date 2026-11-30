@@ -103,7 +103,9 @@ namespace
 		double WeaponModifier = 0.0;
 		double PartStateModifier = 0.0;
 		double Evasion = 0.0;
+		double TargetSpeed = 0.0;
 		double PartEvasionModifier = 0.0;
+		double ConditionalAccuracyBonus = 0.0;
 		bool bAlwaysHits = false;
 	};
 	double CalculateHitChance(const FHitCheckInput& Input)
@@ -112,8 +114,11 @@ namespace
 		{
 			return 100.0;
 		}
-		return FMath::Clamp(Input.Accuracy + Input.SkillModifier + Input.WeaponModifier
-			+ Input.PartStateModifier - Input.Evasion - Input.PartEvasionModifier, 5.0, 95.0);
+		const double EvasionValue = Input.Evasion + Input.TargetSpeed * 0.5 + Input.PartEvasionModifier;
+		const double RawChance = Input.Accuracy + Input.SkillModifier + Input.WeaponModifier
+			+ Input.PartStateModifier + Input.ConditionalAccuracyBonus - EvasionValue;
+		// 68.5가 부동소수 오차로 68.4가 되지 않게 0.1%p 단위로 버리기 전에 작은 값을 더한다.
+		return FMath::FloorToDouble(FMath::Clamp(RawChance, 5.0, 95.0) * 10.0 + 1e-4) / 10.0;
 	}
 
 	FHitCheckResult ResolveDirectHit(const FHitCheckInput& Input, const FGuid& TargetUnitInstanceId,
@@ -122,9 +127,10 @@ namespace
 		FHitCheckResult Result;
 		Result.TargetUnitInstanceId = TargetUnitInstanceId;
 		Result.TargetPartId = TargetPartId;
-		Result.HitChance = static_cast<float>(CalculateHitChance(Input));
-		Result.Roll = RandomStream.RandRange(1, 100);
-		Result.bHit = Result.Roll <= Result.HitChance;
+		const double HitChance = CalculateHitChance(Input);
+		Result.HitChance = static_cast<float>(HitChance);
+		Result.Roll = RandomStream.RandRange(1, 1000);
+		Result.bHit = Result.Roll <= FMath::RoundToInt32(HitChance * 10.0);
 		return Result;
 	}
 
@@ -150,7 +156,8 @@ namespace
 			return ESkillExecutionFailure::InvalidDefinition;
 		}
 		if (!Request.UnitInstanceId.IsValid() || Request.ExpectedRoundNumber <= 0
-			|| !Request.TargetUnitInstanceId.IsValid() || Request.TargetPartId.IsNone())
+			|| !Request.TargetUnitInstanceId.IsValid() || Request.TargetPartId.IsNone()
+			|| !FMath::IsFinite(Request.ConditionalAccuracyBonus) || Request.ConditionalAccuracyBonus < 0.0f)
 		{
 			return ESkillExecutionFailure::InvalidRequest;
 		}
@@ -1562,7 +1569,10 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 				? OutContext.HitBodyStateResults[HitIndex].AccuracyModifier
 				: OutContext.BodyStateResult.AccuracyModifier;
 			HitInput.Evasion = Target->Definition->EvasionRate;
+			// 라운드 순서 Roll이 아닌 기본 속도를 쓴다.
+			HitInput.TargetSpeed = Target->Definition->Speed;
 			HitInput.PartEvasionModifier = Definition->PartEvasionModifier;
+			HitInput.ConditionalAccuracyBonus = Request.ConditionalAccuracyBonus;
 			HitInput.bAlwaysHits = OutContext.bAlwaysHits;
 			TargetResult.HitCheckResult = ResolveDirectHit(HitInput, Request.TargetUnitInstanceId, PartId,
 				OutContext.RandomAfterExecution);
@@ -2007,6 +2017,7 @@ bool UBattleRuntime::BuildStageUnitState(const FGuid& UnitInstanceId, FStageUnit
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include <limits>
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleSessionFlowTest, "ProjectTAL.P02.BattleSessionFlow",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -2649,6 +2660,325 @@ bool FRoundTurnOrderTest::RunTest(const FString& Parameters)
 		}
 	}
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSpeedHitChanceTest, "ProjectTAL.P50.SpeedHitChance",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSpeedHitChanceTest::RunTest(const FString& Parameters)
+{
+	const auto MakeInput = [](const double Accuracy, const double Evasion, const double Speed)
+	{
+		FHitCheckInput Input;
+		Input.Accuracy = Accuracy;
+		Input.Evasion = Evasion;
+		Input.TargetSpeed = Speed;
+		return Input;
+	};
+
+	// TC01~07: 순수 계산
+	FHitCheckInput Input = MakeInput(82.0, 8.0, 11.0);
+	TestEqual(TEXT("P50 TC01 명중82 대 회피8·속도11은 68.5"), CalculateHitChance(Input), 68.5);
+	Input.ConditionalAccuracyBonus = 5.0;
+	TestEqual(TEXT("P50 TC02 명중 보정 +5는 73.5"), CalculateHitChance(Input), 73.5);
+	TestEqual(TEXT("P50 TC03 명중84 대 회피8·속도9는 71.5"), CalculateHitChance(MakeInput(84.0, 8.0, 9.0)), 71.5);
+	TestEqual(TEXT("P50 TC04 속도10은 71.0 (속도+1=회피+0.5)"), CalculateHitChance(MakeInput(84.0, 8.0, 10.0)), 71.0);
+	Input = MakeInput(82.0, 8.0, 11.0);
+	Input.SkillModifier = 0.09;
+	TestEqual(TEXT("P50 TC05 68.59는 68.5로 버림"), CalculateHitChance(Input), 68.5);
+	TestEqual(TEXT("P50 TC06 원값 120은 95"), CalculateHitChance(MakeInput(120.0, 0.0, 0.0)), 95.0);
+	TestEqual(TEXT("P50 TC06 원값 -30은 5"), CalculateHitChance(MakeInput(-30.0, 0.0, 0.0)), 5.0);
+	Input = MakeInput(0.0, 1000.0, 0.0);
+	Input.ConditionalAccuracyBonus = 5.0;
+	Input.bAlwaysHits = true;
+	TestEqual(TEXT("P50 TC07 필중+보정+회피1000은 100"), CalculateHitChance(Input), 100.0);
+	bool bAllAlwaysHit = true;
+	for (int32 Seed = 0; Seed < 2000; ++Seed)
+	{
+		FRandomStream Stream(Seed);
+		const FHitCheckResult Result = ResolveDirectHit(Input, FGuid(), NAME_None, Stream);
+		bAllAlwaysHit &= Result.bHit && Result.Roll >= 1 && Result.Roll <= 1000;
+	}
+	TestTrue(TEXT("P50 TC07 필중은 1~1000 모든 Roll 적중"), bAllAlwaysHit);
+
+	// TC03 자산 값: 돌쇠 82/8/9, 장산범 84/8/11
+	const UUnitDefinition* Dolsoe = LoadObject<UUnitDefinition>(nullptr,
+		TEXT("/Game/DataAssets/UnitDefinition/Ally/UDA_Dolsoe.UDA_Dolsoe"));
+	const UUnitDefinition* Jangsan = LoadObject<UUnitDefinition>(nullptr,
+		TEXT("/Game/DataAssets/UnitDefinition/Enemy/UDA_Jangsan.UDA_Jangsan"));
+	if (TestNotNull(TEXT("P50 돌쇠 자산 로드"), Dolsoe) && TestNotNull(TEXT("P50 장산범 자산 로드"), Jangsan))
+	{
+		TestEqual(TEXT("P50 돌쇠 명중 82"), Dolsoe->Accuracy, 82.0f);
+		TestEqual(TEXT("P50 돌쇠 회피 8"), Dolsoe->EvasionRate, 8.0f);
+		TestEqual(TEXT("P50 돌쇠 속도 9"), Dolsoe->Speed, 9.0f);
+		TestEqual(TEXT("P50 장산범 명중 84"), Jangsan->Accuracy, 84.0f);
+		TestEqual(TEXT("P50 장산범 회피 8"), Jangsan->EvasionRate, 8.0f);
+		TestEqual(TEXT("P50 장산범 속도 11"), Jangsan->Speed, 11.0f);
+		TestEqual(TEXT("P50 TC01 자산 돌쇠→장산범 68.5"), CalculateHitChance(
+			MakeInput(Dolsoe->Accuracy, Jangsan->EvasionRate, Jangsan->Speed)), 68.5);
+		TestEqual(TEXT("P50 TC03 자산 장산범→돌쇠 71.5"), CalculateHitChance(
+			MakeInput(Jangsan->Accuracy, Dolsoe->EvasionRate, Dolsoe->Speed)), 71.5);
+	}
+
+	// 소수 판정: 68.5%에서 Roll 685는 적중, 686은 빗나감
+	const auto FindSeedForFirstRoll = [](const int32 Roll) -> int32
+	{
+		for (int32 Seed = 0; Seed < 1000000; ++Seed)
+		{
+			FRandomStream Stream(Seed);
+			if (Stream.RandRange(1, 1000) == Roll)
+			{
+				return Seed;
+			}
+		}
+		return INDEX_NONE;
+	};
+	const FHitCheckInput DecimalInput = MakeInput(82.0, 8.0, 11.0);
+	for (const int32 Roll : {685, 686})
+	{
+		const int32 Seed = FindSeedForFirstRoll(Roll);
+		if (!TestNotEqual(FString::Printf(TEXT("P50 첫 Roll %d Seed 찾기"), Roll), Seed, int32(INDEX_NONE)))
+		{
+			continue;
+		}
+		FRandomStream Stream(Seed);
+		const FHitCheckResult Result = ResolveDirectHit(DecimalInput, FGuid(), NAME_None, Stream);
+		TestEqual(FString::Printf(TEXT("P50 소수 판정 Roll %d"), Roll), Result.Roll, Roll);
+		TestEqual(TEXT("P50 소수 판정 적중률 68.5"), Result.HitChance, 68.5f);
+		TestEqual(FString::Printf(TEXT("P50 68.5%%에서 Roll %d 적중 여부"), Roll), Result.bHit, Roll == 685);
+	}
+
+	// TC08~10·회귀: 실제 ExecuteSkill. 공격자는 적(무기 조건 없음), 대상은 아군 명중82 대 회피8·속도11.
+	const FName RootId(TEXT("Root"));
+	const FName ChildId(TEXT("Child"));
+	const FName HandIds[3] = {TEXT("HandA"), TEXT("HandB"), TEXT("HandC")};
+	const auto MakeUnit = [](const TArray<FName>& PartIds, const float Speed)
+	{
+		UUnitDefinition* Unit = NewObject<UUnitDefinition>();
+		Unit->MaxTotalHP = 100000;
+		Unit->Speed = Speed;
+		Unit->bUsesActionPoints = true;
+		Unit->MaxActionPoints = 10;
+		Unit->InitialActionPoints = 10;
+		for (const FName PartId : PartIds)
+		{
+			FPartDefinition Part;
+			Part.PartId = PartId;
+			Part.DisplayName = FText::FromName(PartId);
+			Part.MaxHP = 10000;
+			Unit->Parts.Add(Part);
+		}
+		Unit->InitialTargetPartId = PartIds[0];
+		return Unit;
+	};
+	UUnitDefinition* Attacker = MakeUnit({HandIds[0], HandIds[1], HandIds[2]}, 100.0f);
+	Attacker->Accuracy = 82.0f;
+	UUnitDefinition* Target = MakeUnit({RootId, ChildId}, 11.0f);
+	Target->EvasionRate = 8.0f;
+	Target->Parts[0].ConnectedPartIds = {ChildId};
+	Target->Parts[1].ConnectedPartIds = {RootId};
+	USkillDefinition* Skill = NewObject<USkillDefinition>();
+	Skill->SkillId = TEXT("P50TestSkill");
+	Skill->DisplayName = FText::FromString(TEXT("P50 Test Skill"));
+	Skill->AttackType = EAttackType::Slash;
+	Skill->BaseDamage = 1.0f;
+	Skill->UsageParts.PartIds = {HandIds[0]};
+	Skill->ActionPointCost = 1;
+	Skill->bAlwaysHits = false;
+
+	struct FP50Battle
+	{
+		UBattleRuntime* Runtime = nullptr;
+		FGuid AttackerId;
+		FGuid TargetId;
+		int32 Round = 0;
+	};
+	const int32 Seed = 50;
+	const auto StartBattle = [&](const TCHAR* Label)
+	{
+		FP50Battle Battle;
+		UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+		UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>(Runtime);
+		FBattleParticipantInput TargetInput;
+		TargetInput.Definition = Target;
+		TargetInput.PartyEquipmentState = Party;
+		TargetInput.CharacterId = FGuid::NewGuid();
+		FBattleParticipantInput AttackerInput;
+		AttackerInput.Definition = Attacker;
+		FGuid ActiveId;
+		if (!Party->RegisterCharacter(TargetInput.CharacterId, Target)
+			|| !Runtime->StartBattle({TargetInput}, {AttackerInput}, Seed)
+			|| !Runtime->BeginCurrentActivation(ActiveId, Battle.Round))
+		{
+			AddError(FString::Printf(TEXT("P50 %s: 전투 시작 실패"), Label));
+			return Battle;
+		}
+		if (Runtime->GetEnemies().IsEmpty() || Runtime->GetAllies().IsEmpty())
+		{
+			AddError(FString::Printf(TEXT("P50 %s: 참가 유닛 없음"), Label));
+			return Battle;
+		}
+		Battle.AttackerId = Runtime->GetEnemies()[0].UnitInstanceId;
+		Battle.TargetId = Runtime->GetAllies()[0].UnitInstanceId;
+		if (!TestEqual(FString::Printf(TEXT("P50 %s: 공격자가 먼저 행동"), Label), ActiveId, Battle.AttackerId))
+		{
+			return Battle;
+		}
+		Battle.Runtime = Runtime;
+		return Battle;
+	};
+	const auto MakeRequest = [&](const FP50Battle& Battle)
+	{
+		FSkillExecutionRequest Request;
+		Request.Skill = Skill;
+		Request.UnitInstanceId = Battle.AttackerId;
+		Request.ExpectedRoundNumber = Battle.Round;
+		Request.TargetUnitInstanceId = Battle.TargetId;
+		Request.TargetPartId = RootId;
+		return Request;
+	};
+	// 라운드 순서 Roll 2회 뒤의 난수열. 명중 Roll과 적중 뒤 상태 난수를 순서대로 따라간다.
+	const auto MakeExpectedStream = [Seed]()
+	{
+		FRandomStream Expected(Seed);
+		Expected.RandRange(1, 8);
+		Expected.RandRange(1, 8);
+		return Expected;
+	};
+	const auto CheckRollSequence = [&](const TCHAR* Label, const FSkillExecutionResult& Result,
+		FRandomStream& Expected)
+	{
+		for (const FSkillDirectTargetResult& Direct : Result.DirectResults)
+		{
+			TestNotEqual(FString::Printf(TEXT("P50 %s: 직접 타격 Roll 있음"), Label), Direct.HitCheckResult.Roll, 0);
+			TestEqual(FString::Printf(TEXT("P50 %s: 기대 난수열 순서"), Label), Direct.HitCheckResult.Roll,
+				Expected.RandRange(1, 1000));
+			for (const FStatusEffectApplyResult& Effect : Direct.StatusEffectResults)
+			{
+				if (Effect.bFractureRolled) { Expected.FRand(); }
+				if (Effect.bBleedingRolled) { Expected.FRand(); }
+			}
+		}
+	};
+
+	// TC08: 같은 Seed 2회는 같은 결과, 대상 속도 반영 68.5
+	{
+		FSkillExecutionResult Results[2];
+		bool bExecuted = true;
+		for (FSkillExecutionResult& Result : Results)
+		{
+			const FP50Battle Battle = StartBattle(TEXT("TC08"));
+			bExecuted &= Battle.Runtime && TestTrue(TEXT("P50 TC08 스킬 실행"), Battle.Runtime->ExecuteSkill(MakeRequest(Battle), Result));
+		}
+		if (bExecuted && TestEqual(TEXT("P50 TC08 첫 실행 직접 타격 1개"), Results[0].DirectResults.Num(), 1)
+			&& TestEqual(TEXT("P50 TC08 둘째 실행 직접 타격 1개"), Results[1].DirectResults.Num(), 1))
+		{
+			const FHitCheckResult& First = Results[0].DirectResults[0].HitCheckResult;
+			const FHitCheckResult& Second = Results[1].DirectResults[0].HitCheckResult;
+			TestEqual(TEXT("P50 TC08 실제 적중률 68.5 (대상 속도 반영)"), First.HitChance, 68.5f);
+			TestEqual(TEXT("P50 TC08 같은 적중률"), Second.HitChance, First.HitChance);
+			TestEqual(TEXT("P50 TC08 같은 Roll"), Second.Roll, First.Roll);
+			TestEqual(TEXT("P50 TC08 같은 적중 여부"), Second.bHit, First.bHit);
+			TestEqual(TEXT("P50 TC08 적중 여부는 Roll과 685 비교"), First.bHit, First.Roll <= 685);
+			FRandomStream Expected = MakeExpectedStream();
+			TestEqual(TEXT("P50 TC08 Roll은 기대 난수열 첫 값"), First.Roll, Expected.RandRange(1, 1000));
+		}
+	}
+
+	// TC02 실제 실행: 요청의 명중 보정 +5가 판정 입력까지 연결되어 73.5가 된다
+	{
+		const FP50Battle Battle = StartBattle(TEXT("TC02 실행"));
+		FSkillExecutionRequest Request = MakeRequest(Battle);
+		Request.ConditionalAccuracyBonus = 5.0f;
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && TestTrue(TEXT("P50 TC02 보정 요청 실행"), Battle.Runtime->ExecuteSkill(Request, Result))
+			&& TestEqual(TEXT("P50 TC02 보정 요청 직접 타격 1개"), Result.DirectResults.Num(), 1))
+		{
+			TestEqual(TEXT("P50 TC02 실제 적중률 73.5 (명중 보정 연결)"),
+				Result.DirectResults[0].HitCheckResult.HitChance, 73.5f);
+		}
+	}
+
+	// 회귀: 명중 보정 NaN·음수 요청은 AP·난수 소비 전에 거절
+	{
+		const FP50Battle Battle = StartBattle(TEXT("회귀"));
+		if (Battle.Runtime)
+		{
+			for (const float BadBonus : {std::numeric_limits<float>::quiet_NaN(), -1.0f,
+				std::numeric_limits<float>::infinity()})
+			{
+				FSkillExecutionRequest Request = MakeRequest(Battle);
+				Request.ConditionalAccuracyBonus = BadBonus;
+				TestEqual(TEXT("P50 잘못된 명중 보정 사전 조회 거절"), Battle.Runtime->CanExecuteSkill(Request),
+					ESkillExecutionFailure::InvalidRequest);
+				FSkillExecutionResult Rejected;
+				TestFalse(TEXT("P50 잘못된 명중 보정 실행 거절"), Battle.Runtime->ExecuteSkill(Request, Rejected));
+				TestEqual(TEXT("P50 잘못된 명중 보정 실패 이유"), Rejected.Failure, ESkillExecutionFailure::InvalidRequest);
+			}
+			FBattleUnitRuntime AttackerView;
+			if (TestTrue(TEXT("P50 거절 뒤 공격자 조회"), Battle.Runtime->GetUnitRuntime(Battle.AttackerId, AttackerView)))
+			{
+				TestEqual(TEXT("P50 거절 AP 불변"), AttackerView.CurrentActionPoints, 10);
+			}
+			FSkillExecutionResult Valid;
+			if (TestTrue(TEXT("P50 거절 뒤 정상 실행"), Battle.Runtime->ExecuteSkill(MakeRequest(Battle), Valid))
+				&& TestEqual(TEXT("P50 거절 뒤 직접 타격 1개"), Valid.DirectResults.Num(), 1))
+			{
+				FRandomStream Expected = MakeExpectedStream();
+				TestEqual(TEXT("P50 거절은 난수 미소비"), Valid.DirectResults[0].HitCheckResult.Roll,
+					Expected.RandRange(1, 1000));
+			}
+		}
+	}
+
+	// TC09: 3타 공격은 타격마다 독립 판정 3회
+	Skill->UsageParts.PartIds = {HandIds[0], HandIds[1], HandIds[2]};
+	Skill->UsageParts.bUseRemainingPartCountAsHitCount = true;
+	{
+		const FP50Battle Battle = StartBattle(TEXT("TC09"));
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && TestTrue(TEXT("P50 TC09 3타 실행"), Battle.Runtime->ExecuteSkill(MakeRequest(Battle), Result))
+			&& TestEqual(TEXT("P50 TC09 직접 타격 3개"), Result.DirectResults.Num(), 3))
+		{
+			FRandomStream Expected = MakeExpectedStream();
+			CheckRollSequence(TEXT("TC09"), Result, Expected);
+			for (const FSkillDirectTargetResult& Direct : Result.DirectResults)
+			{
+				TestEqual(TEXT("P50 TC09 타격마다 같은 적중률"), Direct.HitCheckResult.HitChance, 68.5f);
+			}
+		}
+	}
+
+	// TC10: 분산 피해가 생겨도 명중 판정은 직접 타격 수만큼만
+	// 분산 몫이 0으로 버려지지 않게 직접 피해를 키우고, 적중을 보장한다(필중도 명중 Roll은 소비한다).
+	Skill->bAlwaysHits = true;
+	Skill->BaseDamage = 100.0f;
+	{
+		const FP50Battle Battle = StartBattle(TEXT("TC10"));
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && TestTrue(TEXT("P50 TC10 대상 손상 준비"),
+				Battle.Runtime->SetPartState(Battle.TargetId, RootId, EPartState::Damaged))
+			&& TestTrue(TEXT("P50 TC10 실행"), Battle.Runtime->ExecuteSkill(MakeRequest(Battle), Result))
+			&& TestEqual(TEXT("P50 TC10 직접 타격 3개"), Result.DirectResults.Num(), 3))
+		{
+			int32 DispersionCount = 0;
+			for (const FSecondaryDamageResult& Secondary : Result.SecondaryResults)
+			{
+				DispersionCount += Secondary.DamageType != ESecondaryDamageType::Connected ? 1 : 0;
+			}
+			TestTrue(TEXT("P50 TC10 분산 피해 발생"), DispersionCount > 0);
+			FRandomStream Expected = MakeExpectedStream();
+			CheckRollSequence(TEXT("TC10"), Result, Expected);
+			FSkillExecutionResult Next;
+			if (TestTrue(TEXT("P50 TC10 다음 실행"), Battle.Runtime->ExecuteSkill(MakeRequest(Battle), Next))
+				&& TestTrue(TEXT("P50 TC10 다음 실행 직접 타격 있음"), Next.DirectResults.Num() > 0))
+			{
+				TestEqual(TEXT("P50 TC10 다음 Roll은 기대 난수열의 다음 값 (분산은 난수 미소비)"),
+					Next.DirectResults[0].HitCheckResult.Roll, Expected.RandRange(1, 1000));
+			}
+		}
+	}
 	return true;
 }
 #endif

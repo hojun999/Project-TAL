@@ -28,6 +28,7 @@ P는 우선순위(Priority)다. 숫자가 작을수록 핵심이다.
 - ProjectTAL.P23.AttackSelection
 - ProjectTAL.P23.SavedPartPicking
 - ProjectTAL.P24.JangsanContent
+- ProjectTAL.P50.SpeedHitChance
 
 ### All
 - `ProjectTAL` 으로 시작하는 모든 테스트
