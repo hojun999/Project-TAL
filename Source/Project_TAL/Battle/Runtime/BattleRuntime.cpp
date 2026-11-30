@@ -2004,3 +2004,651 @@ bool UBattleRuntime::BuildStageUnitState(const FGuid& UnitInstanceId, FStageUnit
 	OutStageState = MoveTemp(StageState);
 	return true;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleSessionFlowTest, "ProjectTAL.P02.BattleSessionFlow",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FBattleSessionFlowTest::RunTest(const FString& Parameters)
+{
+	const auto MakeUnit = [](const FName PartId, const int32 PartHP, const int32 TotalHP, const bool bUsesActionPoints)
+	{
+		UUnitDefinition* Unit = NewObject<UUnitDefinition>();
+		Unit->MaxTotalHP = TotalHP;
+		Unit->Speed = bUsesActionPoints ? 100.0f : 0.0f;
+		Unit->bUsesActionPoints = bUsesActionPoints;
+		Unit->MaxActionPoints = bUsesActionPoints ? 10 : 0;
+		Unit->InitialActionPoints = bUsesActionPoints ? 2 : 0;
+		FPartDefinition Part;
+		Part.PartId = PartId;
+		Part.DisplayName = FText::FromName(PartId);
+		Part.MaxHP = PartHP;
+		Unit->Parts.Add(Part);
+		Unit->InitialTargetPartId = PartId;
+		return Unit;
+	};
+	const FName BodyId(TEXT("Body"));
+	const FName HeadId(TEXT("Head"));
+	UUnitDefinition* AllyDefinition = MakeUnit(BodyId, 50, 100, true);
+	UUnitDefinition* EnemyDefinition = MakeUnit(HeadId, 30, 60, false);
+
+	// 아군 2명과 적 1마리로 새 전투를 시작한다. 실패하면 nullptr.
+	const auto StartTwoAlliesOneEnemy = [&](const TCHAR* Label) -> UBattleRuntime*
+	{
+		UBattleRuntime* Battle = NewObject<UBattleRuntime>();
+		UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>(Battle);
+		const FGuid AllyAId = FGuid::NewGuid();
+		const FGuid AllyBId = FGuid::NewGuid();
+		if (!Party->RegisterCharacter(AllyAId, AllyDefinition) || !Party->RegisterCharacter(AllyBId, AllyDefinition))
+		{
+			AddError(FString::Printf(TEXT("P02 %s: 아군 파티 등록 실패"), Label));
+			return nullptr;
+		}
+		const auto MakeAllyInput = [&](const FGuid CharacterId)
+		{
+			FBattleParticipantInput Input;
+			Input.Definition = AllyDefinition;
+			Input.PartyEquipmentState = Party;
+			Input.CharacterId = CharacterId;
+			return Input;
+		};
+		FBattleParticipantInput EnemyInput;
+		EnemyInput.Definition = EnemyDefinition;
+		if (!Battle->StartBattle({MakeAllyInput(AllyAId), MakeAllyInput(AllyBId)}, {EnemyInput}, 1))
+		{
+			AddError(FString::Printf(TEXT("P02 %s: 전투 시작 실패"), Label));
+			return nullptr;
+		}
+		return Battle;
+	};
+
+	// 모든 유닛의 전체 HP·AP·부위 HP를 한 배열로 모은다.
+	const auto CaptureValues = [](const UBattleRuntime* Battle)
+	{
+		TArray<int32> Values;
+		for (const TArray<FBattleUnitRuntime>* Units : {&Battle->GetAllies(), &Battle->GetEnemies()})
+		{
+			for (const FBattleUnitRuntime& Unit : *Units)
+			{
+				Values.Add(Unit.CurrentTotalHP);
+				Values.Add(Unit.CurrentActionPoints);
+				for (const FPartRuntime& Part : Unit.Parts)
+				{
+					Values.Add(Part.CurrentHP);
+				}
+			}
+		}
+		return Values;
+	};
+
+	// (1)(2) 아군 1명 사망은 계속, 아군 전멸은 Defeat
+	{
+		UBattleRuntime* Battle = StartTwoAlliesOneEnemy(TEXT("패배 전투"));
+		if (!Battle)
+		{
+			return false;
+		}
+		TArray<FGuid> AllyIds;
+		TArray<FGuid> EnemyIds;
+		Battle->GetUnitInstanceIds(EBattleSide::Ally, AllyIds);
+		Battle->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+		if (!TestEqual(TEXT("P02 아군 Runtime은 2개다"), AllyIds.Num(), 2)
+			|| !TestEqual(TEXT("P02 적 Runtime은 1개다"), EnemyIds.Num(), 1))
+		{
+			return false;
+		}
+		TestEqual(TEXT("P02 시작 직후 Phase는 InProgress다"), Battle->GetBattlePhase(), EBattlePhase::InProgress);
+
+		TestTrue(TEXT("P02 첫 아군 전체 HP를 0으로 만든다"), Battle->ChangeTotalHP(AllyIds[0], -1000));
+		TestTrue(TEXT("P02 첫 아군은 사망이다"), Battle->IsUnitDead(AllyIds[0]));
+		TestEqual(TEXT("P02 아군 1명 사망 후 결과는 None이다"), Battle->EvaluateBattleResult(), EBattleResult::None);
+		TestEqual(TEXT("P02 아군 1명 사망 후 Phase는 InProgress다"), Battle->GetBattlePhase(), EBattlePhase::InProgress);
+
+		TestTrue(TEXT("P02 남은 아군 전체 HP를 0으로 만든다"), Battle->ChangeTotalHP(AllyIds[1], -1000));
+		TestEqual(TEXT("P02 아군 전멸 후 결과는 Defeat다"), Battle->EvaluateBattleResult(), EBattleResult::Defeat);
+		TestEqual(TEXT("P02 아군 전멸 후 Phase는 Finished다"), Battle->GetBattlePhase(), EBattlePhase::Finished);
+
+		FBattleEndResult FirstEnd;
+		FBattleEndResult SecondEnd;
+		TestTrue(TEXT("P02 FinishBattle 첫 호출이 성공한다"), Battle->FinishBattle(FirstEnd));
+		TestTrue(TEXT("P02 FinishBattle 두 번째 호출이 성공한다"), Battle->FinishBattle(SecondEnd));
+		TestEqual(TEXT("P02 첫 종료 결과는 Defeat다"), FirstEnd.Result, EBattleResult::Defeat);
+		TestEqual(TEXT("P02 두 번째 종료 결과도 같다"), SecondEnd.Result, FirstEnd.Result);
+		TestEqual(TEXT("P02 아군 Stage 상태 수가 같다"), SecondEnd.AllyStates.Num(), FirstEnd.AllyStates.Num());
+		TestEqual(TEXT("P02 적 Stage 상태 수가 같다"), SecondEnd.EnemyStates.Num(), FirstEnd.EnemyStates.Num());
+		TestEqual(TEXT("P02 아군 Stage 상태는 2개다"), FirstEnd.AllyStates.Num(), 2);
+		TestEqual(TEXT("P02 적 Stage 상태는 1개다"), FirstEnd.EnemyStates.Num(), 1);
+		TestEqual(TEXT("P02 확정 후 재평가해도 Defeat다"), Battle->EvaluateBattleResult(), EBattleResult::Defeat);
+		TestEqual(TEXT("P02 확정 후 결과 조회도 Defeat다"), Battle->GetBattleResult(), EBattleResult::Defeat);
+
+		// (3) 종료 후 모든 변경·행동 요청 차단
+		const TArray<int32> BeforeValues = CaptureValues(Battle);
+		TestFalse(TEXT("P02 종료 후 전체 HP 변경은 실패한다"), Battle->ChangeTotalHP(EnemyIds[0], -10));
+		TestFalse(TEXT("P02 종료 후 부위 HP 변경은 실패한다"), Battle->ChangePartHP(EnemyIds[0], HeadId, -10));
+		TestFalse(TEXT("P02 종료 후 AP 변경은 실패한다"), Battle->ChangeActionPoints(AllyIds[0], 1));
+		TestFalse(TEXT("P02 종료 후 부위 상태 변경은 실패한다"),
+			Battle->SetPartState(EnemyIds[0], HeadId, EPartState::Damaged));
+		FGuid ActivatedId;
+		int32 ActivatedRound = 0;
+		TestFalse(TEXT("P02 종료 후 차례 시작은 실패한다"), Battle->BeginCurrentActivation(ActivatedId, ActivatedRound));
+
+		FBattleActionRequest WaitRequest;
+		WaitRequest.UnitInstanceId = AllyIds[0];
+		WaitRequest.ExpectedRoundNumber = 1;
+		WaitRequest.Type = EBattleActionType::Wait;
+		FActionCommitResult WaitResult;
+		TestFalse(TEXT("P02 종료 후 대기 행동은 실패한다"), Battle->ExecuteBasicAction(WaitRequest, WaitResult));
+		TestEqual(TEXT("P02 대기 실패 이유는 BattleUnavailable이다"), WaitResult.Failure,
+			EBattleActionFailure::BattleUnavailable);
+		TestEqual(TEXT("P02 종료 후 행동 가능 검사는 BattleUnavailable이다"), Battle->CanExecuteAction(WaitRequest),
+			EBattleActionFailure::BattleUnavailable);
+		FAIActionDecision Decision;
+		TestFalse(TEXT("P02 종료 후 적 행동은 실패한다"), Battle->RunEnemyActivation(EnemyIds[0], 1, Decision));
+		TestTrue(TEXT("P02 종료 후 차단 호출 전후 HP·부위 HP·AP가 같다"), CaptureValues(Battle) == BeforeValues);
+		TestEqual(TEXT("P02 차단 호출 후에도 Phase는 Finished다"), Battle->GetBattlePhase(), EBattlePhase::Finished);
+	}
+
+	// (4) 적 전멸은 Victory
+	{
+		UBattleRuntime* Battle = StartTwoAlliesOneEnemy(TEXT("승리 전투"));
+		if (!Battle)
+		{
+			return false;
+		}
+		TArray<FGuid> EnemyIds;
+		Battle->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+		TestTrue(TEXT("P02 적 전체 HP를 0으로 만든다"), EnemyIds.Num() == 1 && Battle->ChangeTotalHP(EnemyIds[0], -1000));
+		TestEqual(TEXT("P02 적 전멸 후 결과는 Victory다"), Battle->EvaluateBattleResult(), EBattleResult::Victory);
+		TestEqual(TEXT("P02 적 전멸 후 Phase는 Finished다"), Battle->GetBattlePhase(), EBattlePhase::Finished);
+	}
+
+	// (5) 실제 플레이에서는 생기지 않는 동시 전멸을 Invalid로 막는 방어 코드 검증
+	{
+		UBattleRuntime* Battle = StartTwoAlliesOneEnemy(TEXT("동시 전멸 전투"));
+		if (!Battle)
+		{
+			return false;
+		}
+		TArray<FGuid> AllIds;
+		TArray<FGuid> EnemyIds;
+		Battle->GetUnitInstanceIds(EBattleSide::Ally, AllIds);
+		Battle->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+		AllIds.Append(EnemyIds);
+		for (const FGuid& UnitId : AllIds)
+		{
+			TestTrue(TEXT("P02 직접 API로 유닛 전체 HP를 0으로 만든다"), Battle->ChangeTotalHP(UnitId, -1000));
+		}
+		TestEqual(TEXT("P02 양 진영 전멸 후 결과는 Invalid다"), Battle->EvaluateBattleResult(), EBattleResult::Invalid);
+		TestEqual(TEXT("P02 양 진영 전멸 후 Phase는 Finished다"), Battle->GetBattlePhase(), EBattlePhase::Finished);
+	}
+
+	// (6) 유닛별 사망 조건
+	{
+		const FName CoreId(TEXT("Core"));
+		const FName LeftId(TEXT("Left"));
+		const FName RightId(TEXT("Right"));
+		const auto MakeConditionUnit = [](const TOptional<EDeathConditionType> ConditionType,
+			const TArray<FName>& ConditionPartIds, const TArray<FName>& PartIds)
+		{
+			UUnitDefinition* Definition = NewObject<UUnitDefinition>();
+			Definition->MaxTotalHP = 100;
+			if (ConditionType.IsSet())
+			{
+				FDeathConditionDefinition& Condition = Definition->DeathConditions.AddDefaulted_GetRef();
+				Condition.Type = ConditionType.GetValue();
+				Condition.PartIds = ConditionPartIds;
+			}
+			FBattleUnitRuntime Unit;
+			Unit.Definition = Definition;
+			Unit.CurrentTotalHP = 100;
+			for (const FName PartId : PartIds)
+			{
+				FPartRuntime& Part = Unit.Parts.AddDefaulted_GetRef();
+				Part.PartId = PartId;
+				Part.CurrentHP = 10;
+			}
+			return Unit;
+		};
+		const auto FindPart = [](FBattleUnitRuntime& Unit, const FName PartId)
+		{
+			return Unit.Parts.FindByPredicate([PartId](const FPartRuntime& Part) { return Part.PartId == PartId; });
+		};
+
+		FBattleUnitRuntime NoCondition = MakeConditionUnit({}, {}, {CoreId});
+		FindPart(NoCondition, CoreId)->CurrentHP = 0;
+		TestFalse(TEXT("P02 조건 없음: 부위 HP 0이어도 전체 HP가 남으면 생존"), NoCondition.IsDead());
+		NoCondition.CurrentTotalHP = 0;
+		TestTrue(TEXT("P02 조건 없음: 전체 HP 0이면 사망"), NoCondition.IsDead());
+
+		FBattleUnitRuntime AnyPart = MakeConditionUnit(EDeathConditionType::AnyPartDepleted, {LeftId, RightId},
+			{LeftId, RightId});
+		TestFalse(TEXT("P02 AnyPartDepleted: 지정 부위 HP가 모두 남으면 생존"), AnyPart.IsDead());
+		FindPart(AnyPart, RightId)->CurrentHP = 0;
+		TestTrue(TEXT("P02 AnyPartDepleted: 지정 부위 하나가 0이면 사망"), AnyPart.IsDead());
+
+		FBattleUnitRuntime AllParts = MakeConditionUnit(EDeathConditionType::AllPartsDepleted, {LeftId, RightId},
+			{LeftId, RightId});
+		FindPart(AllParts, LeftId)->CurrentHP = 0;
+		TestFalse(TEXT("P02 AllPartsDepleted: 지정 부위 하나만 0이면 생존"), AllParts.IsDead());
+		FindPart(AllParts, RightId)->CurrentHP = 0;
+		TestTrue(TEXT("P02 AllPartsDepleted: 지정 부위 둘 다 0이면 사망"), AllParts.IsDead());
+
+		FBattleUnitRuntime DamagedCore = MakeConditionUnit(EDeathConditionType::AnyPartDepleted, {CoreId}, {CoreId});
+		FindPart(DamagedCore, CoreId)->State = EPartState::Damaged;
+		FindPart(DamagedCore, CoreId)->CurrentHP = 5;
+		TestFalse(TEXT("P02 핵심 부위가 손상 상태여도 HP가 남으면 생존"), DamagedCore.IsDead());
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoundTurnOrderTest, "ProjectTAL.P05.RoundTurnOrder",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRoundTurnOrderTest::RunTest(const FString& Parameters)
+{
+	const auto MakeUnit = [](const float Speed, const bool bAlly)
+	{
+		UUnitDefinition* Unit = NewObject<UUnitDefinition>();
+		Unit->MaxTotalHP = 100;
+		Unit->Speed = Speed;
+		Unit->bUsesActionPoints = bAlly;
+		Unit->MaxActionPoints = bAlly ? 10 : 0;
+		Unit->InitialActionPoints = bAlly ? 2 : 0;
+		FPartDefinition Part;
+		Part.PartId = TEXT("Body");
+		Part.DisplayName = FText::FromName(Part.PartId);
+		Part.MaxHP = 50;
+		Unit->Parts.Add(Part);
+		Unit->InitialTargetPartId = Part.PartId;
+		return Unit;
+	};
+	UUnitDefinition* Ally11 = MakeUnit(11.0f, true);
+	UUnitDefinition* Ally10 = MakeUnit(10.0f, true);
+	UUnitDefinition* Ally10B = MakeUnit(10.0f, true);
+	UUnitDefinition* Enemy11 = MakeUnit(11.0f, false);
+	UUnitDefinition* Enemy10 = MakeUnit(10.0f, false);
+	UUnitDefinition* Enemy10B = MakeUnit(10.0f, false);
+
+	// 아군 2명(슬롯 0·1)과 적 2마리(슬롯 0·1)로 새 전투를 시작한다. 실패하면 nullptr.
+	const auto StartBattle = [&](const int32 Seed, UUnitDefinition* AllyA, UUnitDefinition* AllyB,
+		UUnitDefinition* EnemyA, UUnitDefinition* EnemyB) -> UBattleRuntime*
+	{
+		UBattleRuntime* Battle = NewObject<UBattleRuntime>();
+		UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>(Battle);
+		const FGuid AllyAId = FGuid::NewGuid();
+		const FGuid AllyBId = FGuid::NewGuid();
+		if (!Party->RegisterCharacter(AllyAId, AllyA) || !Party->RegisterCharacter(AllyBId, AllyB))
+		{
+			AddError(FString::Printf(TEXT("P05 Seed %d: 아군 파티 등록 실패"), Seed));
+			return nullptr;
+		}
+		const auto MakeInput = [&](UUnitDefinition* Definition, const FGuid CharacterId)
+		{
+			FBattleParticipantInput Input;
+			Input.Definition = Definition;
+			if (CharacterId.IsValid())
+			{
+				Input.PartyEquipmentState = Party;
+				Input.CharacterId = CharacterId;
+			}
+			return Input;
+		};
+		if (!Battle->StartBattle({MakeInput(AllyA, AllyAId), MakeInput(AllyB, AllyBId)},
+			{MakeInput(EnemyA, FGuid()), MakeInput(EnemyB, FGuid())}, Seed))
+		{
+			AddError(FString::Printf(TEXT("P05 Seed %d: 전투 시작 실패"), Seed));
+			return nullptr;
+		}
+		return Battle;
+	};
+	const auto StartDefault = [&](const int32 Seed) { return StartBattle(Seed, Ally11, Ally10, Enemy11, Enemy10); };
+
+	// 현재 차례를 대기로 넘긴다.
+	const auto Wait = [](UBattleRuntime* Battle, const FGuid& UnitId, const int32 RoundNumber)
+	{
+		FBattleActionRequest Request;
+		Request.UnitInstanceId = UnitId;
+		Request.ExpectedRoundNumber = RoundNumber;
+		Request.Type = EBattleActionType::Wait;
+		FActionCommitResult Result;
+		return Battle->ExecuteBasicAction(Request, Result);
+	};
+
+	// 순서 목록을 (진영, 슬롯 번호, Roll) 값 배열로 바꾼다. 적 GUID는 전투마다 달라 SlotId로 비교한다.
+	const auto OrderKey = [](const FBattleRoundState& View)
+	{
+		TArray<int32> Key;
+		for (const FRoundOrderEntry& Entry : View.OrderedEntries)
+		{
+			Key.Add(static_cast<int32>(Entry.SlotId.Side));
+			Key.Add(Entry.SlotId.Index);
+			Key.Add(Entry.RandomRoll);
+		}
+		return Key;
+	};
+
+	// 슬롯 고정 순서(아군 0·1, 적 0·1)로 Roll을 모은다.
+	const auto RollsBySlot = [](const FBattleRoundState& View)
+	{
+		TArray<int32> Rolls;
+		Rolls.Init(0, 4);
+		for (const FRoundOrderEntry& Entry : View.OrderedEntries)
+		{
+			const int32 Slot = (Entry.SlotId.Side == EBattleSide::Ally ? 0 : 2) + Entry.SlotId.Index;
+			if (Rolls.IsValidIndex(Slot))
+			{
+				Rolls[Slot] = Entry.RandomRoll;
+			}
+		}
+		return Rolls;
+	};
+
+	// (1)(2) 고정 Seed 3라운드 진행. 순서 키 배열과 라운드별 Roll을 돌려준다.
+	const auto RunThreeRounds = [&](const int32 Seed, TArray<TArray<int32>>& OutKeys, TArray<TArray<int32>>& OutRolls)
+	{
+		UBattleRuntime* Battle = StartDefault(Seed);
+		if (!Battle)
+		{
+			return false;
+		}
+		TArray<FGuid> AliveIds;
+		TArray<FGuid> EnemyIds;
+		Battle->GetUnitInstanceIds(EBattleSide::Ally, AliveIds);
+		Battle->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+		AliveIds.Append(EnemyIds);
+		if (!TestEqual(TEXT("P05 생존 유닛은 4명이다"), AliveIds.Num(), 4))
+		{
+			return false;
+		}
+
+		for (int32 Round = 1; Round <= 3; ++Round)
+		{
+			TArray<FGuid> Activated;
+			for (int32 Turn = 0; Turn < 4; ++Turn)
+			{
+				FGuid UnitId;
+				int32 RoundNumber = 0;
+				if (!TestTrue(FString::Printf(TEXT("P05 %d라운드 %d번째 차례 시작"), Round, Turn + 1),
+					Battle->BeginCurrentActivation(UnitId, RoundNumber)))
+				{
+					return false;
+				}
+				TestEqual(FString::Printf(TEXT("P05 %d라운드 %d번째 차례의 라운드 번호"), Round, Turn + 1),
+					RoundNumber, Round);
+				Activated.Add(UnitId);
+
+				if (Turn == 0)
+				{
+					FBattleRoundState View;
+					FBattleRoundState ViewAgain;
+					FGuid CurrentId;
+					if (!TestTrue(TEXT("P05 라운드 조회 성공"), Battle->GetCurrentRoundView(View, CurrentId))
+						|| !TestEqual(TEXT("P05 라운드 Entry는 4개다"), View.OrderedEntries.Num(), 4))
+					{
+						return false;
+					}
+					TestEqual(TEXT("P05 조회한 라운드 번호"), View.RoundNumber, Round);
+					Battle->GetCurrentRoundView(ViewAgain, CurrentId);
+					TestTrue(TEXT("P05 같은 라운드에서 두 번 조회해도 순서·Roll이 같다"),
+						OrderKey(View) == OrderKey(ViewAgain));
+					for (const FRoundOrderEntry& Entry : View.OrderedEntries)
+					{
+						TestTrue(TEXT("P05 Roll은 1~8이다"), Entry.RandomRoll >= 1 && Entry.RandomRoll <= 8);
+						TestEqual(TEXT("P05 최종 속도 = 기본 속도 + Roll"), Entry.FinalSpeed,
+							Entry.BaseSpeed + Entry.RandomRoll);
+					}
+					OutKeys.Add(OrderKey(View));
+					OutRolls.Add(RollsBySlot(View));
+				}
+
+				if (!TestTrue(TEXT("P05 대기로 차례를 넘긴다"), Wait(Battle, UnitId, RoundNumber)))
+				{
+					return false;
+				}
+			}
+
+			// 생존 4명이 정확히 한 번씩 차례를 받았다.
+			for (const FGuid& AliveId : AliveIds)
+			{
+				TestEqual(FString::Printf(TEXT("P05 %d라운드에 유닛 차례는 정확히 한 번이다"), Round),
+					Activated.FilterByPredicate([&AliveId](const FGuid& Id) { return Id == AliveId; }).Num(), 1);
+			}
+		}
+
+		FGuid NextId;
+		int32 NextRound = 0;
+		TestTrue(TEXT("P05 4번째 라운드 차례 시작"), Battle->BeginCurrentActivation(NextId, NextRound));
+		TestEqual(TEXT("P05 3라운드의 4번째 차례 뒤 라운드 번호는 4다"), NextRound, 4);
+		return true;
+	};
+
+	{
+		TArray<TArray<int32>> FirstKeys;
+		TArray<TArray<int32>> FirstRolls;
+		TArray<TArray<int32>> SecondKeys;
+		TArray<TArray<int32>> SecondRolls;
+		if (RunThreeRounds(7, FirstKeys, FirstRolls) && RunThreeRounds(7, SecondKeys, SecondRolls)
+			&& TestEqual(TEXT("P05 첫 실행 3라운드 기록"), FirstRolls.Num(), 3)
+			&& TestEqual(TEXT("P05 둘째 실행 3라운드 기록"), SecondKeys.Num(), 3))
+		{
+			TestFalse(TEXT("P05 Roll이 라운드마다 다시 뽑힌다 (3라운드가 모두 같지 않음)"),
+				FirstRolls[0] == FirstRolls[1] && FirstRolls[1] == FirstRolls[2]);
+			TestTrue(TEXT("P05 같은 Seed 재실행은 순서·Roll이 같다"), FirstKeys == SecondKeys);
+		}
+	}
+
+	// (3) 사망 유닛 제거. 사례마다 새 전투를 쓴다.
+	const auto ContainsUnit = [](const FBattleRoundState& View, const FGuid& UnitId)
+	{
+		return View.OrderedEntries.ContainsByPredicate(
+			[&UnitId](const FRoundOrderEntry& Entry) { return Entry.UnitInstanceId == UnitId; });
+	};
+
+	// a. 아직 차례가 오지 않은 유닛 사망
+	{
+		UBattleRuntime* Battle = StartDefault(11);
+		FGuid FirstId;
+		int32 Round = 0;
+		FBattleRoundState Before;
+		FGuid CurrentId;
+		if (Battle && TestTrue(TEXT("P05 3a 첫 차례 시작"), Battle->BeginCurrentActivation(FirstId, Round))
+			&& TestTrue(TEXT("P05 3a 사망 전 조회"), Battle->GetCurrentRoundView(Before, CurrentId))
+			&& TestEqual(TEXT("P05 3a 사망 전 Entry는 4개다"), Before.OrderedEntries.Num(), 4))
+		{
+			const FGuid DeadId = Before.OrderedEntries[2].UnitInstanceId;
+			TestTrue(TEXT("P05 3a 미행동 유닛 사망"), Battle->ChangeTotalHP(DeadId, -1000));
+			FBattleRoundState After;
+			Battle->GetCurrentRoundView(After, CurrentId);
+			TestEqual(TEXT("P05 3a 사망 후 Entry는 3개다"), After.OrderedEntries.Num(), 3);
+			TestFalse(TEXT("P05 3a 사망 유닛이 현재 목록에서 빠진다"), ContainsUnit(After, DeadId));
+			TestEqual(TEXT("P05 3a 현재 위치 유지"), After.CurrentEntryIndex, 0);
+			TestEqual(TEXT("P05 3a 현재 유닛 유지"), CurrentId, FirstId);
+
+			TArray<FGuid> Activated;
+			FGuid UnitId = FirstId;
+			int32 UnitRound = Round;
+			bool bOk = true;
+			for (int32 Turn = 0; Turn < 3 && bOk; ++Turn)
+			{
+				if (Turn > 0)
+				{
+					bOk = TestTrue(TEXT("P05 3a 남은 차례 시작"), Battle->BeginCurrentActivation(UnitId, UnitRound));
+				}
+				if (bOk)
+				{
+					TestEqual(TEXT("P05 3a 남은 차례는 1라운드다"), UnitRound, 1);
+					Activated.Add(UnitId);
+					bOk = TestTrue(TEXT("P05 3a 대기"), Wait(Battle, UnitId, UnitRound));
+				}
+			}
+			TestFalse(TEXT("P05 3a 사망 유닛은 그 라운드에 차례가 없다"), Activated.Contains(DeadId));
+
+			FGuid NextId;
+			int32 NextRound = 0;
+			FBattleRoundState NextView;
+			if (bOk && TestTrue(TEXT("P05 3a 다음 라운드 차례 시작"), Battle->BeginCurrentActivation(NextId, NextRound))
+				&& TestTrue(TEXT("P05 3a 다음 라운드 조회"), Battle->GetCurrentRoundView(NextView, CurrentId)))
+			{
+				TestEqual(TEXT("P05 3a 다음 라운드 번호는 2다"), NextView.RoundNumber, 2);
+				TestEqual(TEXT("P05 3a 다음 라운드 Entry는 3개다"), NextView.OrderedEntries.Num(), 3);
+				TestFalse(TEXT("P05 3a 사망 유닛은 다음 라운드 목록에도 없다"), ContainsUnit(NextView, DeadId));
+			}
+		}
+	}
+
+	// b. 이미 행동한 유닛 사망 (2번째 차례 중 1번째 유닛)
+	{
+		UBattleRuntime* Battle = StartDefault(12);
+		FGuid FirstId;
+		FGuid SecondId;
+		int32 Round = 0;
+		FBattleRoundState Before;
+		FGuid CurrentId;
+		if (Battle && TestTrue(TEXT("P05 3b 첫 차례 시작"), Battle->BeginCurrentActivation(FirstId, Round))
+			&& TestTrue(TEXT("P05 3b 첫 차례 대기"), Wait(Battle, FirstId, Round))
+			&& TestTrue(TEXT("P05 3b 둘째 차례 시작"), Battle->BeginCurrentActivation(SecondId, Round))
+			&& TestTrue(TEXT("P05 3b 사망 전 조회"), Battle->GetCurrentRoundView(Before, CurrentId)))
+		{
+			TestEqual(TEXT("P05 3b 사망 전 현재 위치는 1이다"), Before.CurrentEntryIndex, 1);
+			TestTrue(TEXT("P05 3b 행동한 유닛 사망"), Battle->ChangeTotalHP(FirstId, -1000));
+			FBattleRoundState After;
+			Battle->GetCurrentRoundView(After, CurrentId);
+			TestEqual(TEXT("P05 3b 사망 후 Entry는 3개다"), After.OrderedEntries.Num(), 3);
+			TestFalse(TEXT("P05 3b 사망 유닛이 목록에서 빠진다"), ContainsUnit(After, FirstId));
+			TestEqual(TEXT("P05 3b 현재 위치가 1 줄어든다"), After.CurrentEntryIndex, Before.CurrentEntryIndex - 1);
+			TestEqual(TEXT("P05 3b 현재 유닛 유지"), CurrentId, SecondId);
+			TestTrue(TEXT("P05 3b 진행 중 표시 유지"), After.bActivationInProgress);
+		}
+	}
+
+	// c. 차례 진행 중인 유닛 사망
+	{
+		UBattleRuntime* Battle = StartDefault(13);
+		FGuid FirstId;
+		int32 Round = 0;
+		FBattleRoundState Before;
+		FGuid CurrentId;
+		if (Battle && TestTrue(TEXT("P05 3c 첫 차례 시작"), Battle->BeginCurrentActivation(FirstId, Round))
+			&& TestTrue(TEXT("P05 3c 사망 전 조회"), Battle->GetCurrentRoundView(Before, CurrentId))
+			&& TestEqual(TEXT("P05 3c 사망 전 Entry는 4개다"), Before.OrderedEntries.Num(), 4))
+		{
+			const FGuid ExpectedNextId = Before.OrderedEntries[1].UnitInstanceId;
+			TestTrue(TEXT("P05 3c 진행 중 유닛 사망"), Battle->ChangeTotalHP(FirstId, -1000));
+			FBattleRoundState After;
+			if (TestTrue(TEXT("P05 3c 사망 후 조회"), Battle->GetCurrentRoundView(After, CurrentId)))
+			{
+				TestEqual(TEXT("P05 3c 사망 후 Entry는 3개다"), After.OrderedEntries.Num(), 3);
+				TestFalse(TEXT("P05 3c 진행 중 표시가 꺼진다"), After.bActivationInProgress);
+				TestFalse(TEXT("P05 3c 사망 유닛이 목록에서 빠진다"), ContainsUnit(After, FirstId));
+			}
+			FGuid NextId;
+			int32 NextRound = 0;
+			TestTrue(TEXT("P05 3c 다음 차례 시작"), Battle->BeginCurrentActivation(NextId, NextRound));
+			TestEqual(TEXT("P05 3c 다음 차례는 사망 전 목록의 바로 다음 유닛이다"), NextId, ExpectedNextId);
+			TestEqual(TEXT("P05 3c 다음 차례는 같은 라운드다"), NextRound, 1);
+		}
+	}
+
+	// (4) 동률 규칙: FinalSpeed DESC → BaseSpeed DESC → Ally 먼저 → Slot Index ASC
+	{
+		int32 BaseSpeedTies = 0;
+		int32 SideTies = 0;
+		int32 SlotTies = 0;
+		int32 EnemySlotTies = 0;
+		bool bOrderValid = true;
+		// 기본 구성, 아군 10·10(아군끼리 동률), 적 10·10(적끼리 동률) 구성을 각각 Seed 1~200으로 돌린다.
+		const TArray<TArray<UUnitDefinition*>> Configs = {
+			{Ally11, Ally10, Enemy11, Enemy10},
+			{Ally10, Ally10B, Enemy11, Enemy10},
+			{Ally11, Ally10, Enemy10, Enemy10B}};
+		for (const TArray<UUnitDefinition*>& Config : Configs)
+		{
+			for (int32 Seed = 1; Seed <= 200 && bOrderValid; ++Seed)
+			{
+				UBattleRuntime* Battle = StartBattle(Seed, Config[0], Config[1], Config[2], Config[3]);
+				FBattleRoundState View;
+				FGuid CurrentId;
+				if (!Battle || !TestTrue(TEXT("P05 동률 검사 라운드 조회"), Battle->GetCurrentRoundView(View, CurrentId))
+					|| !TestEqual(TEXT("P05 동률 검사 Entry는 4개다"), View.OrderedEntries.Num(), 4))
+				{
+					bOrderValid = false;
+					break;
+				}
+				for (int32 Index = 0; Index + 1 < View.OrderedEntries.Num(); ++Index)
+				{
+					const FRoundOrderEntry& A = View.OrderedEntries[Index];
+					const FRoundOrderEntry& B = View.OrderedEntries[Index + 1];
+					bool bPairValid = false;
+					if (A.FinalSpeed != B.FinalSpeed)
+					{
+						bPairValid = A.FinalSpeed > B.FinalSpeed;
+					}
+					else if (A.BaseSpeed != B.BaseSpeed)
+					{
+						bPairValid = A.BaseSpeed > B.BaseSpeed;
+						++BaseSpeedTies;
+					}
+					else if (A.SlotId.Side != B.SlotId.Side)
+					{
+						bPairValid = A.SlotId.Side == EBattleSide::Ally;
+						++SideTies;
+					}
+					else
+					{
+						bPairValid = A.SlotId.Index < B.SlotId.Index;
+						++SlotTies;
+						EnemySlotTies += A.SlotId.Side == EBattleSide::Enemy ? 1 : 0;
+					}
+					if (!bPairValid)
+					{
+						AddError(FString::Printf(TEXT("P05 Seed %d: %d번째와 %d번째 Entry가 동률 규칙을 어긴다"),
+							Seed, Index, Index + 1));
+						bOrderValid = false;
+					}
+				}
+			}
+		}
+		TestTrue(TEXT("P05 Seed 1~200 모든 인접 쌍이 동률 규칙을 지킨다"), bOrderValid);
+		TestTrue(TEXT("P05 최종 속도 같고 기본 속도로 갈린 경우가 생겼다"), BaseSpeedTies > 0);
+		TestTrue(TEXT("P05 최종·기본 속도 같고 아군·적으로 갈린 경우가 생겼다"), SideTies > 0);
+		TestTrue(TEXT("P05 최종·기본 속도 같고 같은 진영 슬롯 번호로 갈린 경우가 생겼다"), SlotTies > 0);
+		TestTrue(TEXT("P05 적끼리 최종·기본 속도 같아 슬롯 번호로 갈린 경우가 생겼다"), EnemySlotTies > 0);
+	}
+
+	// (5) UI 조회 경계
+	{
+		UBattleRuntime* Fresh = NewObject<UBattleRuntime>();
+		FBattleRoundState View;
+		FGuid CurrentId;
+		TestFalse(TEXT("P05 전투 시작 전 라운드 조회는 실패한다"), Fresh->GetCurrentRoundView(View, CurrentId));
+
+		UBattleRuntime* Battle = StartDefault(21);
+		FGuid BegunId;
+		int32 Round = 0;
+		if (Battle && TestTrue(TEXT("P05 UI 첫 차례 시작"), Battle->BeginCurrentActivation(BegunId, Round))
+			&& TestTrue(TEXT("P05 UI 라운드 조회 성공"), Battle->GetCurrentRoundView(View, CurrentId)))
+		{
+			TestEqual(TEXT("P05 UI 라운드 번호는 1이다"), View.RoundNumber, 1);
+			TestEqual(TEXT("P05 UI Entry는 4개다"), View.OrderedEntries.Num(), 4);
+			TestEqual(TEXT("P05 UI 현재 위치는 0이다"), View.CurrentEntryIndex, 0);
+			TestEqual(TEXT("P05 UI 현재 유닛은 차례 시작 반환값과 같다"), CurrentId, BegunId);
+
+			const TArray<int32> OriginalKey = OrderKey(View);
+			View.OrderedEntries.Empty();
+			View.CurrentEntryIndex = 3;
+			FBattleRoundState Requeried;
+			FGuid RequeriedId;
+			Battle->GetCurrentRoundView(Requeried, RequeriedId);
+			TestEqual(TEXT("P05 UI 복사본을 비워도 내부 Entry는 4개다"), Requeried.OrderedEntries.Num(), 4);
+			TestTrue(TEXT("P05 UI 복사본을 고쳐도 내부 순서·Roll이 같다"), OrderKey(Requeried) == OriginalKey);
+			TestEqual(TEXT("P05 UI 복사본을 고쳐도 내부 현재 위치는 0이다"), Requeried.CurrentEntryIndex, 0);
+			TestEqual(TEXT("P05 UI 복사본을 고쳐도 현재 유닛이 같다"), RequeriedId, BegunId);
+		}
+	}
+
+	return true;
+}
+#endif

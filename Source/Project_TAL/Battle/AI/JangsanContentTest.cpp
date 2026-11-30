@@ -14,7 +14,8 @@
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FJangsanContentTest, "ProjectTAL.P24.JangsanContent",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-namespace
+// Unity 빌드에서 다른 cpp의 지역 변수(Body, Tail 등)를 가리지 않도록 이름 있는 namespace로 둔다.
+namespace JangsanContentTestParts
 {
 	const FName Head(TEXT("j_head"));
 	const FName Body(TEXT("j_body"));
@@ -142,6 +143,7 @@ namespace
 
 bool FJangsanContentTest::RunTest(const FString& Parameters)
 {
+	using namespace JangsanContentTestParts;
 	UUnitDefinition* Jangsan = LoadAsset<UUnitDefinition>(TEXT("/Game/DataAssets/UnitDefinition/Enemy/UDA_Jangsan.UDA_Jangsan"));
 	UUnitDefinition* Dolsoe = LoadAsset<UUnitDefinition>(TEXT("/Game/DataAssets/UnitDefinition/Ally/UDA_Dolsoe.UDA_Dolsoe"));
 	UUnitDefinition* Musa = LoadAsset<UUnitDefinition>(TEXT("/Game/DataAssets/UnitDefinition/Ally/UDA_Musa.UDA_Musa"));

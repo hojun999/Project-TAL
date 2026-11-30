@@ -853,4 +853,135 @@ bool FBattlePresentationTest::RunTest(const FString& Parameters)
 	World->DestroyWorld(false);
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleSlotPlacementTest, "ProjectTAL.P03.BattleSlotPlacement",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FBattleSlotPlacementTest::RunTest(const FString& Parameters)
+{
+	UUnitDefinition* AllyDefinition = MakePresentationUnit(EDeathConditionType::TotalHPDepleted);
+	UUnitDefinition* EnemyDefinition = MakePresentationUnit(EDeathConditionType::TotalHPDepleted);
+	const auto StartRuntime = [&](const int32 AllyCount, const int32 EnemyCount)
+	{
+		UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>();
+		TArray<FBattleParticipantInput> Allies;
+		for (int32 Index = 0; Index < AllyCount; ++Index)
+		{
+			FBattleParticipantInput& Ally = Allies.AddDefaulted_GetRef();
+			Ally.Definition = AllyDefinition;
+			Ally.PartyEquipmentState = Party;
+			Ally.CharacterId = FGuid::NewGuid();
+			Party->RegisterCharacter(Ally.CharacterId, AllyDefinition);
+		}
+		TArray<FBattleParticipantInput> Enemies;
+		Enemies.SetNum(EnemyCount);
+		for (FBattleParticipantInput& Enemy : Enemies)
+		{
+			Enemy.Definition = EnemyDefinition;
+		}
+		UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+		return Runtime->StartBattle(Allies, Enemies, 3) ? Runtime : nullptr;
+	};
+	const auto CheckSide = [&](UBattleRuntime* Runtime, const EBattleSide Side, const int32 Count, const FString& Label)
+	{
+		TArray<FGuid> Ids;
+		Runtime->GetUnitInstanceIds(Side, Ids);
+		bool bValid = Ids.Num() == Count;
+		for (int32 Index = 0; bValid && Index < Ids.Num(); ++Index)
+		{
+			FBattleSlotId SlotId;
+			// Index 0..N-1 순서 일치는 진영 내 중복 없음도 함께 보장한다.
+			bValid = Runtime->GetSlotId(Ids[Index], SlotId) && SlotId.Side == Side && SlotId.Index == Index;
+		}
+		TestTrue(Label, bValid);
+	};
+
+	// A: N개 슬롯
+	const TArray<TPair<int32, int32>> Counts = {{1, 1}, {2, 1}, {2, 2}, {4, 4}};
+	for (const TPair<int32, int32>& Count : Counts)
+	{
+		const FString Label = FString::Printf(TEXT("%dvs%d"), Count.Key, Count.Value);
+		UBattleRuntime* Runtime = StartRuntime(Count.Key, Count.Value);
+		if (!TestNotNull(Label + TEXT(" 시작"), Runtime)) return false;
+		CheckSide(Runtime, EBattleSide::Ally, Count.Key, Label + TEXT(" 아군 SlotId"));
+		CheckSide(Runtime, EBattleSide::Enemy, Count.Value, Label + TEXT(" 적 SlotId"));
+		TArray<FGuid> AllyIds, EnemyIds;
+		Runtime->GetUnitInstanceIds(EBattleSide::Ally, AllyIds);
+		Runtime->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+		FBattleSlotId AllyZero, EnemyZero;
+		TestTrue(Label + TEXT(" Ally 0 != Enemy 0"), Runtime->GetSlotId(AllyIds[0], AllyZero)
+			&& Runtime->GetSlotId(EnemyIds[0], EnemyZero) && !(AllyZero == EnemyZero));
+	}
+
+	// B: 조회 경계
+	UBattleRuntime* Runtime = StartRuntime(2, 2);
+	if (!TestNotNull(TEXT("2vs2 시작"), Runtime)) return false;
+	FBattleSlotId MissingSlot;
+	MissingSlot.Index = 7;
+	TestFalse(TEXT("없는 GUID 조회 실패"), Runtime->GetSlotId(FGuid::NewGuid(), MissingSlot));
+	TestFalse(TEXT("없는 GUID 결과 무효"), MissingSlot.IsValid());
+	TArray<FGuid> AllyIds, EnemyIds;
+	Runtime->GetUnitInstanceIds(EBattleSide::Ally, AllyIds);
+	Runtime->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+	FBattleUnitRuntime DeadAlly;
+	TestTrue(TEXT("Ally 0 사망"), Runtime->ChangeTotalHP(AllyIds[0], -10)
+		&& Runtime->GetUnitRuntime(AllyIds[0], DeadAlly) && DeadAlly.IsDead());
+	CheckSide(Runtime, EBattleSide::Ally, 2, TEXT("사망 후 아군 SlotId 불변"));
+
+	// C: SlotId와 위치 분리 (View 4개를 모두 검사하려고 사망자 없는 새 2vs2를 쓴다)
+	Runtime = StartRuntime(2, 2);
+	if (!TestNotNull(TEXT("위치 분리용 2vs2 시작"), Runtime)) return false;
+	Runtime->GetUnitInstanceIds(EBattleSide::Ally, AllyIds);
+	Runtime->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+	TMap<FGuid, FBattleSlotId> Recorded;
+	for (const FGuid& Id : AllyIds)
+	{
+		Runtime->GetSlotId(Id, Recorded.Add(Id));
+	}
+	for (const FGuid& Id : EnemyIds)
+	{
+		Runtime->GetSlotId(Id, Recorded.Add(Id));
+	}
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+	WorldContext.SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	TArray<ABattleSlotAnchor*> Anchors;
+	for (const EBattleSide Side : {EBattleSide::Ally, EBattleSide::Enemy})
+	{
+		for (int32 Index = 0; Index < 2; ++Index)
+		{
+			ABattleSlotAnchor* Anchor = AddPresentationAnchor(World, Side, Index);
+			// 번호와 반대 순서: Index 0이 오른쪽(x=100), Index 1이 왼쪽(x=0).
+			Anchor->SetActorLocation(FVector((1 - Index) * 100.0, Side == EBattleSide::Ally ? 0.0 : 500.0, 0.0));
+			Anchors.Add(Anchor);
+		}
+	}
+	UUnitVisualDefinition* AllyVisual = MakePresentationVisual(AllyDefinition);
+	UUnitVisualDefinition* EnemyVisual = MakePresentationVisual(EnemyDefinition);
+	TArray<FBattleUnitViewSpawnRequest> Requests = {
+		MakeSpawnRequest(AllyIds[0], AllyVisual), MakeSpawnRequest(AllyIds[1], AllyVisual),
+		MakeSpawnRequest(EnemyIds[0], EnemyVisual), MakeSpawnRequest(EnemyIds[1], EnemyVisual)};
+	UBattlePresentation* Presentation = NewObject<UBattlePresentation>();
+	FBattlePresentationInitResult InitResult;
+	TestTrue(TEXT("반대 순서 Anchor로 Presentation 시작"), Presentation->Initialize(World, Runtime, Requests, InitResult));
+	for (const TPair<FGuid, FBattleSlotId>& Pair : Recorded)
+	{
+		const FString Label = FString::Printf(TEXT("%s %d"),
+			Pair.Value.Side == EBattleSide::Ally ? TEXT("Ally") : TEXT("Enemy"), Pair.Value.Index);
+		const ABattleUnitViewActor* View = Presentation->GetUnitView(Pair.Key);
+		ABattleSlotAnchor* const* Anchor = Anchors.FindByPredicate([&Pair](const ABattleSlotAnchor* Candidate)
+		{
+			return Candidate->SlotId == Pair.Value;
+		});
+		TestTrue(Label + TEXT(" View 위치 == Anchor 위치"), IsValid(View) && Anchor
+			&& View->GetActorLocation().Equals((*Anchor)->GetActorLocation()));
+		FBattleSlotId After;
+		TestTrue(Label + TEXT(" SlotId 기록과 동일"), Runtime->GetSlotId(Pair.Key, After) && After == Pair.Value);
+	}
+	Presentation->Shutdown();
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	return true;
+}
 #endif
