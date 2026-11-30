@@ -6,6 +6,12 @@
 #include "Battle/Runtime/UnitDefinition.h"
 #include "UnitVisualDefinition.h"
 
+namespace
+{
+	// RenderLayer 1 차이당 스프라이트 면의 수직(로컬 Y) 방향 간격(cm). 직교 카메라 깊이 정밀도에 충분하고 화면 위치 차이는 거의 없다.
+	constexpr double RenderLayerDepthGap = 1.0;
+}
+
 ABattleUnitViewActor::ABattleUnitViewActor()
 {
 	PrimaryActorTick.bCanEverTick = false;
@@ -23,6 +29,7 @@ void ABattleUnitViewActor::ClearView()
 		}
 	}
 	RuntimeParts.Reset();
+	PartRenderOffsets.Reset();
 	ActiveParticipants.Reset();
 	ActivePlayback = EPlayback::None;
 	bDeathAccepted = false;
@@ -86,8 +93,50 @@ bool ABattleUnitViewActor::InitializeView(const FGuid InUnitInstanceId, UUnitVis
 		}
 		Runtime.Component->PlayFromStart();
 	}
+	ApplyPartTransforms();
 	bInitialized = true;
 	return true;
+}
+
+void ABattleUnitViewActor::ApplyPartTransforms()
+{
+	if (!Definition) return;
+	// SetRelative*는 월드 변환을 거쳐 상대값을 다시 구하므로, 음수 축척 파츠가 회전·비균등 축척 부모 아래 있으면 회전이 틀어진다.
+	// 상대값을 그대로 넣고 월드 변환만 다시 계산한다(자식은 부모 갱신 때 함께 갱신됨).
+	const auto SetRelative = [](USceneComponent* Component, const FTransform& Transform)
+	{
+		Component->SetRelativeLocation_Direct(Transform.GetLocation());
+		Component->SetRelativeRotation_Direct(Transform.Rotator());
+		Component->SetRelativeScale3D_Direct(Transform.GetScale3D());
+		Component->UpdateComponentToWorld();
+	};
+	for (const FVisualPartDefinition& Part : Definition->Parts)
+	{
+		FVisualPartRuntime* Runtime = RuntimeParts.Find(Part.VisualPartId);
+		if (Runtime && IsValid(Runtime->Component) && Part.RelativeTransform.IsValid())
+			SetRelative(Runtime->Component, Part.RelativeTransform);
+	}
+	// 오프셋은 위치만 바꾸므로 부모 회전·축척에 기대는 아래 계산은 파츠 순서와 무관하다.
+	// 부모와의 Layer 차이만 더하므로 월드 깊이는 자기 Layer × 간격이 되고 누적되지 않는다.
+	PartRenderOffsets.Reset();
+	for (const FVisualPartDefinition& Part : Definition->Parts)
+	{
+		const FVisualPartDefinition* ParentPart = Definition->FindVisualPart(Part.ParentVisualPartId);
+		const int32 LayerDelta = Part.RenderLayer - (ParentPart ? ParentPart->RenderLayer : 0);
+		FVisualPartRuntime* Runtime = RuntimeParts.Find(Part.VisualPartId);
+		const USceneComponent* Parent = Runtime && IsValid(Runtime->Component) ? Runtime->Component->GetAttachParent() : nullptr;
+		if (LayerDelta == 0 || !Parent || !Part.RelativeTransform.IsValid()) continue;
+		// shortcut: 전투 카메라가 월드 +Y 쪽(BattleRotation yaw -50)에 있다고 보고 스프라이트 법선(로컬 Y) 중 +Y 쪽을 고른다.
+		// 유닛이 yaw ±90 근처로 돌거나 카메라가 -Y 쪽으로 가면 틀린다. 그런 카메라·배치가 생길 때 카메라 방향을 인자로 받도록 바꾼다.
+		// shortcut: 부모·자식 스프라이트 면이 서로 다른 각도(예: 부모 yaw 회전)면 법선이 달라 '누적 없음'이 정확하지 않다. 그런 파츠 배치가 생기면 월드 깊이를 직접 맞추도록 바꾼다.
+		FVector Normal = Runtime->Component->GetComponentTransform().GetUnitAxis(EAxis::Y);
+		if (Normal.Y < 0.0) Normal = -Normal;
+		const FVector Offset = Parent->GetComponentTransform().InverseTransformVector(Normal * (LayerDelta * RenderLayerDepthGap));
+		FTransform Moved = Part.RelativeTransform;
+		Moved.AddToTranslation(Offset);
+		SetRelative(Runtime->Component, Moved);
+		PartRenderOffsets.Add(Part.VisualPartId, Offset);
+	}
 }
 
 #if WITH_EDITOR
@@ -100,13 +149,13 @@ FName ABattleUnitViewActor::FindPreviewVisualPartId(const USceneComponent* Compo
 
 void ABattleUnitViewActor::ApplyPreviewPartTransforms()
 {
-	if (!Definition) return;
-	for (const FVisualPartDefinition& Part : Definition->Parts)
-	{
-		FVisualPartRuntime* Runtime = RuntimeParts.Find(Part.VisualPartId);
-		if (Runtime && IsValid(Runtime->Component) && Part.RelativeTransform.IsValid())
-			Runtime->Component->SetRelativeTransform(Part.RelativeTransform);
-	}
+	ApplyPartTransforms();
+}
+
+FTransform ABattleUnitViewActor::RemovePreviewRenderOffset(const FName VisualPartId, FTransform RelativeTransform) const
+{
+	if (const FVector* Offset = PartRenderOffsets.Find(VisualPartId)) RelativeTransform.AddToTranslation(-*Offset);
+	return RelativeTransform;
 }
 #endif
 
@@ -354,6 +403,20 @@ bool ABattleUnitViewActor::GetGameplayPartFocusTransform(const FName GameplayPar
 	return true;
 }
 
+bool ABattleUnitViewActor::GetSelectionAnchorX(const FName GameplayPartId, double& OutLocalX) const
+{
+	OutLocalX = 0.0;
+	const FVisualPartDefinition* FocusPart = Definition ? Definition->Parts.FindByPredicate([GameplayPartId](const FVisualPartDefinition& Part)
+	{
+		return Part.GameplayPartId == GameplayPartId && Part.bGameplayPartFocus;
+	}) : nullptr;
+	const FVisualPartRuntime* Runtime = FocusPart ? RuntimeParts.Find(FocusPart->VisualPartId) : nullptr;
+	if (!Runtime || !Runtime->Component) return false;
+	const FVector World = (FocusPart->FocusLocalTransform * Runtime->Component->GetComponentTransform()).GetLocation();
+	OutLocalX = GetActorTransform().InverseTransformPosition(World).X;
+	return true;
+}
+
 bool ABattleUnitViewActor::GetGameplayPartDamageLocation(const FName GameplayPartId, FVector& OutLocation) const
 {
 	OutLocation = FVector::ZeroVector;
@@ -384,9 +447,10 @@ bool ABattleUnitViewActor::GetUnitFocusTransform(FTransform& OutWorldTransform) 
 }
 
 bool ABattleUnitViewActor::TraceGameplayPart(const FVector& Start, const FVector& End,
-	FName& OutPartId, double& OutDistance) const
+	FName& OutPartId, double& OutDistance, FName* OutVisualPartId) const
 {
 	OutPartId = NAME_None;
+	if (OutVisualPartId) *OutVisualPartId = NAME_None;
 	OutDistance = TNumericLimits<double>::Max();
 	if (!Definition || bEndingPlay || bDeathAccepted) return false;
 	for (const FVisualPartDefinition& Part : Definition->Parts)
@@ -416,6 +480,7 @@ bool ABattleUnitViewActor::TraceGameplayPart(const FVector& Start, const FVector
 		{
 			OutPartId = Part.GameplayPartId;
 			OutDistance = Distance;
+			if (OutVisualPartId) *OutVisualPartId = Part.VisualPartId;
 		}
 	}
 	return !OutPartId.IsNone();
@@ -658,6 +723,225 @@ bool FUnitViewTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("숨긴 Focus 실패"), HierarchyView->GetGameplayPartFocusTransform(TEXT("child"), Focus));
 	TestTrue(TEXT("Focus 실패 out Identity"), Focus.Equals(FTransform::Identity));
 
+	World->DestroyWorld(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPartRenderOrderTest, "ProjectTAL.P55.PartRenderOrder",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPartRenderOrderTest::RunTest(const FString& Parameters)
+{
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	World->InitializeActorsForPlay(FURL());
+	const auto Spawn = [World](UUnitVisualDefinition* Definition, const double Yaw) -> ABattleUnitViewActor*
+	{
+		ABattleUnitViewActor* View = World->SpawnActor<ABattleUnitViewActor>();
+		return View && View->InitializeView(FGuid::NewGuid(), Definition,
+			FTransform(FRotator(0.0, Yaw, 0.0), FVector(100.0, 0.0, 0.0))) ? View : nullptr;
+	};
+
+	// Layer 0만 있는 정의는 원본 RelativeTransform 위치 그대로다.
+	UUnitVisualDefinition* Flat = MakeTestDefinition();
+	ABattleUnitViewActor* FlatView = Spawn(Flat, 0.0);
+	if (!TestNotNull(TEXT("Layer 0 유닛 초기화"), FlatView) || !TestEqual(TEXT("Layer 0 파츠 수"), FlatView->RuntimeParts.Num(), 3))
+	{
+		World->DestroyWorld(false);
+		return false;
+	}
+	TestEqual(TEXT("Layer 0 오프셋 없음"), FlatView->PartRenderOffsets.Num(), 0);
+	for (const FVisualPartDefinition& Part : Flat->Parts)
+		TestTrue(*FString::Printf(TEXT("Layer 0 %s 상대 위치 기존과 동일"), *Part.VisualPartId.ToString()),
+			FlatView->RuntimeParts.FindChecked(Part.VisualPartId).Component->GetRelativeLocation() == Part.RelativeTransform.GetLocation());
+
+	// root(2) → hand(3) → child(1) 부착 구조. 월드 깊이는 누적 합(2, 5, 6)이 아니라 자기 Layer × 간격이어야 한다.
+	UUnitVisualDefinition* Layered = MakeTestDefinition();
+	const TMap<FName, int32> Layers = {{TEXT("root"), 2}, {TEXT("hand"), 3}, {TEXT("child"), 1}};
+	for (FVisualPartDefinition& Part : Layered->Parts) Part.RenderLayer = Layers.FindChecked(Part.VisualPartId);
+	for (const double Yaw : {0.0, 180.0})
+	{
+		ABattleUnitViewActor* BaseView = Spawn(Flat, Yaw);
+		ABattleUnitViewActor* View = Spawn(Layered, Yaw);
+		if (!TestNotNull(TEXT("비교용 Layer 0 유닛"), BaseView) || !TestNotNull(TEXT("Layer 유닛"), View)
+			|| !TestEqual(TEXT("Layer 유닛 파츠 수"), View->RuntimeParts.Num(), 3)) continue;
+		const auto CheckDepth = [&](const TCHAR* Stage)
+		{
+			for (const TPair<FName, int32>& Entry : Layers)
+			{
+				const FVector Base = BaseView->RuntimeParts.FindChecked(Entry.Key).Component->GetComponentLocation();
+				const FVector Moved = View->RuntimeParts.FindChecked(Entry.Key).Component->GetComponentLocation();
+				const FString Label = FString::Printf(TEXT("%s yaw %.0f %s"), Stage, Yaw, *Entry.Key.ToString());
+				TestEqual(*(Label + TEXT(" 카메라(+Y) 쪽 깊이 = Layer × 간격")), Moved.Y - Base.Y, Entry.Value * RenderLayerDepthGap, 1e-6);
+				TestEqual(*(Label + TEXT(" X 불변")), Moved.X, Base.X, 1e-6);
+				TestEqual(*(Label + TEXT(" Z 불변")), Moved.Z, Base.Z, 1e-6);
+			}
+		};
+		CheckDepth(TEXT("초기화"));
+#if WITH_EDITOR
+		View->ApplyPreviewPartTransforms();
+		View->ApplyPreviewPartTransforms();
+		CheckDepth(TEXT("미리보기 재적용 2회"));
+		// 사용자가 미리보기에서 hand를 X로 5 옮긴 상황. 역기록 값에는 깊이 오프셋이 없어야 한다.
+		UPaperFlipbookComponent* Hand = View->RuntimeParts.FindChecked(TEXT("hand")).Component;
+		TestTrue(TEXT("hand 오프셋 있음"), View->PartRenderOffsets.Contains(TEXT("hand")));
+		Hand->SetRelativeLocation(Hand->GetRelativeLocation() + FVector(5.0, 0.0, 0.0));
+		const FTransform Authored = View->RemovePreviewRenderOffset(TEXT("hand"), Hand->GetRelativeTransform());
+		TestEqual(TEXT("미리보기 역기록 위치 = 원본 + 사용자 이동"), Authored.GetLocation(),
+			Layered->FindVisualPart(TEXT("hand"))->RelativeTransform.GetLocation() + FVector(5.0, 0.0, 0.0), 1e-6f);
+#endif
+	}
+
+	// 회전·축척 있는 부모(root: pitch 30, 축척 2·1·1.5)와 좌우 반전 자식(hand: X 축척 -1, pitch 10).
+	// pitch는 로컬 Y축 회전이라 스프라이트 면이 평행하게 남으므로 깊이는 여전히 자기 Layer × 간격이어야 한다.
+	// SetRelative*로 넣으면 엔진이 월드 변환을 거쳐 hand 회전을 10 → 10.76도로 틀었다(ApplyPartTransforms는 상대값을 직접 넣어 막음).
+	UUnitVisualDefinition* FlatTilted = MakeTestDefinition();
+	for (FVisualPartDefinition& Part : FlatTilted->Parts)
+	{
+		if (Part.VisualPartId == TEXT("root"))
+			Part.RelativeTransform = FTransform(FRotator(30.0, 0.0, 0.0), Part.RelativeTransform.GetLocation(), FVector(2.0, 1.0, 1.5));
+		else if (Part.VisualPartId == TEXT("hand"))
+			Part.RelativeTransform = FTransform(FRotator(10.0, 0.0, 0.0), Part.RelativeTransform.GetLocation(), FVector(-1.0, 1.0, 1.0));
+	}
+	UUnitVisualDefinition* Tilted = DuplicateObject<UUnitVisualDefinition>(FlatTilted, GetTransientPackage());
+	for (FVisualPartDefinition& Part : Tilted->Parts) Part.RenderLayer = Layers.FindChecked(Part.VisualPartId);
+	for (const double Yaw : {0.0, 180.0})
+	{
+		ABattleUnitViewActor* BaseView = Spawn(FlatTilted, Yaw);
+		ABattleUnitViewActor* View = Spawn(Tilted, Yaw);
+		if (!TestNotNull(TEXT("회전 부모 비교용 유닛"), BaseView) || !TestNotNull(TEXT("회전 부모 Layer 유닛"), View)
+			|| !TestEqual(TEXT("회전 부모 파츠 수"), View->RuntimeParts.Num(), 3)) continue;
+		for (const TPair<FName, int32>& Entry : Layers)
+		{
+			const FVector Base = BaseView->RuntimeParts.FindChecked(Entry.Key).Component->GetComponentLocation();
+			const FVector Moved = View->RuntimeParts.FindChecked(Entry.Key).Component->GetComponentLocation();
+			const FString Label = FString::Printf(TEXT("회전 부모·반전 yaw %.0f %s"), Yaw, *Entry.Key.ToString());
+			TestEqual(*(Label + TEXT(" 카메라(+Y) 쪽 깊이 = Layer × 간격")), Moved.Y - Base.Y, Entry.Value * RenderLayerDepthGap, 1e-4);
+			TestEqual(*(Label + TEXT(" X 불변")), Moved.X, Base.X, 1e-4);
+			TestEqual(*(Label + TEXT(" Z 불변")), Moved.Z, Base.Z, 1e-4);
+		}
+#if WITH_EDITOR
+		// 역기록은 위치 오프셋만 빼고 회전·축척(좌우 반전 포함)은 그대로 돌려줘야 한다.
+		for (const FName Id : {FName(TEXT("root")), FName(TEXT("hand"))})
+		{
+			const FTransform& Source = Tilted->FindVisualPart(Id)->RelativeTransform;
+			const FTransform Authored = View->RemovePreviewRenderOffset(Id, View->RuntimeParts.FindChecked(Id).Component->GetRelativeTransform());
+			const FString Label = FString::Printf(TEXT("회전 부모·반전 yaw %.0f %s 역기록"), Yaw, *Id.ToString());
+			TestTrue(*(Label + TEXT(" 위치")), Authored.GetLocation().Equals(Source.GetLocation(), 1e-4));
+			TestTrue(*(Label + TEXT(" 회전")), Authored.GetRotation().Equals(Source.GetRotation(), 1e-4));
+			TestTrue(*(Label + TEXT(" 축척")), Authored.GetScale3D().Equals(Source.GetScale3D(), 1e-4));
+		}
+#endif
+	}
+
+	// 클릭 검사는 저장 장산범의 복제본에서 모든 파츠의 로컬 Y를 0으로 만든 사본을 쓴다.
+	// TASK-55 3단계에서 저장 자산의 손 입력 로컬 Y를 0으로 정리했다(깊이는 RenderLayer 하나로 정함). 아래에서 그 상태를 함께 검사한다.
+	UUnitVisualDefinition* Saved = LoadObject<UUnitVisualDefinition>(nullptr,
+		TEXT("/Game/TAL/Debug/UnitView/Definitions/DA_P19_JangsanVisual.DA_P19_JangsanVisual"));
+	if (TestNotNull(TEXT("저장된 장산범 시각 정의"), Saved) && TestTrue(TEXT("장산범 파츠 2개 이상"), Saved->Parts.Num() > 1))
+	{
+		for (const FVisualPartDefinition& Part : Saved->Parts)
+		{
+			TestEqual(*FString::Printf(TEXT("저장 장산범 %s 로컬 Y = 0"), *Part.VisualPartId.ToString()),
+				Part.RelativeTransform.GetLocation().Y, 0.0);
+		}
+		UUnitVisualDefinition* Flattened = DuplicateObject<UUnitVisualDefinition>(Saved, GetTransientPackage());
+		for (FVisualPartDefinition& Part : Flattened->Parts)
+		{
+			FVector Location = Part.RelativeTransform.GetLocation();
+			Location.Y = 0.0;
+			Part.RelativeTransform.SetLocation(Location);
+		}
+		TArray<FIntPoint> Points;
+		for (int32 X = -60; X <= 280; X += 4)
+			for (int32 Z = 0; Z <= 320; Z += 4) Points.Add(FIntPoint(X, Z));
+		// 카메라가 있는 +Y 쪽에서 쏜다.
+		const auto Trace = [](const ABattleUnitViewActor* View, const FIntPoint& Point, const double DX = 0.0, const double DZ = 0.0)
+		{
+			FName Part;
+			double Distance;
+			View->TraceGameplayPart(FVector(Point.X + DX, 1000, Point.Y + DZ), FVector(Point.X + DX, -1000, Point.Y + DZ), Part, Distance);
+			return Part;
+		};
+
+		// 파츠마다 나머지를 숨겨 덮는 위치를 구한다. 오프셋은 스프라이트 법선 방향뿐이라 Layer를 바꿔도 덮는 위치는 같다.
+		// 마스크 픽셀 경계에 정확히 걸린 점은 제외한다. yaw 180 회전의 1e-13 오차가 깊이(Y)에 따라 달라져 경계 픽셀이 바뀐다
+		// (실측: 오른뒷발 (96,20)에서 픽셀 X가 Layer 2는 4.00000000000004, Layer 8은 3.99999999999997). 0.01cm 밀어도 판정이 같은 점만 쓴다.
+		TMap<FIntPoint, TArray<int32>> Cover;
+		TSet<FIntPoint> OnPixelEdge;
+		if (ABattleUnitViewActor* View = Spawn(Flattened, 180.0); TestNotNull(TEXT("덮는 위치 검사 유닛"), View))
+		{
+			for (int32 Index = 0; Index < Flattened->Parts.Num(); ++Index)
+			{
+				for (int32 Other = 0; Other < Flattened->Parts.Num(); ++Other)
+					View->RuntimeParts.FindChecked(Flattened->Parts[Other].VisualPartId).Component->SetVisibility(Other == Index);
+				for (const FIntPoint& Point : Points)
+				{
+					const bool bHit = !Trace(View, Point).IsNone();
+					for (const FVector2D Nudge : {FVector2D(0.01, 0.0), FVector2D(-0.01, 0.0), FVector2D(0.0, 0.01), FVector2D(0.0, -0.01)})
+						if (Trace(View, Point, Nudge.X, Nudge.Y).IsNone() == bHit) OnPixelEdge.Add(Point);
+					if (bHit) Cover.FindOrAdd(Point).Add(Index);
+				}
+			}
+		}
+		for (const FIntPoint& Point : OnPixelEdge) Cover.Remove(Point);
+		const auto TopIndex = [](const UUnitVisualDefinition* Definition, const TArray<int32>& Indices)
+		{
+			int32 Top = INDEX_NONE;
+			bool bUnique = false;
+			for (const int32 Index : Indices)
+			{
+				const int32 Layer = Definition->Parts[Index].RenderLayer;
+				if (Top == INDEX_NONE || Layer > Definition->Parts[Top].RenderLayer) { Top = Index; bUnique = true; }
+				else if (Layer == Definition->Parts[Top].RenderLayer) bUnique = false;
+			}
+			return bUnique ? Top : INDEX_NONE;
+		};
+
+		// (1) 원래 RenderLayer 그대로: 서로 다른 Gameplay Part가 겹친 위치에서 Layer가 가장 큰 파츠가 선택된다.
+		int32 OverlapCount = 0;
+		int32 MaxLayer = 0;
+		for (const FVisualPartDefinition& Part : Flattened->Parts) MaxLayer = FMath::Max(MaxLayer, Part.RenderLayer);
+		if (ABattleUnitViewActor* View = Spawn(Flattened, 180.0); TestNotNull(TEXT("원래 Layer 클릭 유닛"), View))
+		{
+			int32 Wrong = 0;
+			for (const TPair<FIntPoint, TArray<int32>>& Entry : Cover)
+			{
+				const int32 Top = TopIndex(Flattened, Entry.Value);
+				if (Top == INDEX_NONE || !Entry.Value.ContainsByPredicate([&](const int32 Index)
+					{ return Flattened->Parts[Index].GameplayPartId != Flattened->Parts[Top].GameplayPartId; })) continue;
+				++OverlapCount;
+				Wrong += Trace(View, Entry.Key) != Flattened->Parts[Top].GameplayPartId;
+			}
+			TestTrue(TEXT("서로 다른 부위가 겹친 위치를 하나 이상 찾음"), OverlapCount > 0);
+			TestEqual(TEXT("원래 Layer: 겹친 위치는 Layer 가장 큰 파츠 선택"), Wrong, 0);
+		}
+
+		// (2) 겹친 위치에서 가려진 파츠를 겹친 모든 파츠보다 큰 Layer로 올리면 그 파츠가 선택된다.
+		int32 RaisedCount = 0;
+		for (int32 Index = 0; Index < Flattened->Parts.Num(); ++Index)
+		{
+			const FVisualPartDefinition& Part = Flattened->Parts[Index];
+			TArray<FIntPoint> Hidden;
+			for (const TPair<FIntPoint, TArray<int32>>& Entry : Cover)
+			{
+				const int32 Top = TopIndex(Flattened, Entry.Value);
+				if (Top != INDEX_NONE && Entry.Value.Contains(Index) && Flattened->Parts[Top].GameplayPartId != Part.GameplayPartId)
+					Hidden.Add(Entry.Key);
+			}
+			if (Hidden.IsEmpty()) continue;
+			UUnitVisualDefinition* Raised = DuplicateObject<UUnitVisualDefinition>(Flattened, GetTransientPackage());
+			Raised->Parts[Index].RenderLayer = MaxLayer + 1;
+			ABattleUnitViewActor* View = Spawn(Raised, 180.0);
+			if (!TestNotNull(TEXT("Layer 올린 클릭 유닛"), View)) continue;
+			++RaisedCount;
+			int32 Wrong = 0;
+			for (const FIntPoint& Point : Hidden) Wrong += Trace(View, Point) != Part.GameplayPartId;
+			TestEqual(*FString::Printf(TEXT("%s Layer %d로 올림: 가려졌던 위치 %d곳에서 선택"), *Part.VisualPartId.ToString(),
+				MaxLayer + 1, Hidden.Num()), Wrong, 0);
+		}
+		TestTrue(TEXT("Layer를 올려 검사한 파츠가 하나 이상"), RaisedCount > 0);
+	}
+	// 액터는 따로 Destroy하지 않고 월드 파괴에 맡긴다(개별 Destroy가 'World has no context!' 경고를 냄).
 	World->DestroyWorld(false);
 	return true;
 }

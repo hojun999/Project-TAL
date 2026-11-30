@@ -15,6 +15,7 @@
 #include "Widgets/Text/STextBlock.h"
 #include "Styling/CoreStyle.h"
 #include "Battle/View/BattlePresentation.h"
+#include "Battle/View/BattleUnitViewActor.h"
 #include "Battle/Targeting/BattleTargetingController.h"
 #include "Battle/Runtime/BattleRuntime.h"
 #include "Components/InputComponent.h"
@@ -208,6 +209,10 @@ void UBattleHUDWidget::InitializeWorldInput(UBattlePresentation* Presentation,
 	BattleInput->RegisterComponent();
 	BattleInput->BindKey(EKeys::F, IE_Pressed, this, &UBattleHUDWidget::ConfirmAttack);
 	BattleInput->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &UBattleHUDWidget::SelectWorldPart);
+	for (const FKey Key : {EKeys::W, EKeys::A, EKeys::S, EKeys::D})
+	{
+		BattleInput->BindKey(Key, IE_Pressed, this, &UBattleHUDWidget::MoveSelectedPart);
+	}
 	Player->PushInputComponent(BattleInput);
 	BattleEndHandle = Runtime->OnBattleEnded.AddWeakLambda(this, [this](EBattleResult) { ShutdownWorldInput(); });
 }
@@ -347,6 +352,27 @@ void UBattleHUDWidget::SelectWorldPart()
 {
 	FBattleTargetSelection Hover;
 	if (FindPointerPart(Hover)) InputTargeting->SelectPart(Hover.UnitInstanceId, Hover.PartId);
+}
+
+void UBattleHUDWidget::MoveSelectedPart(const FKey Key)
+{
+	if (!CanUseWorldInput()) return;
+	TSharedPtr<SWidget> Focus = FSlateApplication::Get().GetKeyboardFocusedWidget();
+	if (Focus && Focus->GetTypeAsString().Contains(TEXT("EditableText"))) return;
+	const FGuid UnitId = InputTargeting->GetSelection().UnitInstanceId;
+	const ABattleUnitViewActor* View = InputPresentation->GetUnitView(UnitId);
+	const bool bEnemy = InputRuntime->GetEnemies().ContainsByPredicate([UnitId](const FBattleUnitRuntime& Unit)
+	{
+		return Unit.UnitInstanceId == UnitId;
+	});
+	if (!View || !bEnemy) return;
+	const EPartMoveDirection Direction = Key == EKeys::W ? EPartMoveDirection::Up
+		: Key == EKeys::S ? EPartMoveDirection::Down
+		: Key == EKeys::A ? EPartMoveDirection::Left : EPartMoveDirection::Right;
+	InputTargeting->MovePart(Direction, [View](const FName PartId, double& OutX)
+	{
+		return View->GetSelectionAnchorX(PartId, OutX);
+	});
 }
 
 void UBattleHUDWidget::SelectAttack(const FName SkillId)

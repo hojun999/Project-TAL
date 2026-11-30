@@ -17,6 +17,38 @@
 #include "PaperSprite.h"
 #include "ScopedTransaction.h"
 #include "UObject/UnrealType.h"
+#include "Debug/DebugDrawService.h"
+#include "Engine/Canvas.h"
+#include "Engine/Engine.h"
+#include "LevelEditorViewport.h"
+#include "SceneInterface.h"
+#include "SceneView.h"
+#include "Selection.h"
+
+namespace
+{
+	FString SlotLabel(const FBattleSlotId& Slot)
+	{
+		return FString::Printf(TEXT("%s %d"), Slot.Side == EBattleSide::Ally ? TEXT("Ally") : TEXT("Enemy"), Slot.Index);
+	}
+
+	bool FindSelectionSlot(const UUnitDefinition* Unit, const FName PartId, int32& OutLayer, int32& OutIndex)
+	{
+		OutLayer = OutIndex = INDEX_NONE;
+		for (int32 Row = 0; Unit && Row < Unit->PartSelectionLayers.Num(); ++Row)
+		{
+			OutIndex = Unit->PartSelectionLayers[Row].PartIds.IndexOfByKey(PartId);
+			if (OutIndex != INDEX_NONE) { OutLayer = Row; return true; }
+		}
+		return false;
+	}
+
+	FVisualPartDefinition* FindFocusPart(UUnitVisualDefinition* Visual, const FName GameplayPartId)
+	{
+		return Visual ? Visual->Parts.FindByPredicate([GameplayPartId](const FVisualPartDefinition& Part)
+			{ return Part.GameplayPartId == GameplayPartId && Part.bGameplayPartFocus; }) : nullptr;
+	}
+}
 #endif
 
 ABattleEncounterPreviewActor::ABattleEncounterPreviewActor()
@@ -115,6 +147,7 @@ void ABattleEncounterPreviewActor::RefreshPreview()
 	}
 	ChangedVisuals.Reset();
 	bPartTransformsPending = false;
+	RefreshPartConfig();
 	ApplyCamera(Encounter->CameraPreset->Camera);
 	GetCameraComponent()->SetAspectRatio(PreviewAspectRatio);
 	PreviewStatus = TEXT("Outliner에서 Preview Slot / Preview Unit / PreviewActor를 선택해 수정하면 해당 배치 / 카메라 원본에 자동 반영됩니다. 원본 DataAsset도 직접 편집할 수 있습니다. 디스크 저장은 Save All을 사용하세요.");
@@ -148,7 +181,214 @@ void ABattleEncounterPreviewActor::FrameAllUnits()
 #endif
 }
 
+TArray<FString> ABattleEncounterPreviewActor::GetPartConfigOptions() const
+{
+	TArray<FString> Options;
 #if WITH_EDITOR
+	for (const FPreviewUnit& Unit : UnitHandles)
+		if (const UUnitVisualDefinition* Visual = Unit.Visual.Get())
+			for (const FVisualPartDefinition& Part : Visual->Parts) Options.Add(MakePartOption(Unit, Part.VisualPartId));
+#endif
+	return Options;
+}
+
+void ABattleEncounterPreviewActor::FillSelectionLayersFromHorizontalLayer()
+{
+#if WITH_EDITOR
+	const FPreviewUnit* Unit = nullptr;
+	FVisualPartDefinition* Selected = nullptr;
+	if (!FindSelectedPart(Unit, Selected) || !Unit->View.IsValid()) { PreviewStatus = TEXT("먼저 Part Config에서 부위를 선택하세요."); return; }
+	UUnitDefinition* Definition = Unit->Visual->UnitDefinition;
+	if (!Definition->PartSelectionLayers.IsEmpty())
+	{ PreviewStatus = TEXT("PartSelectionLayers가 이미 있어 채우지 않았습니다. 다시 채우려면 원본 자산에서 비운 뒤 누르세요."); return; }
+	// 전투 화면 좌→우 = 이 카메라 오른쪽 방향 성분의 오름차순.
+	const FVector Right = GetCameraComponent()->GetRightVector();
+	TMap<FName, double> ScreenX;
+	for (const FPartDefinition& Part : Definition->Parts)
+	{
+		FTransform Focus;
+		if (!Unit->View->GetGameplayPartFocusTransform(Part.PartId, Focus))
+		{ PreviewStatus = FString::Printf(TEXT("%s의 Focus 시각 파츠가 없어 채우지 못했습니다."), *Part.PartId.ToString()); return; }
+		ScreenX.Add(Part.PartId, FVector::DotProduct(Focus.GetLocation(), Right));
+	}
+	TArray<int32> HorizontalLayers;
+	for (const FPartDefinition& Part : Definition->Parts) HorizontalLayers.AddUnique(Part.HorizontalLayer);
+	HorizontalLayers.Sort();
+	TArray<FPartSelectionLayer> Rows;
+	for (const int32 Layer : HorizontalLayers)
+	{
+		TArray<FName>& Ids = Rows.AddDefaulted_GetRef().PartIds;
+		for (const FPartDefinition& Part : Definition->Parts) if (Part.HorizontalLayer == Layer) Ids.Add(Part.PartId);
+		Ids.StableSort([&ScreenX](const FName A, const FName B) { return ScreenX[A] < ScreenX[B]; });
+	}
+	const FScopedTransaction Transaction(NSLOCTEXT("BattlePreview", "FillSelectionLayers", "선택 계층 초기 행 채우기"));
+	TGuardValue<bool> Guard(bUpdating, true);
+	Definition->SetFlags(RF_Transactional);
+	Definition->Modify();
+	Definition->PartSelectionLayers = MoveTemp(Rows);
+	NotifyAsset(Definition, GET_MEMBER_NAME_CHECKED(UUnitDefinition, PartSelectionLayers));
+	RefreshPartConfig();
+	PreviewStatus = TEXT("HorizontalLayer 묶음으로 초기 행을 채웠습니다. 결정된 선택 계층에 맞게 계층·순번을 고친 뒤 Save All 하세요.");
+	bRedrawPending = true;
+#endif
+}
+
+#if WITH_EDITOR
+FString ABattleEncounterPreviewActor::MakePartOption(const FPreviewUnit& Unit, const FName InVisualPartId) const
+{
+	return SlotLabel(Unit.Slot) + TEXT("/") + InVisualPartId.ToString();
+}
+
+bool ABattleEncounterPreviewActor::FindSelectedPart(const FPreviewUnit*& OutUnit, FVisualPartDefinition*& OutPart) const
+{
+	OutUnit = nullptr;
+	OutPart = nullptr;
+	FString UnitLabel, PartLabel;
+	if (!SelectedPart.ToString().Split(TEXT("/"), &UnitLabel, &PartLabel)) return false;
+	const FName PartId(*PartLabel);
+	for (const FPreviewUnit& Unit : UnitHandles)
+	{
+		UUnitVisualDefinition* Visual = Unit.Visual.Get();
+		if (!Visual || !Visual->UnitDefinition || SlotLabel(Unit.Slot) != UnitLabel) continue;
+		OutPart = Visual->Parts.FindByPredicate([PartId](const FVisualPartDefinition& Part) { return Part.VisualPartId == PartId; });
+		OutUnit = OutPart ? &Unit : nullptr;
+		return OutPart != nullptr;
+	}
+	return false;
+}
+
+void ABattleEncounterPreviewActor::RefreshPartConfig()
+{
+	SelectedVisualPartId = SelectedGameplayPartId = NAME_None;
+	SelectedRenderLayer = 0;
+	SelectedSelectionLayer = SelectedSelectionIndex = INDEX_NONE;
+	SelectedAnchorX = SelectedAnchorZ = 0.0;
+	const FPreviewUnit* Unit = nullptr;
+	FVisualPartDefinition* Part = nullptr;
+	if (!FindSelectedPart(Unit, Part)) return;
+	SelectedVisualPartId = Part->VisualPartId;
+	SelectedGameplayPartId = Part->GameplayPartId;
+	SelectedRenderLayer = Part->RenderLayer;
+	FindSelectionSlot(Unit->Visual->UnitDefinition, Part->GameplayPartId, SelectedSelectionLayer, SelectedSelectionIndex);
+	if (const FVisualPartDefinition* Focus = FindFocusPart(Unit->Visual.Get(), Part->GameplayPartId))
+	{
+		SelectedAnchorX = Focus->FocusLocalTransform.GetLocation().X;
+		SelectedAnchorZ = Focus->FocusLocalTransform.GetLocation().Z;
+	}
+}
+
+void ABattleEncounterPreviewActor::ApplyPartConfigEdit(const FName Property)
+{
+	const FPreviewUnit* Unit = nullptr;
+	FVisualPartDefinition* Part = nullptr;
+	if (!FindSelectedPart(Unit, Part)) { RefreshPartConfig(); return; }
+	UUnitVisualDefinition* Visual = Unit->Visual.Get();
+	UUnitDefinition* Definition = Visual->UnitDefinition;
+	// Details 편집 트랜잭션 안에서 불리므로 프록시 값과 원본 자산이 Undo 한 번에 함께 되돌아간다.
+	const FScopedTransaction Transaction(NSLOCTEXT("BattlePreview", "EditPartConfig", "부위 설정 편집"));
+	TGuardValue<bool> Guard(bUpdating, true);
+	if (Property == GET_MEMBER_NAME_CHECKED(ThisClass, SelectedRenderLayer))
+	{
+		Visual->SetFlags(RF_Transactional);
+		Visual->Modify();
+		Part->RenderLayer = SelectedRenderLayer;
+		NotifyAsset(Visual, GET_MEMBER_NAME_CHECKED(UUnitVisualDefinition, Parts));
+		bPartTransformsPending = true;
+	}
+	else if (Property == GET_MEMBER_NAME_CHECKED(ThisClass, SelectedAnchorX) || Property == GET_MEMBER_NAME_CHECKED(ThisClass, SelectedAnchorZ))
+	{
+		FVisualPartDefinition* Focus = FindFocusPart(Visual, Part->GameplayPartId);
+		if (Focus && FMath::IsFinite(SelectedAnchorX) && FMath::IsFinite(SelectedAnchorZ))
+		{
+			Visual->SetFlags(RF_Transactional);
+			Visual->Modify();
+			Focus->FocusLocalTransform.SetLocation(FVector(SelectedAnchorX, Focus->FocusLocalTransform.GetLocation().Y, SelectedAnchorZ));
+			NotifyAsset(Visual, GET_MEMBER_NAME_CHECKED(UUnitVisualDefinition, Parts));
+		}
+	}
+	else
+	{
+		TArray<FPartSelectionLayer> Rows = Definition->PartSelectionLayers;
+		if (UUnitDefinition::MovePartInSelectionLayers(Rows, Part->GameplayPartId, SelectedSelectionLayer, SelectedSelectionIndex))
+		{
+			Definition->SetFlags(RF_Transactional);
+			Definition->Modify();
+			Definition->PartSelectionLayers = MoveTemp(Rows);
+			NotifyAsset(Definition, GET_MEMBER_NAME_CHECKED(UUnitDefinition, PartSelectionLayers));
+		}
+		FString Error;
+		PreviewStatus = Definition->ValidateDefinition(Error) ? FString(TEXT("선택 계층 행이 유효합니다. 디스크 저장은 Save All을 사용하세요."))
+			: TEXT("선택 계층 행이 아직 유효하지 않습니다(전 부위가 정확히 한 번 필요): ") + Error;
+	}
+	// 범위 밖 값이나 자동 정리(빈 행 제거·순번 맞춤) 결과를 원본 기준으로 다시 보여 준다.
+	RefreshPartConfig();
+	bRedrawPending = true;
+}
+
+void ABattleEncounterPreviewActor::HandleSelectionChanged(UObject* Object)
+{
+	if (!bPartConfigMode || bUpdating || bSuspended || GIsTransacting || !GEditor) return;
+	FLevelEditorViewportClient* Client = GCurrentLevelEditingViewportClient;
+	if (!Client || !Client->Viewport || Client->GetWorld() != GetWorld()) return;
+	// 커서가 뷰포트를 벗어나면 -1이 된다. Outliner 등 뷰포트 밖에서 바꾼 선택은 클릭으로 보지 않는다.
+	const FIntPoint Mouse(Client->Viewport->GetMouseX(), Client->Viewport->GetMouseY());
+	if (Mouse.X < 0 || Mouse.Y < 0) return;
+	const FPreviewUnit* Unit = UnitHandles.FindByPredicate([](const FPreviewUnit& Entry)
+		{ return Entry.View.IsValid() && GEditor->GetSelectedActors()->IsSelected(Entry.View.Get()); });
+	if (!Unit) return;
+	FSceneViewFamilyContext Family(FSceneViewFamily::ConstructionValues(Client->Viewport, Client->GetScene(), Client->EngineShowFlags)
+		.SetRealtimeUpdate(Client->IsRealtime()));
+	const FSceneView* SceneView = Client->CalcSceneView(&Family);
+	if (!SceneView) return;
+	FVector Origin, Direction;
+	SceneView->DeprojectFVector2D(FVector2D(Mouse), Origin, Direction);
+	// 선택 변경 알림 도중에 선택을 다시 바꾸지 않도록 판정과 재선택은 다음 Tick에 한다.
+	PendingPickView = Unit->View;
+	PendingPickStart = Origin;
+	PendingPickEnd = Origin + Direction * 1.0e6;
+}
+
+void ABattleEncounterPreviewActor::PickPendingPart()
+{
+	ABattleUnitViewActor* View = PendingPickView.Get();
+	PendingPickView.Reset();
+	const FPreviewUnit* Unit = View ? UnitHandles.FindByPredicate([View](const FPreviewUnit& Entry) { return Entry.View.Get() == View; }) : nullptr;
+	FName PartId, PickedVisualPartId;
+	double HitDistance;
+	if (!Unit || !GEditor || !View->TraceGameplayPart(PendingPickStart, PendingPickEnd, PartId, HitDistance, &PickedVisualPartId)) return;
+	SelectedPart = FName(*MakePartOption(*Unit, PickedVisualPartId));
+	RefreshPartConfig();
+	TGuardValue<bool> Guard(bUpdating, true);
+	GEditor->SelectNone(false, true, false);
+	GEditor->SelectActor(this, true, true);
+	bRedrawPending = true;
+}
+
+void ABattleEncounterPreviewActor::DrawPartLabels(UCanvas* Canvas, APlayerController* Controller)
+{
+	if (!bPartConfigMode || bSuspended || !Canvas || !Canvas->SceneView || !Canvas->SceneView->Family
+		|| !Canvas->SceneView->Family->Scene || Canvas->SceneView->Family->Scene->GetWorld() != GetWorld()) return;
+	const FPreviewUnit* SelectedUnit = nullptr;
+	FVisualPartDefinition* Selected = nullptr;
+	FindSelectedPart(SelectedUnit, Selected);
+	for (const FPreviewUnit& Unit : UnitHandles)
+	{
+		const UUnitVisualDefinition* Visual = Unit.Visual.Get();
+		if (!Unit.View.IsValid() || !Visual || !Visual->UnitDefinition) continue;
+		for (const FPartDefinition& Part : Visual->UnitDefinition->Parts)
+		{
+			FTransform Focus;
+			if (!Unit.View->GetGameplayPartFocusTransform(Part.PartId, Focus)) continue;
+			int32 Layer, Index;
+			const FString Label = FindSelectionSlot(Visual->UnitDefinition, Part.PartId, Layer, Index)
+				? FString::Printf(TEXT("L%d #%d"), Layer, Index) : FString(TEXT("L- #-"));
+			const FVector Screen = Canvas->Project(Focus.GetLocation());
+			Canvas->SetDrawColor(&Unit == SelectedUnit && Selected->GameplayPartId == Part.PartId ? FColor::Yellow : FColor::White);
+			Canvas->DrawText(GEngine->GetSmallFont(), Label, Screen.X, Screen.Y);
+		}
+	}
+}
+
 bool ABattleEncounterPreviewActor::CanEditChange(const FProperty* InProperty) const
 {
 	return Super::CanEditChange(InProperty)
@@ -266,7 +506,7 @@ void ABattleEncounterPreviewActor::HandlePropertyChanged(UObject* Object, FPrope
 			const FName VisualPartId = UnitHandle->View->FindPreviewVisualPartId(Component);
 			UUnitVisualDefinition* Visual = UnitHandle->Visual.Get();
 			FVisualPartDefinition* Part = Visual->Parts.FindByPredicate([&](const auto& Entry) { return Entry.VisualPartId == VisualPartId; });
-			const FTransform Transform = Component->GetRelativeTransform();
+			const FTransform Transform = UnitHandle->View->RemovePreviewRenderOffset(VisualPartId, Component->GetRelativeTransform());
 			if (VisualPartId.IsNone() || !Part || !Transform.IsValid()) return;
 			TGuardValue<bool> Guard(bUpdating, true);
 			Visual->SetFlags(RF_Transactional);
@@ -280,6 +520,13 @@ void ABattleEncounterPreviewActor::HandlePropertyChanged(UObject* Object, FPrope
 	}
 	if (Object == this)
 	{
+		if (Property == GET_MEMBER_NAME_CHECKED(ThisClass, SelectedPart)) { RefreshPartConfig(); bRedrawPending = true; return; }
+		if (Property == GET_MEMBER_NAME_CHECKED(ThisClass, SelectedRenderLayer)
+			|| Property == GET_MEMBER_NAME_CHECKED(ThisClass, SelectedSelectionLayer)
+			|| Property == GET_MEMBER_NAME_CHECKED(ThisClass, SelectedSelectionIndex)
+			|| Property == GET_MEMBER_NAME_CHECKED(ThisClass, SelectedAnchorX)
+			|| Property == GET_MEMBER_NAME_CHECKED(ThisClass, SelectedAnchorZ)) { ApplyPartConfigEdit(Property); return; }
+		if (Property == GET_MEMBER_NAME_CHECKED(ThisClass, bPartConfigMode)) { bRedrawPending = true; return; }
 		if (Property == GET_MEMBER_NAME_CHECKED(ThisClass, Encounter)
 			|| Property == GET_MEMBER_NAME_CHECKED(ThisClass, AllyVisuals)
 			|| Property == GET_MEMBER_NAME_CHECKED(ThisClass, PreviewAspectRatio)
@@ -330,6 +577,9 @@ void ABattleEncounterPreviewActor::PostRegisterAllComponents()
 		UndoHandle = FEditorDelegates::PostUndoRedo.AddUObject(this, &ThisClass::HandleUndo);
 		PrePIEHandle = FEditorDelegates::PreBeginPIE.AddUObject(this, &ThisClass::HandlePrePIE);
 		EndPIEHandle = FEditorDelegates::EndPIE.AddUObject(this, &ThisClass::HandleEndPIE);
+		SelectObjectHandle = USelection::SelectObjectEvent.AddUObject(this, &ThisClass::HandleSelectionChanged);
+		SelectionChangedHandle = USelection::SelectionChangedEvent.AddUObject(this, &ThisClass::HandleSelectionChanged);
+		DrawLabelsHandle = UDebugDrawService::Register(TEXT("Editor"), FDebugDrawDelegate::CreateUObject(this, &ThisClass::DrawPartLabels));
 	}
 	bRefreshPending = true;
 	SetActorTickEnabled(true);
@@ -342,6 +592,10 @@ void ABattleEncounterPreviewActor::UnbindEditor()
 	FEditorDelegates::PostUndoRedo.Remove(UndoHandle);
 	FEditorDelegates::PreBeginPIE.Remove(PrePIEHandle);
 	FEditorDelegates::EndPIE.Remove(EndPIEHandle);
+	USelection::SelectObjectEvent.Remove(SelectObjectHandle);
+	USelection::SelectionChangedEvent.Remove(SelectionChangedHandle);
+	if (DrawLabelsHandle.IsValid()) UDebugDrawService::Unregister(DrawLabelsHandle);
+	DrawLabelsHandle.Reset();
 	PropertyHandle.Reset();
 }
 
@@ -366,6 +620,7 @@ void ABattleEncounterPreviewActor::Tick(float DeltaSeconds)
 		if (!bSuspended && !GIsTransacting)
 		{
 			if (bRefreshPending) RefreshPreview();
+			if (PendingPickView.IsValid()) PickPendingPart();
 			if (bPartTransformsPending)
 			{
 				TGuardValue<bool> Guard(bUpdating, true);

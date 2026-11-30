@@ -100,6 +100,17 @@ struct PROJECT_TAL_API FPartDefinition
 	float ConnectionCoefficient = 0.0f;
 };
 
+// WASD 부위 탐색의 한 선택 계층. 가로 공격용 HorizontalLayer와 별개다.
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FPartSelectionLayer
+{
+	GENERATED_BODY()
+
+	// 화면 좌→우 순서 (A = 앞쪽, D = 뒤쪽)
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part Selection", meta = (GetOptions = "GetPartIdOptions"))
+	TArray<FName> PartIds;
+};
+
 UCLASS(BlueprintType)
 class PROJECT_TAL_API UUnitDefinition : public UDataAsset
 {
@@ -173,6 +184,10 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Parts", meta = (GetOptions = "GetPartIdOptions"))
 	FName InitialTargetPartId = NAME_None;
 
+	// 행 번호가 선택 계층 값(0 = 머리). 비우면 WASD 부위 탐색을 쓰지 않는다. 값이 있으면 모든 부위가 정확히 한 번씩 들어간다.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Parts")
+	TArray<FPartSelectionLayer> PartSelectionLayers;
+
 	// 빈 배열이면 기본으로 전체 HP가 0일 때 사망한다.
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Death")
 	TArray<FDeathConditionDefinition> DeathConditions;
@@ -195,6 +210,11 @@ public:
 
 	UFUNCTION()
 	TArray<FString> GetPartIdOptions() const;
+
+	// 부위 설정 에디터용. PartId를 Layer행의 Index 자리로 옮긴다(Index는 행 범위로 맞춤, Layer == 행 수면 맨 아래 새 행).
+	// Layer가 [0, 행 수] 밖이거나 PartId가 None이면 바꾸지 않는다. 옮긴 뒤 빈 행은 지운다(아래 행 번호가 당겨짐).
+	// 전 부위 포함 여부는 검사하지 않는다(ValidateDefinition 몫). 바뀌었으면 true.
+	static bool MovePartInSelectionLayers(TArray<FPartSelectionLayer>& Layers, FName PartId, int32 Layer, int32 Index);
 
 #if WITH_EDITOR
 	virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;

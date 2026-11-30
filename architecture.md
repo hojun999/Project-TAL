@@ -92,7 +92,7 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 
 | 시스템 | 주요 타입·파일 | 핵심 |
 | --- | --- | --- |
-| 부위 | `FPartDefinition`, `FPartRuntime`, `FPartStateResolver` | 정수 HP, 상태(정상→무력화→손상→절단, 내려가지 않음), 타격·참격 누적치. 절단은 종속 부위 목록만 처리, 재귀 없음 |
+| 부위 | `FPartDefinition`, `FPartRuntime`, `FPartStateResolver` | 정수 HP, 상태(정상→무력화→손상→절단, 내려가지 않음), 타격·참격 누적치. 절단은 종속 부위 목록만 처리, 재귀 없음. WASD 선택 계층은 `UUnitDefinition::PartSelectionLayers`(행 = 계층, 행 안은 좌→우, 비면 미사용)로 가로 공격용 `HorizontalLayer`와 별개 |
 | 명중 | `BattleRuntime.cpp` 내부 | 회피값 = 회피 + 대상 기본 속도×0.5 + 부위 보정. 적중률 = 명중 합(+`ConditionalAccuracyBonus`) − 회피값 → 5~95% → 소수 둘째 자리 이하 버림(소수 첫째 자리까지 남김). 필중 100%. 직접 타격마다 `RandRange(1,1000)` 1회, Roll ≤ 적중률×10이면 적중 |
 | 피해 | `FBattleDamageCalculator` | 직접 피해는 방어·타입 배율·Guard 적용 후 최소 1. 2차 피해(연결·분산)는 방어·최소값·누적·상태이상 미적용 |
 | 상태이상 | `FFractureRuntime`, `FBleedRuntime` | 타격→골절, 참격+`bCanBleed`→출혈. 차례 종료마다 횟수 감소 |
@@ -103,10 +103,10 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 | 장비 Snapshot | `FEquipmentSnapshotBuilder`, `FEquipmentSnapshot` | 전투 진입 시 한 번 복사. 전투 중 인벤토리 재조회 없음 |
 | 무기 운용 | `FWeaponOperationResolver` | 팔 상태로 Normal → Minimum → Alternative 판정. 양팔 절단은 Unavailable |
 | 배치 | `FBattleSlotId`, `ABattleSlotAnchor`, Slot/UnitLayout | Runtime은 논리 슬롯만, 레벨·DataAsset이 월드 위치를 가짐 |
-| Encounter | `UBattleEncounterDefinition` | 스테이지 맵 + 슬롯·유닛 배치 + 카메라 프리셋 + 적 외형 묶음 |
-| View | `UBattlePresentation`, `ABattleUnitViewActor`, `UUnitVisualDefinition` | GUID별 View 등록. Paper2D Flipbook 파츠. 상태 그림·색, 절단 시 숨김. 재생 우선순위: 사망 > 피격 > 공격 |
+| Encounter | `UBattleEncounterDefinition`, `ABattleEncounterPreviewActor` | 스테이지 맵 + 슬롯·유닛 배치 + 카메라 프리셋 + 적 외형 묶음. 미리보기 액터(에디터 전용)는 배치·카메라를 원본 자산에 역기록하고, Part Config(Part Config Mode에서 뷰포트 클릭·드롭다운으로 부위 선택 → RenderLayer·선택 계층/순번·기준점(Focus 위치 X/Z)을 원본 자산에 기록, Undo 1회, 기준점 위 `L계층 #순번` 라벨, HorizontalLayer로 초기 행 채우기)를 제공 |
+| View | `UBattlePresentation`, `ABattleUnitViewActor`, `UUnitVisualDefinition` | GUID별 View 등록. Paper2D Flipbook 파츠. 상태 그림·색, 절단 시 숨김. 재생 우선순위: 사망 > 피격 > 공격. RenderLayer는 부모와의 Layer 차이 × 1cm만큼 스프라이트 법선의 카메라(+Y) 쪽으로 파츠를 옮겨 겹침을 정한다(미리보기 역기록 시 제외) |
 | 카메라 | `ABattleCameraActor`, `UBattleCameraPreset` | 직교 기본, 원근 지원. View 범위·화면비·하단 HUD 영역으로 구도 계산. 프리셋이 있으면 저장 구도 사용 |
-| 대상 선택 | `UBattleTargetingController` | 선택 GUID·부위와 유닛별 마지막 선택 기억 |
+| 대상 선택 | `UBattleTargetingController` | 선택 GUID·부위와 유닛별 마지막 선택 기억. `MovePart`(순수 함수 `ResolvePartMove`)로 W/S 계층·A/D 배열 이동, 경계 유지·절단 건너뛰기 |
 | HUD | `UBattleHUDWidget`, `UBattleHUDLibrary`, `BattleHUDTypes.h` | Runtime 값을 표시용 복사본으로 변환. 부위 호버·클릭, F 확정, 피해 숫자 표시 |
 
 ## 5. 콘텐츠 자산 위치
@@ -147,6 +147,9 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 | `ProjectTAL.P23.AttackSelection`, `ProjectTAL.P23.SavedPartPicking` | `Battle/UI/BattleHUDWidget.cpp` |
 | `ProjectTAL.P24.JangsanContent` | `Battle/AI/JangsanContentTest.cpp` (실제 자산을 읽어 검사) |
 | `ProjectTAL.P50.SpeedHitChance` | `Battle/Runtime/BattleRuntime.cpp` (속도 반영 회피·소수 버림·상하한·필중·명중 보정·1~1000 Roll 판정·Seed 재현성·타격별 판정·분산 무판정·잘못된 보정 거절) |
+| `ProjectTAL.P55.PartSelectionNavigation` | `Battle/Targeting/BattleTargetingController.cpp` (합성 5계층 WASD 탐색: 경계 유지·빈 계층 건너뛰기·유효 계층 하나면 유지·동률 배열 앞쪽·A/D 절단 건너뛰기·무효 현재 부위 무동작) |
+| `ProjectTAL.P55.PartSelectionData` | `Battle/AI/JangsanContentTest.cpp` (선택 계층 행 검증 거절·빈 배열 허용·저장된 `UDA_Jangsan` 행 3개·순서·검증 통과·장산범 복제본 전투에서 왼앞발 절단 건너뛰기·꼬리 절단 시 오른쪽 끝 유지·기억 갱신·가로 공격 대상 불변·`MovePartInSelectionLayers` 계층/순번 이동·범위 밖·빈 행 제거·새 행) |
+| `ProjectTAL.P55.PartRenderOrder` | `Battle/View/BattleUnitViewActor.cpp` (Layer 차이 → 적·아군 회전 모두 카메라 쪽 깊이 차이·부모·자식 누적 없음·Layer 0 위치 불변·미리보기 재적용·역기록 오프셋 제외·저장된 장산범 시각 파츠 로컬 Y 0·장산범 복제본에서 마스크 픽셀 경계점을 뺀 뒤 겹친 위치 클릭 시 Layer 큰 파츠 선택·가려진 파츠 Layer를 올리면 선택·회전/축척 부모와 좌우 반전 자식의 깊이와 역기록 회전·축척 보존) |
 
 ## 8. 작업할 때 주의
 

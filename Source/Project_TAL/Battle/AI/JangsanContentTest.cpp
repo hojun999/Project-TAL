@@ -4,6 +4,7 @@
 #include "Battle/Runtime/BattleRuntime.h"
 #include "Battle/Runtime/UnitDefinition.h"
 #include "Battle/Skills/SkillDefinition.h"
+#include "Battle/Targeting/BattleTargetingController.h"
 #include "Equipment/EquipmentDefinition.h"
 #include "Equipment/EquipmentTypes.h"
 #include "Equipment/PartyEquipmentState.h"
@@ -479,6 +480,203 @@ bool FJangsanContentTest::RunTest(const FString& Parameters)
 	}
 	AddInfo(FString::Printf(TEXT("C5 60 seed 중 모방 %d회, 서로 다른 원본 %d개"), MimicPicks, Mimicked.Num()));
 	TestTrue(TEXT("C5 여러 seed에서 두 기록 모두 선택"), Mimicked.Contains(SingleBlunt) && Mimicked.Contains(ConnectedBlunt));
+	return true;
+}
+
+// TASK-55 1단계: 선택 계층 행 검증과 실제 전투 Runtime의 WASD 부위 이동.
+// 3단계: 저장 자산 UDA_Jangsan의 행(부위 설정 에디터로 입력)을 검사하고, 거절 사례는 복제본에 같은 행을 넣어 검사한다.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPartSelectionDataTest, "ProjectTAL.P55.PartSelectionData",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPartSelectionDataTest::RunTest(const FString& Parameters)
+{
+	using namespace JangsanContentTestParts;
+	UUnitDefinition* Jangsan = LoadAsset<UUnitDefinition>(TEXT("/Game/DataAssets/UnitDefinition/Enemy/UDA_Jangsan.UDA_Jangsan"));
+	UUnitDefinition* Musa = LoadAsset<UUnitDefinition>(TEXT("/Game/DataAssets/UnitDefinition/Ally/UDA_Musa.UDA_Musa"));
+	UEquipmentDefinition* Sword = LoadAsset<UEquipmentDefinition>(TEXT("/Game/DataAssets/EquipmentDefinition/Weapon/DA_Equipment_Sword.DA_Equipment_Sword"));
+	USkillDefinition* HorizontalSlashAsset = LoadAsset<USkillDefinition>(TEXT("/Game/DataAssets/SkillDefinition/Active/DA_Skill_HorizontalSlash.DA_Skill_HorizontalSlash"));
+	if (!TestNotNull(TEXT("장산범"), Jangsan) || !TestNotNull(TEXT("무사"), Musa)
+		|| !TestNotNull(TEXT("검"), Sword) || !TestNotNull(TEXT("가로 참격"), HorizontalSlashAsset))
+	{
+		return false;
+	}
+	UUnitDefinition* Layered = DuplicateObject<UUnitDefinition>(Jangsan, GetTransientPackage());
+	// 사용자 결정 계층(0 머리 / 1 몸통 / 2 앞다리 둘·꼬리·뒷다리 둘).
+	// 계층 2의 좌→우는 Stage2 전투 화면 X 순서(기준점 기준): 오른앞발·왼앞발·오른뒷발·왼뒷발·꼬리.
+	const TArray<TArray<FName>> ExpectedRows = {{Head}, {Body}, {RightFront, LeftFront, RightBack, LeftBack, Tail}};
+	TArray<FPartSelectionLayer> ValidLayers;
+	for (const TArray<FName>& Row : ExpectedRows)
+	{
+		ValidLayers.AddDefaulted_GetRef().PartIds = Row;
+	}
+	FString Error;
+	// 저장 자산 행: 행 수 3, 행마다 위 순서, 로드 검증 통과.
+	if (TestEqual(TEXT("저장 UDA_Jangsan 선택 계층 행 수"), Jangsan->PartSelectionLayers.Num(), ExpectedRows.Num()))
+	{
+		for (int32 Row = 0; Row < ExpectedRows.Num(); ++Row)
+		{
+			TestTrue(*FString::Printf(TEXT("저장 UDA_Jangsan 행 %d 구성·순서"), Row), Jangsan->PartSelectionLayers[Row].PartIds == ExpectedRows[Row]);
+		}
+	}
+	if (!TestTrue(TEXT("저장 UDA_Jangsan 행 검증 통과"), Jangsan->ValidateDefinition(Error)))
+	{
+		AddError(Error);
+	}
+	Layered->PartSelectionLayers.Reset();
+	TestTrue(TEXT("빈 배열 허용"), Layered->ValidateDefinition(Error));
+	Layered->PartSelectionLayers = ValidLayers;
+	if (!TestTrue(TEXT("전 부위 한 번씩 허용"), Layered->ValidateDefinition(Error)))
+	{
+		AddError(Error);
+		return false;
+	}
+	struct FRejectCase
+	{
+		const TCHAR* Name;
+		TFunction<void(TArray<FPartSelectionLayer>&)> Edit;
+	};
+	const TArray<FRejectCase> Rejects = {
+		{TEXT("중복"), [](TArray<FPartSelectionLayer>& L) { L[0].PartIds.Add(Body); }},
+		{TEXT("누락"), [](TArray<FPartSelectionLayer>& L) { L[2].PartIds.Remove(Tail); }},
+		{TEXT("없는 ID"), [](TArray<FPartSelectionLayer>& L) { L[1].PartIds.Add(TEXT("j_unknown")); }},
+		{TEXT("None"), [](TArray<FPartSelectionLayer>& L) { L[1].PartIds.Add(NAME_None); }},
+		{TEXT("빈 행"), [](TArray<FPartSelectionLayer>& L) { L.AddDefaulted(); }}};
+	for (const FRejectCase& Case : Rejects)
+	{
+		Layered->PartSelectionLayers = ValidLayers;
+		Case.Edit(Layered->PartSelectionLayers);
+		TestFalse(*FString::Printf(TEXT("%s 거절"), Case.Name), Layered->ValidateDefinition(Error));
+		TestTrue(*FString::Printf(TEXT("%s 오류 메시지"), Case.Name), Error.Contains(TEXT("PartSelectionLayers")));
+	}
+	Layered->PartSelectionLayers = ValidLayers;
+
+	// TASK-55 3단계: 부위 설정 에디터의 계층·순번 이동 순수 함수.
+	{
+		const auto RowsOf = [](const TArray<FPartSelectionLayer>& Layers)
+		{
+			TArray<TArray<FName>> Rows;
+			for (const FPartSelectionLayer& Layer : Layers) Rows.Add(Layer.PartIds);
+			return Rows;
+		};
+		const auto Expect = [&](const TCHAR* Name, const TArray<FPartSelectionLayer>& Actual, const TArray<TArray<FName>>& Expected)
+		{
+			const TArray<TArray<FName>> Rows = RowsOf(Actual);
+			if (!TestEqual(*FString::Printf(TEXT("%s 행 수"), Name), Rows.Num(), Expected.Num())) return;
+			for (int32 Row = 0; Row < Rows.Num(); ++Row)
+				TestTrue(*FString::Printf(TEXT("%s 행 %d"), Name, Row), Rows[Row] == Expected[Row]);
+		};
+		TArray<FPartSelectionLayer> Rows = ValidLayers;
+		TestTrue(TEXT("순번 이동"), UUnitDefinition::MovePartInSelectionLayers(Rows, Tail, 2, 0));
+		Expect(TEXT("순번 이동"), Rows, {{Head}, {Body}, {Tail, RightFront, LeftFront, RightBack, LeftBack}});
+
+		Rows = ValidLayers;
+		TestTrue(TEXT("계층 이동"), UUnitDefinition::MovePartInSelectionLayers(Rows, LeftFront, 1, 1));
+		Expect(TEXT("계층 이동"), Rows, {{Head}, {Body, LeftFront}, {RightFront, RightBack, LeftBack, Tail}});
+		Layered->PartSelectionLayers = Rows;
+		TestTrue(TEXT("계층 이동 결과도 행 검증 통과"), Layered->ValidateDefinition(Error));
+		Layered->PartSelectionLayers = ValidLayers;
+
+		Rows = ValidLayers;
+		TestTrue(TEXT("순번 범위 밖은 끝으로"), UUnitDefinition::MovePartInSelectionLayers(Rows, RightBack, 0, 99));
+		Expect(TEXT("순번 범위 밖은 끝으로"), Rows, {{Head, RightBack}, {Body}, {RightFront, LeftFront, LeftBack, Tail}});
+		Rows = ValidLayers;
+		TestTrue(TEXT("음수 순번은 앞으로"), UUnitDefinition::MovePartInSelectionLayers(Rows, RightBack, 1, -5));
+		Expect(TEXT("음수 순번은 앞으로"), Rows, {{Head}, {RightBack, Body}, {RightFront, LeftFront, LeftBack, Tail}});
+
+		for (const int32 Layer : {-1, 4})
+		{
+			Rows = ValidLayers;
+			TestFalse(*FString::Printf(TEXT("계층 %d 범위 밖 거절"), Layer), UUnitDefinition::MovePartInSelectionLayers(Rows, Tail, Layer, 0));
+			Expect(*FString::Printf(TEXT("계층 %d 범위 밖 불변"), Layer), Rows, RowsOf(ValidLayers));
+		}
+		Rows = ValidLayers;
+		TestFalse(TEXT("None 거절"), UUnitDefinition::MovePartInSelectionLayers(Rows, NAME_None, 0, 0));
+		TestFalse(TEXT("같은 자리는 변경 없음"), UUnitDefinition::MovePartInSelectionLayers(Rows, Body, 1, 0));
+		Expect(TEXT("거절·같은 자리 불변"), Rows, RowsOf(ValidLayers));
+
+		Rows = ValidLayers;
+		TestTrue(TEXT("빈 행 제거"), UUnitDefinition::MovePartInSelectionLayers(Rows, Head, 1, 0));
+		Expect(TEXT("머리만 있던 행이 비면 지우고 아래 행이 당겨짐"), Rows, {{Head, Body}, {RightFront, LeftFront, RightBack, LeftBack, Tail}});
+
+		Rows = ValidLayers;
+		TestTrue(TEXT("행 수 값은 새 행"), UUnitDefinition::MovePartInSelectionLayers(Rows, Tail, 3, 0));
+		Expect(TEXT("행 수 값은 새 행"), Rows, {{Head}, {Body}, {RightFront, LeftFront, RightBack, LeftBack}, {Tail}});
+
+		Rows.Reset();
+		TestTrue(TEXT("빈 배열에서 첫 행"), UUnitDefinition::MovePartInSelectionLayers(Rows, Head, 0, 0));
+		Expect(TEXT("빈 배열에서 첫 행"), Rows, {{Head}});
+	}
+
+	// 실제 전투: 절단 부위를 D가 건너뛰고(왼앞발), 오른쪽 끝 꼬리가 절단되면 D가 현재 부위를 유지하며, 이동 결과가 기억되는지
+	{
+		FJangsanBattle Battle = StartJangsanBattle(Musa, Sword, Layered, 55);
+		if (!TestNotNull(TEXT("전투 시작"), Battle.Runtime))
+		{
+			return false;
+		}
+		UBattleTargetingController* Targeting = NewObject<UBattleTargetingController>();
+		Targeting->Initialize(Battle.Runtime);
+		// 합성 기준 X(cm). 계층 2의 좌→우 순서(오른앞발·왼앞발·오른뒷발·왼뒷발·꼬리)와 같은 크기 순서로 둔다.
+		const TMap<FName, double> Anchors = {{Head, 0.0}, {Body, 0.0}, {RightFront, -40.0}, {LeftFront, -20.0},
+			{RightBack, 20.0}, {LeftBack, 40.0}, {Tail, 60.0}};
+		const auto Anchor = [&Anchors](const FName Id, double& OutX)
+		{
+			const double* X = Anchors.Find(Id);
+			OutX = X ? *X : 0.0;
+			return X != nullptr;
+		};
+		TestEqual(TEXT("앞오른다리 선택"), Targeting->SelectPart(Battle.EnemyId, RightFront), EBattleTargetSelectionFailure::None);
+		TestTrue(TEXT("왼앞발 절단"), Battle.Runtime->SetPartState(Battle.EnemyId, LeftFront, EPartState::Severed));
+		TestTrue(TEXT("꼬리 절단"), Battle.Runtime->SetPartState(Battle.EnemyId, Tail, EPartState::Severed));
+		TestTrue(TEXT("D 이동"), Targeting->MovePart(EPartMoveDirection::Right, Anchor));
+		TestEqual(TEXT("D가 절단된 왼앞발을 건너뜀"), Targeting->GetSelection().PartId, RightBack);
+		TestTrue(TEXT("D 한 번 더"), Targeting->MovePart(EPartMoveDirection::Right, Anchor));
+		TestEqual(TEXT("왼뒷발 도착"), Targeting->GetSelection().PartId, LeftBack);
+		TestFalse(TEXT("오른쪽 끝 꼬리 절단이면 D 유지"), Targeting->MovePart(EPartMoveDirection::Right, Anchor));
+		TestEqual(TEXT("D 유지 후 왼뒷발"), Targeting->GetSelection().PartId, LeftBack);
+		Targeting->SelectUnit(Battle.AllyId);
+		Targeting->SelectUnit(Battle.EnemyId);
+		TestEqual(TEXT("이동 결과가 기억에 남음"), Targeting->GetSelection().PartId, LeftBack);
+		TestTrue(TEXT("몸통 보호"), Battle.Runtime->SetPartProtected(Battle.EnemyId, Body, true));
+		TestTrue(TEXT("W 이동"), Targeting->MovePart(EPartMoveDirection::Up, Anchor));
+		TestEqual(TEXT("W는 보호된 몸통도 선택"), Targeting->GetSelection().PartId, Body);
+		TestTrue(TEXT("W 한 번 더는 머리로 이동"), Targeting->MovePart(EPartMoveDirection::Up, Anchor));
+		TestEqual(TEXT("머리 도착"), Targeting->GetSelection().PartId, Head);
+		TestFalse(TEXT("최상단 W 유지"), Targeting->MovePart(EPartMoveDirection::Up, Anchor));
+		Targeting->Shutdown();
+	}
+
+	// 가로 공격 대상은 선택 계층과 무관하게 기존 HorizontalLayer를 따른다.
+	USkillDefinition* HorizontalSlash = MakeSureHit(HorizontalSlashAsset);
+	const auto HorizontalTargets = [&](UUnitDefinition* Definition, const FName Target, TSet<FName>& OutParts)
+	{
+		int32 Round = 0;
+		FSkillExecutionResult Result;
+		FJangsanBattle Battle = StartJangsanBattle(Musa, Sword, Definition, 56);
+		if (!Battle.Runtime || !BeginTurnOf(Battle.Runtime, Battle.AllyId, Round)
+			|| !Attack(Battle.Runtime, HorizontalSlash, Battle.AllyId, Round, Battle.EnemyId, Target, Result))
+		{
+			return false;
+		}
+		OutParts = DirectPartSet(Result);
+		return true;
+	};
+	for (const FName Target : {Body, LeftBack, Head})
+	{
+		TSet<FName> Original, WithLayers;
+		if (TestTrue(*FString::Printf(TEXT("%s 가로 참격 실행"), *Target.ToString()),
+			HorizontalTargets(Jangsan, Target, Original) && HorizontalTargets(Layered, Target, WithLayers)))
+		{
+			TestTrue(*FString::Printf(TEXT("%s 가로 대상 불변"), *Target.ToString()),
+				Original.Num() == WithLayers.Num() && Original.Includes(WithLayers));
+		}
+	}
+	TSet<FName> BodyRow;
+	if (HorizontalTargets(Layered, Body, BodyRow))
+	{
+		TestTrue(TEXT("몸통 가로 대상 = HorizontalLayer 1 (몸통·앞다리2·꼬리)"), BodyRow.Num() == 4
+			&& BodyRow.Includes(TSet<FName>{Body, RightFront, LeftFront, Tail}));
+	}
 	return true;
 }
 #endif
