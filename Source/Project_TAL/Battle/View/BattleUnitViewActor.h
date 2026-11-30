@@ -1,0 +1,117 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "UnitVisualTypes.h"
+#include "BattleUnitViewActor.generated.h"
+
+class UPaperFlipbook;
+class USceneComponent;
+class UUnitVisualDefinition;
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnUnitVisualPlaybackFinished, bool);
+
+UCLASS(BlueprintType)
+class PROJECT_TAL_API ABattleUnitViewActor : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	ABattleUnitViewActor();
+
+	UFUNCTION(BlueprintCallable, Category = "Unit View")
+	bool InitializeView(FGuid InUnitInstanceId, UUnitVisualDefinition* InDefinition, const FTransform& SlotTransform);
+
+	UFUNCTION(BlueprintPure, Category = "Unit View")
+	FGuid GetUnitInstanceId() const { return UnitInstanceId; }
+
+	UFUNCTION(BlueprintCallable, Category = "Unit View")
+	bool SetGameplayPartState(FName GameplayPartId, EPartState State);
+
+	UFUNCTION(BlueprintCallable, Category = "Unit View")
+	bool SeverGameplayPart(FName GameplayPartId);
+
+	UFUNCTION(BlueprintCallable, Category = "Unit View")
+	void SetSelectedGameplayPart(FName GameplayPartId);
+
+	UFUNCTION(BlueprintCallable, Category = "Unit View")
+	bool PlayAction();
+
+	UFUNCTION(BlueprintCallable, Category = "Unit View")
+	bool PlayHit(FName GameplayPartId);
+
+	UFUNCTION(BlueprintCallable, Category = "Unit View")
+	bool PlayDeath();
+
+	UFUNCTION(BlueprintPure, Category = "Unit View")
+	bool GetGameplayPartFocusTransform(FName GameplayPartId, FTransform& OutWorldTransform) const;
+
+	UFUNCTION(BlueprintPure, Category = "Unit View")
+	bool GetUnitFocusTransform(FTransform& OutWorldTransform) const;
+
+	// WASD 부위 탐색 기준점: Focus 시각 파츠 위치의 유닛 로컬 X(cm). 숨김 여부와 무관하다.
+	UFUNCTION(BlueprintPure, Category = "Unit View")
+	bool GetSelectionAnchorX(FName GameplayPartId, double& OutLocalX) const;
+
+	// OutVisualPartId: 맞은 시각 파츠 ID(부위 설정 에디터용, 선택).
+	bool TraceGameplayPart(const FVector& Start, const FVector& End, FName& OutPartId, double& OutDistance, FName* OutVisualPartId = nullptr) const;
+	bool GetGameplayPartDamageLocation(FName GameplayPartId, FVector& OutLocation) const;
+
+#if WITH_EDITOR
+	FName FindPreviewVisualPartId(const USceneComponent* Component) const;
+	void ApplyPreviewPartTransforms();
+	// 미리보기 파츠의 현재 상대 Transform에서 RenderLayer 깊이 오프셋을 빼 원본 자산에 기록할 값을 만든다.
+	FTransform RemovePreviewRenderOffset(FName VisualPartId, FTransform RelativeTransform) const;
+#endif
+
+	FOnUnitVisualPlaybackFinished OnPlaybackFinished;
+
+private:
+	enum class EPlayback : uint8
+	{
+		None,
+		Action,
+		Hit,
+		Death
+	};
+
+	UPROPERTY(VisibleAnywhere, Category = "Unit View")
+	TObjectPtr<USceneComponent> ViewRoot;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UUnitVisualDefinition> Definition;
+
+	UPROPERTY(Transient)
+	FGuid UnitInstanceId;
+
+	UPROPERTY(Transient)
+	TMap<FName, FVisualPartRuntime> RuntimeParts;
+
+	// 파츠별로 더한 RenderLayer 깊이 오프셋(부모 공간). Layer 차이가 0인 파츠는 없다.
+	TMap<FName, FVector> PartRenderOffsets;
+
+	EPlayback ActivePlayback = EPlayback::None;
+	TSet<FName> ActiveParticipants;
+	bool bDeathAccepted = false;
+	bool bInitialized = false;
+	bool bReplacingPlayback = false;
+	bool bEndingPlay = false;
+
+	void ClearView();
+	void ApplyPartTransforms();
+	UPaperFlipbook* GetStateFlipbook(const FVisualPartDefinition& Part, EPartState State) const;
+	bool RequestPlayback(EPlayback Playback, FName GameplayPartId);
+	void FinishPlayback(bool bCompleted);
+	void RestoreVisualPart(FName VisualPartId);
+
+	UFUNCTION()
+	void HandleFlipbookFinished();
+
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FUnitViewTest;
+	friend class FPartRenderOrderTest;
+	friend class FBattlePresentationTest;
+#endif
+};

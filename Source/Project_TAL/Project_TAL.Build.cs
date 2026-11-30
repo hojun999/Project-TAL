@@ -19,14 +19,25 @@ public class Project_TAL : ModuleRules
 			"StateTreeModule",
 			"GameplayStateTreeModule",
 			"Niagara",
+			"Paper2D",
 			"UMG",
 			"Slate"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] { });
+		PrivateDependencyModuleNames.AddRange(new string[] { "SlateCore" });
+		if (Target.bBuildEditor)
+		{
+			PrivateDependencyModuleNames.Add("ImageCore");
+			PrivateDependencyModuleNames.Add("UnrealEd");
+		}
 
 		PublicIncludePaths.AddRange(new string[] {
 			"Project_TAL",
+			"Project_TAL/Battle",
+			"Project_TAL/Battle/Runtime",
+			"Project_TAL/Battle/Runtime",
+            "Project_TAL/Battle/Parts",
+            "Project_TAL/Battle/Turns",
 			"Project_TAL/Variant_Strategy",
 			"Project_TAL/Variant_Strategy/UI",
 			"Project_TAL/Variant_TwinStick",
