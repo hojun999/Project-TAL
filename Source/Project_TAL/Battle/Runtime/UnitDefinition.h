@@ -118,7 +118,7 @@ class PROJECT_TAL_API UUnitDefinition : public UDataAsset
 	
 	// - 최대 전체 HP, 속도, 명중률, 회피율, 방어력, 행동력 사용 여부와 최대값 저장
 	// - 유닛별 부위 Definition과 사망 조건 저장
-	// - 김돌쇠, 박무사, 장산범은 동일 클래스의 서로 다른 DataAsset 인스턴스로 정의
+	// - 목중, 박무사, 장산범은 동일 클래스의 서로 다른 DataAsset 인스턴스로 정의
 
 public:
 	// 빈 목록은 해당 종류의 장비를 허용하지 않는다. 장착 판정은 P16에서 수행한다.

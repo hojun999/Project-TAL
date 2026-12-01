@@ -55,7 +55,18 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	void HighlightSelection(const FBattleTargetSelection& Selection);
 
-	bool TraceEnemyPart(const FVector& Start, const FVector& End, FBattleTargetSelection& OutSelection) const;
+	// 아군 차례 시작 뒤 호출한다. 카메라를 그 아군의 백뷰로 옮기고, 도착하면 HUD 입력을 연다.
+	// 행동 재생 중이면 재생이 끝난 뒤 이동한다. 아군 Actor는 움직이지 않는다.
+	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
+	bool BeginTurnView(FGuid AllyUnitInstanceId);
+
+	// 대상 포커스를 풀고 현재 차례 구도로 돌아간다.
+	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
+	void ReturnToTurnView() { RestoreCamera(); }
+
+	// OnlyUnitId가 유효하면 그 적만 검사한다(다른 적에 가려져도 선택 적의 부위를 고를 수 있게).
+	bool TraceEnemyPart(const FVector& Start, const FVector& End, FBattleTargetSelection& OutSelection,
+		const FGuid& OnlyUnitId = FGuid()) const;
 	void SetDamageHUD(UBattleHUDWidget* InHUD);
 
 private:
@@ -83,8 +94,18 @@ private:
 	FGuid FocusedUnitId;
 	FBattleTargetSelection HighlightedSelection;
 	uint64 FocusRevision = 0;
+	FDelegateHandle CameraMoveHandle;
+	bool bTurnViewPending = false;
+	uint64 TurnRevision = 0;
+	FBox TurnBounds = FBox(ForceInit);
+	FVector TurnAllyFocus = FVector::ZeroVector;
+	// 전투 방향(아군 대열 중심 → 적 대열 중심, 수평). 첫 차례에 한 번 정해 전투 내내 고정한다.
+	FVector BattleForward = FVector::ZeroVector;
 	void ClearActionCameraBinding();
 	void RestoreCamera();
+	void BindCamera(ABattleCameraActor* InCamera);
+	void HandleCameraMoveFinished();
+	void FinishTurnView();
 
 	void BindRuntime();
 	void UnbindRuntime();
@@ -102,5 +123,6 @@ private:
 
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FBattlePresentationTest;
+	friend class FBattleTurnBackViewTest;
 #endif
 };

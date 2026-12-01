@@ -2702,23 +2702,23 @@ bool FSpeedHitChanceTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("P50 TC07 필중은 1~1000 모든 Roll 적중"), bAllAlwaysHit);
 
-	// TC03 자산 값: 돌쇠 82/8/9, 장산범 84/8/11
-	const UUnitDefinition* Dolsoe = LoadObject<UUnitDefinition>(nullptr,
-		TEXT("/Game/DataAssets/UnitDefinition/Ally/UDA_Dolsoe.UDA_Dolsoe"));
+	// TC03 자산 값: 목중 82/8/9, 장산범 84/8/11
+	const UUnitDefinition* Mokjung = LoadObject<UUnitDefinition>(nullptr,
+		TEXT("/Game/DataAssets/UnitDefinition/Ally/UDA_Mokjung.UDA_Mokjung"));
 	const UUnitDefinition* Jangsan = LoadObject<UUnitDefinition>(nullptr,
 		TEXT("/Game/DataAssets/UnitDefinition/Enemy/UDA_Jangsan.UDA_Jangsan"));
-	if (TestNotNull(TEXT("P50 돌쇠 자산 로드"), Dolsoe) && TestNotNull(TEXT("P50 장산범 자산 로드"), Jangsan))
+	if (TestNotNull(TEXT("P50 목중 자산 로드"), Mokjung) && TestNotNull(TEXT("P50 장산범 자산 로드"), Jangsan))
 	{
-		TestEqual(TEXT("P50 돌쇠 명중 82"), Dolsoe->Accuracy, 82.0f);
-		TestEqual(TEXT("P50 돌쇠 회피 8"), Dolsoe->EvasionRate, 8.0f);
-		TestEqual(TEXT("P50 돌쇠 속도 9"), Dolsoe->Speed, 9.0f);
+		TestEqual(TEXT("P50 목중 명중 82"), Mokjung->Accuracy, 82.0f);
+		TestEqual(TEXT("P50 목중 회피 8"), Mokjung->EvasionRate, 8.0f);
+		TestEqual(TEXT("P50 목중 속도 9"), Mokjung->Speed, 9.0f);
 		TestEqual(TEXT("P50 장산범 명중 84"), Jangsan->Accuracy, 84.0f);
 		TestEqual(TEXT("P50 장산범 회피 8"), Jangsan->EvasionRate, 8.0f);
 		TestEqual(TEXT("P50 장산범 속도 11"), Jangsan->Speed, 11.0f);
-		TestEqual(TEXT("P50 TC01 자산 돌쇠→장산범 68.5"), CalculateHitChance(
-			MakeInput(Dolsoe->Accuracy, Jangsan->EvasionRate, Jangsan->Speed)), 68.5);
-		TestEqual(TEXT("P50 TC03 자산 장산범→돌쇠 71.5"), CalculateHitChance(
-			MakeInput(Jangsan->Accuracy, Dolsoe->EvasionRate, Dolsoe->Speed)), 71.5);
+		TestEqual(TEXT("P50 TC01 자산 목중→장산범 68.5"), CalculateHitChance(
+			MakeInput(Mokjung->Accuracy, Jangsan->EvasionRate, Jangsan->Speed)), 68.5);
+		TestEqual(TEXT("P50 TC03 자산 장산범→목중 71.5"), CalculateHitChance(
+			MakeInput(Jangsan->Accuracy, Mokjung->EvasionRate, Mokjung->Speed)), 71.5);
 	}
 
 	// 소수 판정: 68.5%에서 Roll 685는 적중, 686은 빗나감

@@ -105,16 +105,16 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 | 배치 | `FBattleSlotId`, `ABattleSlotAnchor`, Slot/UnitLayout | Runtime은 논리 슬롯만, 레벨·DataAsset이 월드 위치를 가짐 |
 | Encounter | `UBattleEncounterDefinition`, `ABattleEncounterPreviewActor` | 스테이지 맵 + 슬롯·유닛 배치 + 카메라 프리셋 + 적 외형 묶음. 미리보기 액터(에디터 전용)는 배치·카메라를 원본 자산에 역기록하고, Part Config(Part Config Mode에서 뷰포트 클릭·드롭다운으로 부위 선택 → RenderLayer·선택 계층/순번·기준점(Focus 위치 X/Z)을 원본 자산에 기록, Undo 1회, 기준점 위 `L계층 #순번` 라벨, HorizontalLayer로 초기 행 채우기)를 제공 |
 | View | `UBattlePresentation`, `ABattleUnitViewActor`, `UUnitVisualDefinition` | GUID별 View 등록. Paper2D Flipbook 파츠. 상태 그림·색, 절단 시 숨김. 재생 우선순위: 사망 > 피격 > 공격. RenderLayer는 부모와의 Layer 차이 × 1cm만큼 스프라이트 법선의 카메라(+Y) 쪽으로 파츠를 옮겨 겹침을 정한다(미리보기 역기록 시 제외) |
-| 카메라 | `ABattleCameraActor`, `UBattleCameraPreset` | 직교 기본, 원근 지원. View 범위·화면비·하단 HUD 영역으로 구도 계산. 프리셋이 있으면 저장 구도 사용 |
-| 대상 선택 | `UBattleTargetingController` | 선택 GUID·부위와 유닛별 마지막 선택 기억. `MovePart`(순수 함수 `ResolvePartMove`)로 W/S 계층·A/D 배열 이동, 경계 유지·절단 건너뛰기 |
-| HUD | `UBattleHUDWidget`, `UBattleHUDLibrary`, `BattleHUDTypes.h` | Runtime 값을 표시용 복사본으로 변환. 부위 호버·클릭, F 확정, 피해 숫자 표시 |
+| 카메라 | `ABattleCameraActor`, `UBattleCameraPreset` | 직교 기본, 원근 지원. View 범위·화면비·하단 HUD 영역으로 구도 계산. 프리셋이 있으면 저장 구도 사용. 위치·회전·폭 smoothstep 보간(Quat Slerp), 보간 완료 시 `OnMoveFinished`. 아군 차례마다 `UBattlePresentation::BeginTurnView`가 차례 구도를 새 기본 구도로 삼아 이동한다. 회전은 전투마다 고정(첫 차례에 아군 대열 중심 → 적 대열 중심 수평 방향을 정하고 `TurnPitch`만큼 내려다봄, 프리셋 회전은 쓰지 않음), 위치는 현재 아군 Focus 뒤·위·오른쪽(`TurnBackDistance`/`TurnHeight`/`TurnSideOffset`)이며 차례 전환은 위치만 `TurnSeconds` 보간. 원근은 기본 폭을 유지하고, 직교는 현재 아군+생존 적이 하단 HUD 위에 들어오는 폭만 계산. 도착(행동 재생 대기 없음)하면 HUD 입력을 연다. 적 행동 중에는 직전 차례 구도에서 대상 포커스 후 복귀 |
+| 대상 선택 | `UBattleTargetingController` | 선택 GUID·부위와 유닛별 마지막 선택 기억. `MovePart`(순수 함수 `ResolvePartMove`)로 W/S 계층·A/D 배열 이동, 경계 유지·절단 건너뛰기. 언제 선택을 받는지는 HUD 단계가 정한다 |
+| HUD | `UBattleHUDWidget`, `UBattleHUDLibrary`, `BattleHUDTypes.h` | Runtime 값을 표시용 복사본으로 변환. 대상 지정 단계 행동 메뉴 → 적 선택(생존 적 2명 이상) → 부위 선택(1명이면 자동 지정·포커스). 적 선택 클릭은 맞힌 부위까지 선택. 부위 클릭(선택한 적만 광선 검사)·WASD는 부위 선택 단계에서만, 확정은 선택된 부위 재클릭 또는 F(다른 부위 클릭은 선택만 변경, Space는 동작 없음; Runtime이 행동을 받아들이면 행동 메뉴로, 거절되면 부위 선택 유지), 우클릭·Esc 취소(복수 적 부위→적 선택, 그 외→행동 메뉴+백뷰 복귀, Runtime 호출 없음). 차례 카메라 도착 전 행동 줄 숨김·입력 무시. 공격·스킬 버튼은 행동 유닛 쪽 사유(AP 부족·기본공격 사용)일 때만 비활성(대상 쪽 사유는 대상 지정 중 확정 시 표시). 확정 실패는 모든 경로에서 사유 표시. 호버 강조 없음. 상단 중앙 부위명·부위 HP, 우하단 대상명·전체 HP 텍스트, 피해 숫자 표시 |
 
 ## 5. 콘텐츠 자산 위치
 
 | 경로 | 내용 |
 | --- | --- |
 | `/Game/TAL/Maps/` | `Lvl_TAL_Stage1`(아군2 vs 적1), `Lvl_TAL_Stage2`(아군2 vs 적2), `L_For_Debug` |
-| `/Game/DataAssets/UnitDefinition/` | `Ally/UDA_Dolsoe`(돌쇠), `Ally/UDA_Musa`(무사), `Enemy/UDA_Jangsan`(장산범) |
+| `/Game/DataAssets/UnitDefinition/` | `Ally/UDA_Mokjung`(목중), `Ally/UDA_BakMusa`(박무사), `Enemy/UDA_Jangsan`(장산범) |
 | `/Game/DataAssets/SkillDefinition/Active/` | 기본 공격(봉·칼), 아군 스킬, 장산범 스킬(할퀴기·깨물기·모방) |
 | `/Game/DataAssets/EquipmentDefinition/` | `Weapon/`(봉·칼), `Armor/`(신체 6부위 방어구) |
 | `/Game/DataAssets/Encounter/`, `Layout/`, `Camera/` | Stage2 Encounter, 슬롯·유닛 배치, 카메라 프리셋 |
@@ -149,6 +149,9 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 | `ProjectTAL.P50.SpeedHitChance` | `Battle/Runtime/BattleRuntime.cpp` (속도 반영 회피·소수 버림·상하한·필중·명중 보정·1~1000 Roll 판정·Seed 재현성·타격별 판정·분산 무판정·잘못된 보정 거절) |
 | `ProjectTAL.P55.PartSelectionNavigation` | `Battle/Targeting/BattleTargetingController.cpp` (합성 5계층 WASD 탐색: 경계 유지·빈 계층 건너뛰기·유효 계층 하나면 유지·동률 배열 앞쪽·A/D 절단 건너뛰기·무효 현재 부위 무동작) |
 | `ProjectTAL.P55.PartSelectionData` | `Battle/AI/JangsanContentTest.cpp` (선택 계층 행 검증 거절·빈 배열 허용·저장된 `UDA_Jangsan` 행 3개·순서·검증 통과·장산범 복제본 전투에서 왼앞발 절단 건너뛰기·꼬리 절단 시 오른쪽 끝 유지·기억 갱신·가로 공격 대상 불변·`MovePartInSelectionLayers` 계층/순번 이동·범위 밖·빈 행 제거·새 행) |
+| `ProjectTAL.P56.TargetingFlow` | `Battle/UI/BattleHUDWidget.cpp` (적 수별 시작 단계·적 클릭→부위 선택·다른 적 클릭 무시·취소 표·단일 적 취소 후 재진입 없음·스킬 선택 유지·실행 불가 확정 시 단계 유지·준비 전 입력 무시·차례 변경 초기화·취소 3회 Runtime 변화 없음·상단/우하단 텍스트) |
+| `ProjectTAL.P56.TurnBackView` | `Battle/Camera/BattleCameraActor.cpp` (원근 FOV 50·차례 위치/회전 규칙·두 차례 회전 같고 위치만 다름·아군이 적보다 가깝고 화면 왼쪽·아래·적은 아군보다 오른쪽·원근 기본 폭 유지·아군 Transform 불변·도착 전 IsMoving·도착 알림 1회·늦은 알림 무시 후 복귀 시 준비 완료) |
+| `ProjectTAL.P56.PointerPartTrace` | `Battle/View/BattlePresentation.cpp` (앞 적에 가린 지점도 선택 적만 검사하면 그 적의 부위·검사 대상 밖 결과 없음) |
 | `ProjectTAL.P55.PartRenderOrder` | `Battle/View/BattleUnitViewActor.cpp` (Layer 차이 → 적·아군 회전 모두 카메라 쪽 깊이 차이·부모·자식 누적 없음·Layer 0 위치 불변·미리보기 재적용·역기록 오프셋 제외·저장된 장산범 시각 파츠 로컬 Y 0·장산범 복제본에서 마스크 픽셀 경계점을 뺀 뒤 겹친 위치 클릭 시 Layer 큰 파츠 선택·가려진 파츠 Layer를 올리면 선택·회전/축척 부모와 좌우 반전 자식의 깊이와 역기록 회전·축척 보존) |
 
 ## 8. 작업할 때 주의

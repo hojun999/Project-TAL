@@ -8,6 +8,7 @@
 class UTextBlock;
 class UProgressBar;
 class SVerticalBox;
+class STextBlock;
 class UBattlePresentation;
 class UBattleTargetingController;
 class UBattleRuntime;
@@ -34,6 +35,9 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Battle HUD")
 	void ShutdownWorldInput();
+
+	// Presentation이 차례 카메라 도착 전 false, 도착 후 true로 알린다. false면 행동 줄을 숨기고 입력을 무시한다.
+	void SetTurnReady(bool bInReady);
 
 	void AddDamageNumber(FGuid UnitInstanceId, FName PartId, const FVector& WorldLocation, int32 Amount, bool bSmall);
 	void AddFloatingText(FGuid UnitInstanceId, FName PartId, const FVector& WorldLocation, const FString& Text, bool bSmall);
@@ -78,7 +82,11 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> FeedbackText;
 	void RefreshDisplay();
 	TSharedPtr<SVerticalBox> SelectionControls;
+	TSharedPtr<STextBlock> PartInfoText;
+	TSharedPtr<STextBlock> TargetInfoText;
 	void RefreshControls();
+	// 행동하는 유닛 쪽 사유(AP 부족·기본공격 사용)로 공격·스킬을 쓸 수 없는가. 대상 쪽 사유(보호됨 등)는 보지 않는다.
+	bool IsBlockedByActor(const struct FBattleHUDAction& Action) const;
 	UPROPERTY(Transient) TObjectPtr<UBattlePresentation> InputPresentation;
 	UPROPERTY(Transient) TObjectPtr<UBattleTargetingController> InputTargeting;
 	UPROPERTY(Transient) TObjectPtr<UBattleRuntime> InputRuntime;
@@ -87,16 +95,33 @@ private:
 	FGuid SelectedAttackActor;
 	int32 SelectedAttackRound = 0;
 	FDelegateHandle BattleEndHandle;
+	// 대상 지정 단계: 행동 메뉴 → (적 2명 이상) 적 선택 → 부위 선택
+	enum class ETargetingStage : uint8 { ActionMenu, EnemySelect, PartSelect };
+	ETargetingStage TargetingStage = ETargetingStage::ActionMenu;
+	// 단일 적 자동 지정으로 들어온 부위 선택이면 취소 시 행동 메뉴로 간다(재진입 순환 방지).
+	bool bAutoTargeted = false;
+	bool bTurnReady = true;
 	void SelectAttack(FName SkillId);
+	void BeginTargeting(FName SkillId);
+	bool EnterPartSelect(FGuid EnemyId, bool bAuto);
+	void HandleWorldSelection(const struct FBattleTargetSelection& Hit);
+	void CancelTargeting();
 	void ConfirmAttack();
+	void OnConfirmKey();
+	void BindBattleKeys(UInputComponent* Input);
+	void OnCancelKey();
 	void SelectWorldPart();
 	void MoveSelectedPart(FKey Key);
 	bool CanUseWorldInput() const;
+	bool IsKeyboardTyping() const;
 	bool IsPointerOverBattleWorld() const;
-	bool FindPointerPart(struct FBattleTargetSelection& Selection) const;
-	void UpdatePointerHighlight();
+	bool FindPointerPart(struct FBattleTargetSelection& Selection, const FGuid& OnlyUnitId = FGuid()) const;
+	FString BuildPartInfo() const;
+	FString BuildTargetInfo() const;
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FBattleHUDSelectionTest;
+	friend class FBattleTargetingFlowTest;
+	friend class FBattleTurnBackViewTest;
 	friend class FBattlePresentationTest;
 #endif
 };
