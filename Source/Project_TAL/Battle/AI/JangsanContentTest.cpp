@@ -146,8 +146,8 @@ bool FJangsanContentTest::RunTest(const FString& Parameters)
 {
 	using namespace JangsanContentTestParts;
 	UUnitDefinition* Jangsan = LoadAsset<UUnitDefinition>(TEXT("/Game/DataAssets/UnitDefinition/Enemy/UDA_Jangsan.UDA_Jangsan"));
-	UUnitDefinition* Dolsoe = LoadAsset<UUnitDefinition>(TEXT("/Game/DataAssets/UnitDefinition/Ally/UDA_Dolsoe.UDA_Dolsoe"));
-	UUnitDefinition* Musa = LoadAsset<UUnitDefinition>(TEXT("/Game/DataAssets/UnitDefinition/Ally/UDA_Musa.UDA_Musa"));
+	UUnitDefinition* Mokjung = LoadAsset<UUnitDefinition>(TEXT("/Game/DataAssets/UnitDefinition/Ally/UDA_Mokjung.UDA_Mokjung"));
+	UUnitDefinition* BakMusa = LoadAsset<UUnitDefinition>(TEXT("/Game/DataAssets/UnitDefinition/Ally/UDA_BakMusa.UDA_BakMusa"));
 	UEquipmentDefinition* Staff = LoadAsset<UEquipmentDefinition>(TEXT("/Game/DataAssets/EquipmentDefinition/Weapon/DA_Equipment_Staff.DA_Equipment_Staff"));
 	UEquipmentDefinition* Sword = LoadAsset<UEquipmentDefinition>(TEXT("/Game/DataAssets/EquipmentDefinition/Weapon/DA_Equipment_Sword.DA_Equipment_Sword"));
 	USkillDefinition* Claw = LoadAsset<USkillDefinition>(TEXT("/Game/DataAssets/SkillDefinition/Active/DA_Skill_Jangsanbeom_Claw.DA_Skill_Jangsanbeom_Claw"));
@@ -157,7 +157,7 @@ bool FJangsanContentTest::RunTest(const FString& Parameters)
 	USkillDefinition* ConnectedBluntAsset = LoadAsset<USkillDefinition>(TEXT("/Game/DataAssets/SkillDefinition/Active/DA_Skill_ConnectedBlunt.DA_Skill_ConnectedBlunt"));
 	USkillDefinition* SingleSlashAsset = LoadAsset<USkillDefinition>(TEXT("/Game/DataAssets/SkillDefinition/Active/DA_Skill_SingleSlash.DA_Skill_SingleSlash"));
 	USkillDefinition* HorizontalSlashAsset = LoadAsset<USkillDefinition>(TEXT("/Game/DataAssets/SkillDefinition/Active/DA_Skill_HorizontalSlash.DA_Skill_HorizontalSlash"));
-	for (const UObject* Asset : TArray<const UObject*>{Jangsan, Dolsoe, Musa, Staff, Sword, Claw, Bite, Mimic,
+	for (const UObject* Asset : TArray<const UObject*>{Jangsan, Mokjung, BakMusa, Staff, Sword, Claw, Bite, Mimic,
 		SingleBluntAsset, ConnectedBluntAsset, SingleSlashAsset, HorizontalSlashAsset})
 	{
 		if (!TestNotNull(TEXT("실제 자산 불러오기"), Asset))
@@ -225,9 +225,9 @@ bool FJangsanContentTest::RunTest(const FString& Parameters)
 	int32 Round = 0;
 	FSkillExecutionResult Result;
 	{
-		FJangsanBattle Battle = StartJangsanBattle(Dolsoe, Staff, Jangsan, 11);
-		if (!TestNotNull(TEXT("C1 돌쇠 전투 시작"), Battle.Runtime)
-			|| !TestTrue(TEXT("C1 돌쇠 차례"), BeginTurnOf(Battle.Runtime, Battle.AllyId, Round)))
+		FJangsanBattle Battle = StartJangsanBattle(Mokjung, Staff, Jangsan, 11);
+		if (!TestNotNull(TEXT("C1 목중 전투 시작"), Battle.Runtime)
+			|| !TestTrue(TEXT("C1 목중 차례"), BeginTurnOf(Battle.Runtime, Battle.AllyId, Round)))
 		{
 			return false;
 		}
@@ -252,9 +252,9 @@ bool FJangsanContentTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("C1 앞발 타격 누적 76>72 손상"), Runtime->FindUnitRuntime(Battle.EnemyId)->FindPart(RightFront)->State, EPartState::Damaged);
 	}
 	{
-		FJangsanBattle Battle = StartJangsanBattle(Musa, Sword, Jangsan, 12);
-		if (!TestNotNull(TEXT("C1 무사 전투 시작"), Battle.Runtime)
-			|| !TestTrue(TEXT("C1 무사 차례"), BeginTurnOf(Battle.Runtime, Battle.AllyId, Round)))
+		FJangsanBattle Battle = StartJangsanBattle(BakMusa, Sword, Jangsan, 12);
+		if (!TestNotNull(TEXT("C1 박무사 전투 시작"), Battle.Runtime)
+			|| !TestTrue(TEXT("C1 박무사 차례"), BeginTurnOf(Battle.Runtime, Battle.AllyId, Round)))
 		{
 			return false;
 		}
@@ -284,7 +284,7 @@ bool FJangsanContentTest::RunTest(const FString& Parameters)
 	{
 		OutHits = 0;
 		bOutDispersion = false;
-		FJangsanBattle Battle = StartJangsanBattle(Dolsoe, Staff, Jangsan, 21);
+		FJangsanBattle Battle = StartJangsanBattle(Mokjung, Staff, Jangsan, 21);
 		if (!Battle.Runtime || !BeginTurnOf(Battle.Runtime, Battle.AllyId, Round))
 		{
 			return false;
@@ -340,7 +340,7 @@ bool FJangsanContentTest::RunTest(const FString& Parameters)
 	{
 		const auto StartWithSevered = [&](const int32 Seed)
 		{
-			FJangsanBattle Battle = StartJangsanBattle(Dolsoe, Staff, Jangsan, Seed);
+			FJangsanBattle Battle = StartJangsanBattle(Mokjung, Staff, Jangsan, Seed);
 			for (int32 Index = 0; Battle.Runtime && Index < Severed; ++Index)
 			{
 				Battle.Runtime->SetPartState(Battle.EnemyId, FrontLegs[Index], EPartState::Severed);
@@ -404,9 +404,9 @@ bool FJangsanContentTest::RunTest(const FString& Parameters)
 
 	// 조건 4: 가로 참격은 Horizontal Layer만 따르고 Adjacency 분산과 섞이지 않는다.
 	{
-		FJangsanBattle Battle = StartJangsanBattle(Musa, Sword, Jangsan, 41);
+		FJangsanBattle Battle = StartJangsanBattle(BakMusa, Sword, Jangsan, 41);
 		if (!TestNotNull(TEXT("C4 전투 시작"), Battle.Runtime)
-			|| !TestTrue(TEXT("C4 무사 차례"), BeginTurnOf(Battle.Runtime, Battle.AllyId, Round)))
+			|| !TestTrue(TEXT("C4 박무사 차례"), BeginTurnOf(Battle.Runtime, Battle.AllyId, Round)))
 		{
 			return false;
 		}
@@ -436,9 +436,9 @@ bool FJangsanContentTest::RunTest(const FString& Parameters)
 
 	// 조건 5: 모방 기록 갱신과 균등 선택
 	{
-		FJangsanBattle Battle = StartJangsanBattle(Dolsoe, Staff, Jangsan, 51);
+		FJangsanBattle Battle = StartJangsanBattle(Mokjung, Staff, Jangsan, 51);
 		if (!TestNotNull(TEXT("C5 전투 시작"), Battle.Runtime)
-			|| !TestTrue(TEXT("C5 돌쇠 차례"), BeginTurnOf(Battle.Runtime, Battle.AllyId, Round)))
+			|| !TestTrue(TEXT("C5 목중 차례"), BeginTurnOf(Battle.Runtime, Battle.AllyId, Round)))
 		{
 			return false;
 		}
@@ -457,7 +457,7 @@ bool FJangsanContentTest::RunTest(const FString& Parameters)
 	int32 MimicPicks = 0;
 	for (int32 Seed = 200; Seed < 260; ++Seed)
 	{
-		FJangsanBattle Battle = StartJangsanBattle(Dolsoe, Staff, Jangsan, Seed);
+		FJangsanBattle Battle = StartJangsanBattle(Mokjung, Staff, Jangsan, Seed);
 		FAIActionDecision Decision;
 		if (!Battle.Runtime || !BeginTurnOf(Battle.Runtime, Battle.AllyId, Round)
 			|| !Attack(Battle.Runtime, SingleBlunt, Battle.AllyId, Round, Battle.EnemyId, Tail, Result)
@@ -492,10 +492,10 @@ bool FPartSelectionDataTest::RunTest(const FString& Parameters)
 {
 	using namespace JangsanContentTestParts;
 	UUnitDefinition* Jangsan = LoadAsset<UUnitDefinition>(TEXT("/Game/DataAssets/UnitDefinition/Enemy/UDA_Jangsan.UDA_Jangsan"));
-	UUnitDefinition* Musa = LoadAsset<UUnitDefinition>(TEXT("/Game/DataAssets/UnitDefinition/Ally/UDA_Musa.UDA_Musa"));
+	UUnitDefinition* BakMusa = LoadAsset<UUnitDefinition>(TEXT("/Game/DataAssets/UnitDefinition/Ally/UDA_BakMusa.UDA_BakMusa"));
 	UEquipmentDefinition* Sword = LoadAsset<UEquipmentDefinition>(TEXT("/Game/DataAssets/EquipmentDefinition/Weapon/DA_Equipment_Sword.DA_Equipment_Sword"));
 	USkillDefinition* HorizontalSlashAsset = LoadAsset<USkillDefinition>(TEXT("/Game/DataAssets/SkillDefinition/Active/DA_Skill_HorizontalSlash.DA_Skill_HorizontalSlash"));
-	if (!TestNotNull(TEXT("장산범"), Jangsan) || !TestNotNull(TEXT("무사"), Musa)
+	if (!TestNotNull(TEXT("장산범"), Jangsan) || !TestNotNull(TEXT("박무사"), BakMusa)
 		|| !TestNotNull(TEXT("검"), Sword) || !TestNotNull(TEXT("가로 참격"), HorizontalSlashAsset))
 	{
 		return false;
@@ -609,7 +609,7 @@ bool FPartSelectionDataTest::RunTest(const FString& Parameters)
 
 	// 실제 전투: 절단 부위를 D가 건너뛰고(왼앞발), 오른쪽 끝 꼬리가 절단되면 D가 현재 부위를 유지하며, 이동 결과가 기억되는지
 	{
-		FJangsanBattle Battle = StartJangsanBattle(Musa, Sword, Layered, 55);
+		FJangsanBattle Battle = StartJangsanBattle(BakMusa, Sword, Layered, 55);
 		if (!TestNotNull(TEXT("전투 시작"), Battle.Runtime))
 		{
 			return false;
@@ -652,7 +652,7 @@ bool FPartSelectionDataTest::RunTest(const FString& Parameters)
 	{
 		int32 Round = 0;
 		FSkillExecutionResult Result;
-		FJangsanBattle Battle = StartJangsanBattle(Musa, Sword, Definition, 56);
+		FJangsanBattle Battle = StartJangsanBattle(BakMusa, Sword, Definition, 56);
 		if (!Battle.Runtime || !BeginTurnOf(Battle.Runtime, Battle.AllyId, Round)
 			|| !Attack(Battle.Runtime, HorizontalSlash, Battle.AllyId, Round, Battle.EnemyId, Target, Result))
 		{

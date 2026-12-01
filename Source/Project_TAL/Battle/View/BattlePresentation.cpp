@@ -315,7 +315,7 @@ bool UBattlePresentation::AttachCamera(ABattleCameraActor* InCamera, float Aspec
 	}
 	if (!InCamera->InitializeFraming(Bounds, AspectRatio, HUDHeightFraction)) return false;
 	RestoreCamera();
-	Camera = InCamera;
+	BindCamera(InCamera);
 	return true;
 }
 
@@ -328,8 +328,82 @@ bool UBattlePresentation::AttachCameraPreset(ABattleCameraActor* InCamera, UBatt
 		if (ABattleUnitViewActor* View = Entry.Value.Get()) Bounds += VisibleBounds(View);
 	if (!InCamera->InitializeSavedCamera(Preset->Camera, Bounds, AspectRatio, HUDHeightFraction)) return false;
 	RestoreCamera();
-	Camera = InCamera;
+	BindCamera(InCamera);
 	return true;
+}
+
+void UBattlePresentation::BindCamera(ABattleCameraActor* InCamera)
+{
+	if (ABattleCameraActor* Previous = Camera.Get()) Previous->OnMoveFinished.Remove(CameraMoveHandle);
+	CameraMoveHandle.Reset();
+	Camera = InCamera;
+	if (InCamera) CameraMoveHandle = InCamera->OnMoveFinished.AddUObject(this, &UBattlePresentation::HandleCameraMoveFinished);
+}
+
+bool UBattlePresentation::BeginTurnView(const FGuid AllyUnitInstanceId)
+{
+	const FBattleUnitRuntime* Ally = Runtime ? Runtime->FindUnitRuntime(AllyUnitInstanceId) : nullptr;
+	ABattleUnitViewActor* AllyView = GetUnitView(AllyUnitInstanceId);
+	if (!bReady || bBattleEnded || bShuttingDown || !Ally || Ally->IsDead() || Ally->SlotId.Side != EBattleSide::Ally
+		|| !IsValid(AllyView)) return false;
+	FTransform AllyFocus;
+	if (!GetUnitFocusTransform(AllyUnitInstanceId, AllyFocus)) return false;
+	if (BattleForward.IsNearlyZero())
+	{
+		const auto LivingCenter = [this](const TArray<FBattleUnitRuntime>& Units, FVector& OutCenter)
+		{
+			OutCenter = FVector::ZeroVector;
+			int32 Count = 0;
+			for (const FBattleUnitRuntime& Unit : Units)
+			{
+				FTransform Focus;
+				if (Unit.IsDead() || !GetUnitFocusTransform(Unit.UnitInstanceId, Focus)) continue;
+				OutCenter += Focus.GetLocation();
+				++Count;
+			}
+			if (Count > 0) OutCenter /= Count;
+			return Count > 0;
+		};
+		FVector AllyCenter, EnemyCenter;
+		if (!LivingCenter(Runtime->GetAllies(), AllyCenter) || !LivingCenter(Runtime->GetEnemies(), EnemyCenter)) return false;
+		const FVector Forward = (EnemyCenter - AllyCenter).GetSafeNormal2D();
+		if (Forward.IsNearlyZero()) return false;
+		BattleForward = Forward;
+	}
+	// 직교 카메라 폭 계산용: 현재 아군과 생존 적이 함께 들어오는 범위.
+	FBox Bounds = VisibleBounds(AllyView);
+	bool bHasEnemy = false;
+	for (const FBattleUnitRuntime& Enemy : Runtime->GetEnemies())
+	{
+		ABattleUnitViewActor* View = GetUnitView(Enemy.UnitInstanceId);
+		if (Enemy.IsDead() || !IsValid(View)) continue;
+		Bounds += VisibleBounds(View);
+		bHasEnemy = true;
+	}
+	if (!bHasEnemy || !Bounds.IsValid) return false;
+	TurnBounds = Bounds;
+	TurnAllyFocus = AllyFocus.GetLocation();
+	bTurnViewPending = true;
+	if (UBattleHUDWidget* HUD = DamageHUD.Get()) HUD->SetTurnReady(false);
+	if (!Camera.IsValid())
+	{
+		FinishTurnView();
+		return true;
+	}
+	// 적 행동 재생 중이면 기존 대상 포커스를 유지하고, 재생 종료 시 RestoreCamera가 이 구도로 옮긴다.
+	if (!PendingActionView.IsValid()) RestoreCamera();
+	return true;
+}
+
+void UBattlePresentation::HandleCameraMoveFinished()
+{
+	if (bTurnViewPending && TurnRevision == FocusRevision && !PendingActionView.IsValid()) FinishTurnView();
+}
+
+void UBattlePresentation::FinishTurnView()
+{
+	bTurnViewPending = false;
+	if (UBattleHUDWidget* HUD = DamageHUD.Get()) HUD->SetTurnReady(true);
 }
 
 void UBattlePresentation::ClearActionCameraBinding()
@@ -344,7 +418,18 @@ void UBattlePresentation::RestoreCamera()
 	++FocusRevision;
 	ClearActionCameraBinding();
 	FocusedUnitId.Invalidate();
-	if (Camera.IsValid()) Camera->ReturnToDefault();
+	if (!Camera.IsValid())
+	{
+		if (bTurnViewPending) FinishTurnView();
+		return;
+	}
+	if (!bTurnViewPending)
+	{
+		Camera->ReturnToDefault();
+		return;
+	}
+	TurnRevision = FocusRevision;
+	Camera->SetTurnView(TurnAllyFocus, BattleForward, TurnBounds, Camera->TurnSeconds);
 }
 
 void UBattlePresentation::FocusSelection(const FBattleTargetSelection& Selection)
@@ -365,7 +450,7 @@ void UBattlePresentation::FocusSelection(const FBattleTargetSelection& Selection
 }
 
 bool UBattlePresentation::TraceEnemyPart(const FVector& Start, const FVector& End,
-	FBattleTargetSelection& OutSelection) const
+	FBattleTargetSelection& OutSelection, const FGuid& OnlyUnitId) const
 {
 	OutSelection = FBattleTargetSelection();
 	if (!bReady || bBattleEnded || bShuttingDown || !Runtime) return false;
@@ -373,7 +458,7 @@ bool UBattlePresentation::TraceEnemyPart(const FVector& Start, const FVector& En
 	for (const FBattleUnitRuntime& Unit : Runtime->GetEnemies())
 	{
 		ABattleUnitViewActor* View = GetUnitView(Unit.UnitInstanceId);
-		if (Unit.IsDead() || !IsValid(View)) continue;
+		if (Unit.IsDead() || !IsValid(View) || (OnlyUnitId.IsValid() && Unit.UnitInstanceId != OnlyUnitId)) continue;
 		FName PartId;
 		double Distance;
 		if (!View->TraceGameplayPart(Start, End, PartId, Distance) || Distance >= Nearest) continue;
@@ -573,8 +658,9 @@ void UBattlePresentation::Shutdown()
 	}
 	bShuttingDown = true;
 	HighlightSelection(FBattleTargetSelection());
+	bTurnViewPending = false;
 	RestoreCamera();
-	Camera.Reset();
+	BindCamera(nullptr);
 	bReady = false;
 	UnbindRuntime();
 	DamageHUD.Reset();
@@ -979,6 +1065,87 @@ bool FBattleSlotPlacementTest::RunTest(const FString& Parameters)
 		FBattleSlotId After;
 		TestTrue(Label + TEXT(" SlotId 기록과 동일"), Runtime->GetSlotId(Pair.Key, After) && After == Pair.Value);
 	}
+	Presentation->Shutdown();
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattlePointerPartTraceTest, "ProjectTAL.P56.PointerPartTrace",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+// 마우스 광선 → 적 부위 판정. 부위 선택 단계는 선택한 적만 검사해 앞의 적에 가려도 그 적의 부위가 잡혀야 한다.
+bool FBattlePointerPartTraceTest::RunTest(const FString& Parameters)
+{
+	UUnitVisualDefinition* Visual = LoadObject<UUnitVisualDefinition>(nullptr,
+		TEXT("/Game/TAL/Debug/UnitView/Definitions/DA_P19_JangsanVisual.DA_P19_JangsanVisual"));
+	if (!TestNotNull(TEXT("저장된 장산범 시각 정의"), Visual) || !TestNotNull(TEXT("장산범 유닛 정의"), Visual->UnitDefinition.Get())) return false;
+	UUnitDefinition* Definition = Visual->UnitDefinition;
+	UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>();
+	FBattleParticipantInput Ally;
+	Ally.Definition = Definition;
+	Ally.PartyEquipmentState = Party;
+	Ally.CharacterId = FGuid::NewGuid();
+	Party->RegisterCharacter(Ally.CharacterId, Definition);
+	FBattleParticipantInput Enemy;
+	Enemy.Definition = Definition;
+	UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+	if (!TestTrue(TEXT("1:2 Runtime 시작"), Runtime->StartBattle({Ally}, {Enemy, Enemy}, 56))) return false;
+	TArray<FGuid> AllyIds, EnemyIds;
+	Runtime->GetUnitInstanceIds(EBattleSide::Ally, AllyIds);
+	Runtime->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+	WorldContext.SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	const auto AddAnchor = [World](const EBattleSide Side, const int32 Index, const FVector& Location)
+	{
+		ABattleSlotAnchor* Anchor = World->SpawnActor<ABattleSlotAnchor>();
+		Anchor->SlotId.Side = Side;
+		Anchor->SlotId.Index = Index;
+		Anchor->SetActorLocation(Location);
+	};
+	// 적1이 광선(+Y) 기준 적2 바로 앞에 겹쳐 선다.
+	AddAnchor(EBattleSide::Ally, 0, FVector(0.0, -500.0, 0.0));
+	AddAnchor(EBattleSide::Enemy, 0, FVector(0.0, 500.0, 0.0));
+	AddAnchor(EBattleSide::Enemy, 1, FVector(0.0, 800.0, 0.0));
+	TArray<FBattleUnitViewSpawnRequest> Requests;
+	for (const FGuid& Id : {AllyIds[0], EnemyIds[0], EnemyIds[1]})
+	{
+		FBattleUnitViewSpawnRequest& Request = Requests.AddDefaulted_GetRef();
+		Request.UnitInstanceId = Id;
+		Request.VisualDefinition = Visual;
+		Request.ViewActorClass = ABattleUnitViewActor::StaticClass();
+	}
+	UBattlePresentation* Presentation = NewObject<UBattlePresentation>();
+	FBattlePresentationInitResult InitResult;
+	if (!TestTrue(TEXT("Presentation 준비"), Presentation->Initialize(World, Runtime, Requests, InitResult)))
+	{
+		GEngine->DestroyWorldContext(World);
+		World->DestroyWorld(false);
+		return false;
+	}
+	bool bBlockedPoint = false;
+	bool bOnlyFrontLeaks = false;
+	for (int32 X = -160; X <= 180 && !bBlockedPoint; X += 4)
+	{
+		for (int32 Z = 0; Z <= 320; Z += 4)
+		{
+			const FVector Start(X, 0.0, Z);
+			const FVector End(X, 2000.0, Z);
+			FBattleTargetSelection Any, Back, Front;
+			const bool bAny = Presentation->TraceEnemyPart(Start, End, Any);
+			const bool bBack = Presentation->TraceEnemyPart(Start, End, Back, EnemyIds[1]);
+			if (Presentation->TraceEnemyPart(Start, End, Front, EnemyIds[0]) && Front.UnitInstanceId != EnemyIds[0]) bOnlyFrontLeaks = true;
+			if (bAny && bBack && Any.UnitInstanceId == EnemyIds[0] && Back.UnitInstanceId == EnemyIds[1] && !Back.PartId.IsNone())
+			{
+				bBlockedPoint = true;
+				break;
+			}
+		}
+	}
+	TestTrue(TEXT("앞 적에 가린 지점도 선택 적만 검사하면 그 적의 부위"), bBlockedPoint);
+	TestFalse(TEXT("검사 대상 적 밖의 결과 없음"), bOnlyFrontLeaks);
 	Presentation->Shutdown();
 	GEngine->DestroyWorldContext(World);
 	World->DestroyWorld(false);
