@@ -13,7 +13,6 @@ class ABattleCameraActor;
 class UBattleRuntime;
 class UBattleHUDWidget;
 class UBattleEncounterDefinition;
-class UBattleCameraPreset;
 
 UCLASS(BlueprintType)
 class PROJECT_TAL_API UBattlePresentation : public UObject
@@ -44,25 +43,25 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Battle Presentation")
 	bool GetPartFocusTransform(const FGuid& UnitInstanceId, FName PartId, FTransform& OutWorldTransform) const;
 
+	// 살아 있는 유닛마다 그림·진영·아군 머리 위 표식을 넘겨 화면 채움 고정 화면을 한 번 계산한다. 이후 사망해도 다시 계산하지 않는다.
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	bool AttachCamera(ABattleCameraActor* InCamera, float AspectRatio, float HUDHeightFraction);
-	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
-	bool AttachCameraPreset(ABattleCameraActor* InCamera, UBattleCameraPreset* Preset, float AspectRatio, float HUDHeightFraction);
-
-	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
-	void FocusSelection(const FBattleTargetSelection& Selection);
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	void HighlightSelection(const FBattleTargetSelection& Selection);
 
-	// 아군 차례 시작 뒤 호출한다. 카메라를 그 아군의 백뷰로 옮기고, 도착하면 HUD 입력을 연다.
-	// 행동 재생 중이면 재생이 끝난 뒤 이동한다. 아군 Actor는 움직이지 않는다.
+	// 아군 차례 시작 뒤 호출한다. 카메라는 움직이지 않는다. 머리 위 표식을 그 아군으로 옮기고,
+	// 행동 재생이 남아 있지 않으면 포커스를 풀고 HUD 입력을 연다(남아 있으면 재생이 끝날 때 연다).
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	bool BeginTurnView(FGuid AllyUnitInstanceId);
 
-	// 대상 포커스를 풀고 현재 차례 구도로 돌아간다.
+	// 카메라를 제자리에서 돌려 살아 있는 적을 FocusScreenPoint에 둔다. 현재 차례 아군이 화면 밖으로 나가지 않게 보호한다.
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
-	void ReturnToTurnView() { RestoreCamera(); }
+	bool FocusEnemy(FGuid EnemyId);
+
+	// 적 포커스를 풀고 고정 화면 회전으로 돌아간다.
+	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
+	void ReleaseFocus();
 
 	// OnlyUnitId가 유효하면 그 적만 검사한다(다른 적에 가려져도 선택 적의 부위를 고를 수 있게).
 	bool TraceEnemyPart(const FVector& Start, const FVector& End, FBattleTargetSelection& OutSelection,
@@ -89,23 +88,22 @@ private:
 	bool bBattleEnded = false;
 	bool bShuttingDown = false;
 	TWeakObjectPtr<ABattleCameraActor> Camera;
-	TWeakObjectPtr<ABattleUnitViewActor> PendingActionView;
-	FDelegateHandle ActionFinishedHandle;
 	FGuid FocusedUnitId;
+	FGuid TurnAllyId;
 	FBattleTargetSelection HighlightedSelection;
+	// 행동 재생(공격자 Action + 같은 행동의 피격 Hit) 대기 목록. 비면 포커스를 풀고 HUD 입력을 연다.
+	TArray<TPair<TWeakObjectPtr<ABattleUnitViewActor>, FDelegateHandle>> PendingPlaybacks;
+	bool bActionPlaying = false;
+	bool bAddingPlayback = false;
+	// 새 행동·종료 때 올린다. 이전 행동의 늦은 재생 종료 알림을 버린다.
 	uint64 FocusRevision = 0;
-	FDelegateHandle CameraMoveHandle;
-	bool bTurnViewPending = false;
-	uint64 TurnRevision = 0;
-	FBox TurnBounds = FBox(ForceInit);
-	FVector TurnAllyFocus = FVector::ZeroVector;
-	// 전투 방향(아군 대열 중심 → 적 대열 중심, 수평). 첫 차례에 한 번 정해 전투 내내 고정한다.
+	// 전투 방향(아군 대열 중심 → 적 대열 중심, 수평). 카메라 연결 때(없으면 첫 차례에) 정해 전투 내내 고정한다.
 	FVector BattleForward = FVector::ZeroVector;
-	void ClearActionCameraBinding();
-	void RestoreCamera();
-	void BindCamera(ABattleCameraActor* InCamera);
-	void HandleCameraMoveFinished();
-	void FinishTurnView();
+	bool ComputeBattleForward();
+	void ClearPendingPlaybacks();
+	void TrackPlayback(ABattleUnitViewActor* View);
+	void RemovePendingView(const ABattleUnitViewActor* View);
+	void FinishPlaybacksIfDone();
 
 	void BindRuntime();
 	void UnbindRuntime();
@@ -123,6 +121,8 @@ private:
 
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FBattlePresentationTest;
-	friend class FBattleTurnBackViewTest;
+	friend class FBattleFixedViewTest;
+	friend class FBattleFocusScreenPointTest;
+	friend class FBattleTargetingFlowTest;
 #endif
 };

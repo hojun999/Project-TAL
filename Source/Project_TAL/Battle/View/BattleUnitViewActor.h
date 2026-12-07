@@ -7,6 +7,7 @@
 
 class UPaperFlipbook;
 class USceneComponent;
+class UStaticMeshComponent;
 class UUnitVisualDefinition;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnUnitVisualPlaybackFinished, bool);
@@ -57,6 +58,12 @@ public:
 	bool TraceGameplayPart(const FVector& Start, const FVector& End, FName& OutPartId, double& OutDistance, FName* OutVisualPartId = nullptr) const;
 	bool GetGameplayPartDamageLocation(FName GameplayPartId, FVector& OutLocation) const;
 
+	// 현재 차례 아군 머리 위 표식(작은 고리). 기본은 숨김이다.
+	void SetTurnMarker(bool bVisible);
+	bool IsTurnMarkerVisible() const;
+	// 숨김 여부와 무관한 머리 위 표식 월드 범위(고정 화면 계산·포커스 보호용).
+	FBox GetTurnMarkerBounds() const;
+
 #if WITH_EDITOR
 	FName FindPreviewVisualPartId(const USceneComponent* Component) const;
 	void ApplyPreviewPartTransforms();
@@ -77,6 +84,9 @@ private:
 
 	UPROPERTY(VisibleAnywhere, Category = "Unit View")
 	TObjectPtr<USceneComponent> ViewRoot;
+
+	UPROPERTY(VisibleAnywhere, Category = "Unit View")
+	TObjectPtr<UStaticMeshComponent> TurnMarker;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UUnitVisualDefinition> Definition;

@@ -51,14 +51,21 @@ FVector ABattleCameraActor::CameraLocation(const FVector& FocusPoint, float Widt
 	return FocusPoint - GetActorForwardVector() * CameraDistance - GetActorUpVector() * (HUDHeight * 0.5f * Width / Aspect);
 }
 
+FVector ABattleCameraActor::ProjectWith(const FVector& Location, const FQuat& Rotation, const FVector& Point) const
+{
+	const double TanX = FMath::Tan(FMath::DegreesToRadians(GetCameraComponent()->FieldOfView * 0.5));
+	const FVector Rel = Point - Location;
+	const double Depth = FVector::DotProduct(Rel, Rotation.GetForwardVector());
+	return FVector(FVector::DotProduct(Rel, Rotation.GetRightVector()) / (Depth * TanX),
+		FVector::DotProduct(Rel, Rotation.GetUpVector()) * Aspect / (Depth * TanX), Depth);
+}
+
 bool ABattleCameraActor::InitializeFraming(const FBox& Bounds, float AspectRatio, float HUDHeightFraction)
 {
 	if (!Bounds.IsValid || !FMath::IsFinite(AspectRatio) || AspectRatio <= 0.0f
 		|| !FMath::IsFinite(HUDHeightFraction) || HUDHeightFraction < 0.0f || HUDHeightFraction >= 1.0f
 		|| BattleRotation.ContainsNaN() || !FMath::IsFinite(Distance) || Distance <= 0.0f
 		|| !FMath::IsFinite(MinimumWidth) || MinimumWidth <= 0.0f || !FMath::IsFinite(Margin) || Margin < 0.0f
-		|| !FMath::IsFinite(PartFocusBlend) || PartFocusBlend < 0.0f || PartFocusBlend > 1.0f
-		|| !FMath::IsFinite(FocusWidthScale) || FocusWidthScale <= 0.0f
 		|| !FMath::IsFinite(FocusSeconds) || FocusSeconds < 0.0f || !FMath::IsFinite(ReturnSeconds) || ReturnSeconds < 0.0f) return false;
 	if (GetCameraComponent()->ProjectionMode == ECameraProjectionMode::Perspective)
 	{
@@ -74,6 +81,136 @@ bool ABattleCameraActor::InitializeFraming(const FBox& Bounds, float AspectRatio
 	DefaultWidth = FMath::Max(MinimumWidth, RequiredWidth(Bounds, Bounds.GetCenter()));
 	DefaultLocation = CameraLocation(Bounds.GetCenter(), DefaultWidth);
 	bInitialized = true;
+	MoveTo(DefaultLocation, BattleRotation, DefaultWidth, 0.0f);
+	DefaultCamera = CaptureCamera();
+	return true;
+}
+
+bool ABattleCameraActor::InitializeFixedView(const TArray<FBattleFixedViewUnit>& Units, float AspectRatio, float HUDHeightFraction)
+{
+	FBox All(ForceInit);
+	for (const FBattleFixedViewUnit& Unit : Units)
+	{
+		All += Unit.Sprite;
+		All += Unit.Marker;
+	}
+	// 회전·화면비·검증은 기존 맞춤과 같다. 직교 카메라는 그 결과를 그대로 쓴다.
+	if (!InitializeFraming(All, AspectRatio, HUDHeightFraction)) return false;
+	if (GetCameraComponent()->ProjectionMode != ECameraProjectionMode::Perspective) return true;
+	const FBox2D Fill = FillScreen;
+	if (!Fill.bIsValid || Fill.Min.ContainsNaN() || Fill.Max.ContainsNaN() || Fill.Min.X >= 0.0 || Fill.Max.X <= 0.0
+		|| Fill.Min.Y >= 0.0 || Fill.Max.Y <= 0.0) return false;
+
+	// 카메라 위치 = O + cx·오른쪽 + cy·위 - d·앞. 점의 카메라 기준 좌표가 (px-cx, py-cy, pz+d)이므로
+	// 화면 한도 x ∈ [XMin, XMax]는 cx에 대한 일차 구간 px - XMax·tanX·(pz+d) ≤ cx ≤ px - XMin·tanX·(pz+d)가 된다(y도 같다).
+	struct FPointLimit
+	{
+		FVector Local;
+		double XMin, XMax, YMin, YMax;
+	};
+	constexpr double Free = 1.0e6;
+	const FVector Origin = All.GetCenter();
+	const FVector Right = GetActorRightVector(), Up = GetActorUpVector(), Forward = GetActorForwardVector();
+	TArray<FPointLimit> Limits;
+	TArray<FVector> SpriteCorners;
+	const auto AddBox = [&](const FBox& Box, const double ZAlpha, const double XMin, const double XMax, const double YMin,
+		const double YMax, const bool bSprite)
+	{
+		if (!Box.IsValid) return;
+		for (int32 Corner = 0; Corner < 4; ++Corner)
+		{
+			const FVector Point(Corner & 1 ? Box.Max.X : Box.Min.X, Corner & 2 ? Box.Max.Y : Box.Min.Y,
+				FMath::Lerp(Box.Min.Z, Box.Max.Z, ZAlpha));
+			const FVector Delta = Point - Origin;
+			const FVector Local(FVector::DotProduct(Delta, Right), FVector::DotProduct(Delta, Up), FVector::DotProduct(Delta, Forward));
+			Limits.Add({Local, XMin, XMax, YMin, YMax});
+			if (bSprite) SpriteCorners.Add(Local);
+		}
+	};
+	for (const FBattleFixedViewUnit& Unit : Units)
+	{
+		// 구도 우선: 적 그림만 화면 범위에 맞춘다. 아군·머리 위 표식은 제한하지 않는다.
+		if (Unit.bAlly) continue;
+		AddBox(Unit.Sprite, 0.0, Fill.Min.X, Fill.Max.X, Fill.Min.Y, Fill.Max.Y, true);
+		AddBox(Unit.Sprite, 1.0, Fill.Min.X, Fill.Max.X, Fill.Min.Y, Fill.Max.Y, true);
+	}
+	if (SpriteCorners.IsEmpty()) return false;
+
+	const double TanX = FMath::Tan(FMath::DegreesToRadians(GetCameraComponent()->FieldOfView * 0.5));
+	const double TanY = TanX / Aspect;
+	double CxLo, CxHi, CyLo, CyHi;
+	const auto Solve = [&](const double D)
+	{
+		CxLo = CyLo = TNumericLimits<double>::Lowest();
+		CxHi = CyHi = TNumericLimits<double>::Max();
+		for (const FPointLimit& Limit : Limits)
+		{
+			const double Depth = Limit.Local.Z + D;
+			CxLo = FMath::Max(CxLo, Limit.Local.X - Limit.XMax * TanX * Depth);
+			CxHi = FMath::Min(CxHi, Limit.Local.X - Limit.XMin * TanX * Depth);
+			CyLo = FMath::Max(CyLo, Limit.Local.Y - Limit.YMax * TanY * Depth);
+			CyHi = FMath::Min(CyHi, Limit.Local.Y - Limit.YMin * TanY * Depth);
+		}
+		return CxLo <= CxHi && CyLo <= CyHi;
+	};
+	// 거리가 멀수록 구간이 넓어지므로(한도가 0을 사이에 둠) 가장 가까운 거리를 이분 탐색한다.
+	double Low = 0.0;
+	for (const FPointLimit& Limit : Limits) Low = FMath::Max(Low, GNearClippingPlane + 1.0 - Limit.Local.Z);
+	double High = Low;
+	for (int32 Step = 0; !Solve(High); ++Step)
+	{
+		if (Step >= 40) return false;
+		High = Low + 1000.0 * FMath::Pow(2.0, Step);
+	}
+	if (!Solve(Low))
+	{
+		for (int32 Step = 0; Step < 60; ++Step)
+		{
+			const double Mid = 0.5 * (Low + High);
+			(Solve(Mid) ? High : Low) = Mid;
+		}
+	}
+	const double D = High;
+	Solve(D);
+	// 감소 함수 F의 근을 [A, B]에서 찾는다. 근이 구간 밖이면 가까운 끝을 쓴다.
+	const auto Root = [](const TFunctionRef<double(double)> F, double A, double B)
+	{
+		if (F(A) <= 0.0) return A;
+		if (F(B) >= 0.0) return B;
+		for (int32 Step = 0; Step < 60; ++Step)
+		{
+			const double Mid = 0.5 * (A + B);
+			(F(Mid) > 0.0 ? A : B) = Mid;
+		}
+		return 0.5 * (A + B);
+	};
+	// cx: 적 그림의 화면 가로 가운데가 FillScreen 가로 가운데. cx가 커지면 모든 x가 줄어든다.
+	const double Cx = Root([&](const double Value)
+	{
+		double MinX = TNumericLimits<double>::Max(), MaxX = TNumericLimits<double>::Lowest();
+		for (const FVector& Local : SpriteCorners)
+		{
+			const double X = (Local.X - Value) / (TanX * (Local.Z + D));
+			MinX = FMath::Min(MinX, X);
+			MaxX = FMath::Max(MaxX, X);
+		}
+		return MinX + MaxX - (Fill.Min.X + Fill.Max.X);
+	}, CxLo, CxHi);
+	// cy: 위 한도까지 남는 화면 여유와 아래 한도까지 남는 여유가 같은 가운데. cy가 커지면 모든 y가 줄어 위 여유는 늘고 아래 여유는 준다.
+	const double Cy = Root([&](const double Value)
+	{
+		double TopSlack = TNumericLimits<double>::Max(), BottomSlack = TNumericLimits<double>::Max();
+		for (const FPointLimit& Limit : Limits)
+		{
+			const double Y = (Limit.Local.Y - Value) / (TanY * (Limit.Local.Z + D));
+			if (Limit.YMax < Free) TopSlack = FMath::Min(TopSlack, Limit.YMax - Y);
+			if (Limit.YMin > -Free) BottomSlack = FMath::Min(BottomSlack, Y - Limit.YMin);
+		}
+		return BottomSlack - TopSlack;
+	}, CyLo, CyHi);
+	const FVector Location = Origin + Right * Cx + Up * Cy - Forward * D;
+	if (Location.ContainsNaN()) return false;
+	DefaultLocation = Location;
 	MoveTo(DefaultLocation, BattleRotation, DefaultWidth, 0.0f);
 	DefaultCamera = CaptureCamera();
 	return true;
@@ -101,46 +238,6 @@ void ABattleCameraActor::ApplyCamera(const FBattleCameraState& State)
 	GetCameraComponent()->SetAspectRatioAxisConstraint(AspectRatio_MaintainXFOV);
 }
 
-bool ABattleCameraActor::InitializeSavedCamera(const FBattleCameraState& State, const FBox& Bounds,
-	float AspectRatio, float HUDHeightFraction)
-{
-	if (!State.IsValid() || !Bounds.IsValid || Bounds.Min.ContainsNaN() || Bounds.Max.ContainsNaN()
-		|| !FMath::IsFinite(AspectRatio) || AspectRatio <= 0.0f
-		|| !FMath::IsFinite(HUDHeightFraction) || HUDHeightFraction < 0.0f || HUDHeightFraction >= 1.0f
-		|| !FMath::IsFinite(Distance) || Distance <= 0.0f || !FMath::IsFinite(Margin) || Margin < 0.0f
-		|| !FMath::IsFinite(PartFocusBlend) || PartFocusBlend < 0.0f || PartFocusBlend > 1.0f
-		|| !FMath::IsFinite(FocusWidthScale) || FocusWidthScale <= 0.0f
-		|| !FMath::IsFinite(FocusSeconds) || FocusSeconds < 0.0f
-		|| !FMath::IsFinite(ReturnSeconds) || ReturnSeconds < 0.0f) return false;
-	const double Depth = FVector::DotProduct(Bounds.GetCenter() - State.Location, State.Rotation.Vector());
-	const double Width = State.Projection == ECameraProjectionMode::Perspective
-		? 2.0 * Depth * FMath::Tan(FMath::DegreesToRadians(State.FOV * 0.5)) : State.OrthoWidth;
-	if (!FMath::IsFinite(Width) || Width <= 0.0 || Width > TNumericLimits<float>::Max()) return false;
-	Aspect = AspectRatio;
-	HUDHeight = HUDHeightFraction;
-	DefaultCamera = State;
-	DefaultWidth = Width;
-	DefaultLocation = State.Location;
-	ApplyCamera(State);
-	GetCameraComponent()->SetAspectRatio(Aspect);
-	SetActorTickEnabled(false);
-	bInitialized = true;
-	return true;
-}
-
-void ABattleCameraActor::Focus(const FVector& UnitFocus, const FVector& PartFocus, const FBox& UnitBounds)
-{
-	if (!bInitialized || !UnitBounds.IsValid) return;
-	// 회전 보간 중에도 도착 구도(기본 회전) 축으로 계산한다.
-	const FQuat CurrentRotation = GetActorQuat();
-	SetActorRotation(DefaultCamera.Rotation);
-	const FVector Center = FMath::Lerp(UnitFocus, PartFocus, PartFocusBlend);
-	const float Width = FMath::Max(DefaultWidth * FocusWidthScale, RequiredWidth(UnitBounds, Center));
-	const FVector Location = CameraLocation(Center, Width);
-	SetActorRotation(CurrentRotation);
-	MoveTo(Location, DefaultCamera.Rotation, Width, FocusSeconds);
-}
-
 void ABattleCameraActor::ReturnToDefault()
 {
 	if (!bInitialized) return;
@@ -153,55 +250,62 @@ void ABattleCameraActor::ReturnToDefault()
 	MoveTo(DefaultLocation, DefaultCamera.Rotation, DefaultWidth, ReturnSeconds);
 }
 
-void ABattleCameraActor::SetTurnView(const FVector& AllyFocus, const FVector& BattleForward, const FBox& Bounds, const float Seconds)
+bool ABattleCameraActor::FocusAt(const FBox& TargetBounds, const TArray<FBox>& ProtectBounds)
 {
-	const FVector Forward = BattleForward.GetSafeNormal2D();
-	if (!bInitialized) return;
-	// 값이 잘못되면 기본 구도로라도 이동해 도착 알림(HUD 입력 열기)이 끊기지 않게 한다.
-	if (AllyFocus.ContainsNaN() || Forward.IsNearlyZero() || !Bounds.IsValid || Bounds.Min.ContainsNaN()
-		|| Bounds.Max.ContainsNaN() || !FMath::IsFinite(Seconds) || Seconds < 0.0f || !FMath::IsFinite(TurnBackDistance)
-		|| !FMath::IsFinite(TurnHeight) || !FMath::IsFinite(TurnSideOffset) || !FMath::IsFinite(TurnPitch))
+	const float FOV = GetCameraComponent()->FieldOfView;
+	// shortcut: 직교 카메라는 회전만으로 화면 위치를 맞추는 식이 없어 포커스하지 않는다. 직교 전투 카메라를 다시 쓰면 그때 식을 추가한다.
+	if (!bInitialized || DefaultCamera.Projection != ECameraProjectionMode::Perspective || !TargetBounds.IsValid
+		|| TargetBounds.Min.ContainsNaN() || TargetBounds.Max.ContainsNaN() || !FMath::IsFinite(FOV) || FOV <= 0.0f || FOV >= 180.0f
+		|| FocusScreenPoint.ContainsNaN() || !FMath::IsFinite(FocusSeconds) || FocusSeconds < 0.0f) return false;
+	const FVector Location = DefaultCamera.Location;
+	const FVector Direction = (TargetBounds.GetCenter() - Location).GetSafeNormal();
+	if (Direction.IsNearlyZero()) return false;
+	// 카메라 기준 방향 (앞 1, 오른쪽 sx·tanX, 위 sy·tanY)이 대상 방향과 같아지는 피치·요를 구한다(롤 0).
+	const double TanX = FMath::Tan(FMath::DegreesToRadians(FOV * 0.5));
+	const FVector Local = FVector(1.0, FocusScreenPoint.X * TanX, FocusScreenPoint.Y * TanX / Aspect).GetSafeNormal();
+	const double Reach = FMath::Sqrt(Local.X * Local.X + Local.Z * Local.Z);
+	const double Pitch = FMath::Asin(FMath::Clamp(Direction.Z / Reach, -1.0, 1.0)) - FMath::Atan2(Local.Z, Local.X);
+	const double Yaw = FMath::Atan2(Direction.Y, Direction.X)
+		- FMath::Atan2(Local.Y, Local.X * FMath::Cos(Pitch) - Local.Z * FMath::Sin(Pitch));
+	const FRotator Start = DefaultCamera.Rotation;
+	const FRotator Delta = (FRotator(FMath::RadiansToDegrees(Pitch), FMath::RadiansToDegrees(Yaw), Start.Roll) - Start).GetNormalized();
+	const auto RotationAt = [&Start, &Delta](const double Alpha)
 	{
-		ReturnToDefault();
-		return;
-	}
-	const FRotator Rotation(-TurnPitch, Forward.Rotation().Yaw, 0.0);
-	const FVector Location = AllyFocus - Forward * TurnBackDistance + FVector::UpVector * TurnHeight
-		+ FVector::CrossProduct(FVector::UpVector, Forward) * TurnSideOffset;
-	float Width = DefaultWidth;
-	if (DefaultCamera.Projection == ECameraProjectionMode::Orthographic)
+		return FRotator(Start.Pitch + Delta.Pitch * Alpha, Start.Yaw + Delta.Yaw * Alpha, Start.Roll);
+	};
+	// 하단 HUD 막대 윗변(HUD 0.25면 y -0.5)과 좌우 0.95 안에 보호 대상이 남는지 본다.
+	const double BottomY = 2.0 * HUDHeight - 1.0;
+	const auto Protected = [&](const double Alpha)
 	{
-		// 카메라 중심은 위 규칙으로 고정하고, 하단 HUD를 뺀 화면에 범위가 들어오는 폭만 고른다.
-		const FVector Right = FRotationMatrix(Rotation).GetScaledAxis(EAxis::Y);
-		const FVector Up = FRotationMatrix(Rotation).GetScaledAxis(EAxis::Z);
-		double Required = 1.0;
-		for (int32 Corner = 0; Corner < 8; ++Corner)
+		const FQuat Rotation = RotationAt(Alpha).Quaternion();
+		for (const FBox& Box : ProtectBounds)
 		{
-			const FVector Point(Corner & 1 ? Bounds.Max.X : Bounds.Min.X,
-				Corner & 2 ? Bounds.Max.Y : Bounds.Min.Y, Corner & 4 ? Bounds.Max.Z : Bounds.Min.Z);
-			const double X = FVector::DotProduct(Point - Location, Right);
-			const double Y = FVector::DotProduct(Point - Location, Up);
-			Required = FMath::Max(Required, 2.0 * (FMath::Abs(X) + Margin));
-			Required = FMath::Max(Required, 2.0 * Aspect * (Y + Margin));
-			if (HUDHeight < 0.5f) Required = FMath::Max(Required, Aspect * (Margin - Y) / (0.5 - HUDHeight));
+			if (!Box.IsValid) continue;
+			for (int32 Corner = 0; Corner < 8; ++Corner)
+			{
+				const FVector Screen = ProjectWith(Location, Rotation, FVector(Corner & 1 ? Box.Max.X : Box.Min.X,
+					Corner & 2 ? Box.Max.Y : Box.Min.Y, Corner & 4 ? Box.Max.Z : Box.Min.Z));
+				if (Screen.Z <= 0.0 || FMath::Abs(Screen.X) > 0.95 || Screen.Y < BottomY) return false;
+			}
 		}
-		Width = Required;
-	}
-	if (Rotation.ContainsNaN() || Location.ContainsNaN() || !FMath::IsFinite(Width) || Width <= 0.0f)
+		return true;
+	};
+	double Alpha = 1.0;
+	// 고정 화면에서부터 이미 벗어나 있으면 한도를 걸 기준이 없으므로 끝까지 돌린다.
+	if (!Protected(1.0) && Protected(0.0))
 	{
-		ReturnToDefault();
-		return;
+		double Low = 0.0, High = 1.0;
+		for (int32 Step = 0; Step < 24; ++Step)
+		{
+			const double Mid = 0.5 * (Low + High);
+			(Protected(Mid) ? Low : High) = Mid;
+		}
+		Alpha = Low;
 	}
-	DefaultCamera.Location = Location;
-	DefaultCamera.Rotation = Rotation;
-	BattleRotation = Rotation;
-	DefaultLocation = Location;
-	if (DefaultCamera.Projection == ECameraProjectionMode::Orthographic)
-	{
-		DefaultCamera.OrthoWidth = Width;
-		DefaultWidth = Width;
-	}
-	MoveTo(Location, Rotation, Width, Seconds);
+	const FRotator Rotation = RotationAt(Alpha);
+	if (Rotation.ContainsNaN()) return false;
+	MoveTo(Location, Rotation, DefaultWidth, FocusSeconds);
+	return true;
 }
 
 void ABattleCameraActor::MoveTo(const FVector& Location, const FRotator& Rotation, float Width, float Seconds)
@@ -228,7 +332,6 @@ void ABattleCameraActor::FinishMove()
 {
 	SetActorTickEnabled(false);
 	bMoving = false;
-	OnMoveFinished.Broadcast();
 }
 
 void ABattleCameraActor::Tick(float DeltaSeconds)
@@ -257,199 +360,282 @@ void ABattleCameraActor::Tick(float DeltaSeconds)
 #include "Battle/View/UnitVisualDefinition.h"
 #include "Equipment/PartyEquipmentState.h"
 #include "Misc/AutomationTest.h"
-#include "PaperFlipbook.h"
+#include "PaperFlipbookComponent.h"
 
 namespace
 {
-	UUnitDefinition* MakeTurnViewUnit()
+	// 저장된 아군·적 외형으로 고정 화면을 만든다. 아군 y +190(축척 0.6, yaw 0), 적 y -190(축척 1, yaw 180).
+	struct FFixedViewScene
 	{
-		UUnitDefinition* Unit = NewObject<UUnitDefinition>();
-		Unit->DisplayName = FText::FromString(TEXT("P56 Unit"));
-		Unit->MaxTotalHP = 10;
-		Unit->InitialTargetPartId = TEXT("core");
-		FPartDefinition& Part = Unit->Parts.AddDefaulted_GetRef();
-		Part.PartId = TEXT("core");
-		Part.MaxHP = 10;
-		Part.bCorePart = true;
-		Part.VisualPartIds = {TEXT("core")};
-		Unit->DeathConditions.AddDefaulted_GetRef().Type = EDeathConditionType::TotalHPDepleted;
-		return Unit;
-	}
+		UWorld* World = nullptr;
+		UBattleRuntime* Runtime = nullptr;
+		UBattlePresentation* Presentation = nullptr;
+		ABattleCameraActor* Camera = nullptr;
+		UBattleHUDWidget* HUD = nullptr;
+		TArray<FGuid> AllyIds, EnemyIds;
 
-	UUnitVisualDefinition* MakeTurnViewVisual(UUnitDefinition* Unit)
-	{
-		UPaperFlipbook* Flipbook = NewObject<UPaperFlipbook>();
+		bool Build(FAutomationTestBase& Test, const TArray<double>& AllyX, const TArray<double>& EnemyX, const float AspectRatio = 16.0f / 9.0f)
 		{
-			FScopedFlipbookMutator Mutator(Flipbook);
-			Mutator.FramesPerSecond = 10.0f;
-			Mutator.KeyFrames.AddDefaulted_GetRef().FrameRun = 1;
+			const TCHAR* Root = TEXT("/Game/TAL/Debug/UnitView/Definitions/");
+			UUnitVisualDefinition* Musa = LoadObject<UUnitVisualDefinition>(nullptr, *FString::Printf(TEXT("%sDA_P19_BakMusaVisual.DA_P19_BakMusaVisual"), Root));
+			UUnitVisualDefinition* Mokjung = LoadObject<UUnitVisualDefinition>(nullptr, *FString::Printf(TEXT("%sDA_P19_MokjungVisual.DA_P19_MokjungVisual"), Root));
+			UUnitVisualDefinition* Jangsan = LoadObject<UUnitVisualDefinition>(nullptr, *FString::Printf(TEXT("%sDA_P19_JangsanVisual.DA_P19_JangsanVisual"), Root));
+			if (!Test.TestTrue(TEXT("저장된 박무사·목중·장산범 외형"), Musa && Mokjung && Jangsan && Musa->UnitDefinition
+				&& Mokjung->UnitDefinition && Jangsan->UnitDefinition)) return false;
+			// 박무사·목중을 번갈아 재사용한다(4:3은 2명씩).
+			const auto AllyVisual = [Musa, Mokjung](const int32 Index) { return Index % 2 == 0 ? Musa : Mokjung; };
+			UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>();
+			TArray<FBattleParticipantInput> Allies, Enemies;
+			for (int32 Index = 0; Index < AllyX.Num(); ++Index)
+			{
+				FBattleParticipantInput& Ally = Allies.AddDefaulted_GetRef();
+				Ally.Definition = AllyVisual(Index)->UnitDefinition;
+				Ally.PartyEquipmentState = Party;
+				Ally.CharacterId = FGuid::NewGuid();
+				Party->RegisterCharacter(Ally.CharacterId, Ally.Definition);
+			}
+			for (int32 Index = 0; Index < EnemyX.Num(); ++Index) Enemies.AddDefaulted_GetRef().Definition = Jangsan->UnitDefinition;
+			Runtime = NewObject<UBattleRuntime>();
+			if (!Test.TestTrue(TEXT("Runtime 시작"), Runtime->StartBattle(Allies, Enemies, 85))) return false;
+			Runtime->GetUnitInstanceIds(EBattleSide::Ally, AllyIds);
+			Runtime->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+
+			World = UWorld::CreateWorld(EWorldType::Game, false);
+			FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+			WorldContext.SetCurrentWorld(World);
+			World->InitializeActorsForPlay(FURL());
+			const auto AddAnchor = [this](const EBattleSide Side, const int32 Index, const FTransform& Transform)
+			{
+				ABattleSlotAnchor* Anchor = World->SpawnActor<ABattleSlotAnchor>();
+				Anchor->SlotId.Side = Side;
+				Anchor->SlotId.Index = Index;
+				Anchor->SetActorTransform(Transform);
+			};
+			TArray<FBattleUnitViewSpawnRequest> Requests;
+			const auto AddRequest = [&Requests](const FGuid& Id, UUnitVisualDefinition* Visual)
+			{
+				FBattleUnitViewSpawnRequest& Request = Requests.AddDefaulted_GetRef();
+				Request.UnitInstanceId = Id;
+				Request.VisualDefinition = Visual;
+				Request.ViewActorClass = ABattleUnitViewActor::StaticClass();
+			};
+			for (int32 Index = 0; Index < AllyX.Num(); ++Index)
+			{
+				AddAnchor(EBattleSide::Ally, Index, FTransform(FRotator::ZeroRotator, FVector(AllyX[Index], 190.0, 0.0), FVector(0.6)));
+				AddRequest(AllyIds[Index], AllyVisual(Index));
+			}
+			for (int32 Index = 0; Index < EnemyX.Num(); ++Index)
+			{
+				AddAnchor(EBattleSide::Enemy, Index, FTransform(FRotator(0.0, 180.0, 0.0), FVector(EnemyX[Index], -190.0, 0.0)));
+				AddRequest(EnemyIds[Index], Jangsan);
+			}
+			Presentation = NewObject<UBattlePresentation>();
+			Camera = World->SpawnActor<ABattleCameraActor>();
+			// BP ConfigureBattleCamera와 같은 원근 FOV 50.
+			Camera->GetCameraComponent()->SetProjectionMode(ECameraProjectionMode::Perspective);
+			Camera->GetCameraComponent()->SetFieldOfView(50.0f);
+			HUD = NewObject<UBattleHUDWidget>();
+			FBattlePresentationInitResult InitResult;
+			if (!Test.TestTrue(TEXT("Presentation·카메라 준비"), Presentation->Initialize(World, Runtime, Requests, InitResult)
+				&& Presentation->AttachCamera(Camera, AspectRatio, UBattleHUDWidget::GetBottomBarHeightFraction()))) return false;
+			Presentation->SetDamageHUD(HUD);
+			return true;
 		}
-		UUnitVisualDefinition* Visual = NewObject<UUnitVisualDefinition>();
-		Visual->UnitDefinition = Unit;
-		FVisualPartDefinition& Part = Visual->Parts.AddDefaulted_GetRef();
-		Part.VisualPartId = TEXT("core");
-		Part.GameplayPartId = TEXT("core");
-		Part.bGameplayPartFocus = true;
-		Part.NormalFlipbook = Part.DisabledFlipbook = Part.DamagedFlipbook = Flipbook;
-		Part.ActionFlipbook = Part.HitFlipbook = Part.DeathFlipbook = Flipbook;
-		return Visual;
+
+		void Destroy()
+		{
+			if (Presentation) Presentation->Shutdown();
+			if (World)
+			{
+				GEngine->DestroyWorldContext(World);
+				World->DestroyWorld(false);
+			}
+		}
+
+		FBox Bounds(const FGuid& Id) const
+		{
+			FBox Box(ForceInit);
+			if (ABattleUnitViewActor* View = Presentation->GetUnitView(Id))
+			{
+				TInlineComponentArray<UPaperFlipbookComponent*> Components(View);
+				for (const UPaperFlipbookComponent* Component : Components)
+				{
+					if (Component->IsVisible()) Box += Component->Bounds.GetBox();
+				}
+			}
+			return Box;
+		}
+
+		// 상자의 높이 ZFrom~ZTo(0 아래 끝, 1 위 끝) 구간 꼭짓점들의 화면 좌표 최소·최대와 가장 가까운 깊이.
+		void BoxScreenRange(const FBox& Box, const double ZFrom, const double ZTo, FVector2D& OutMin, FVector2D& OutMax, double& OutMinDepth) const
+		{
+			OutMin = FVector2D(TNumericLimits<double>::Max());
+			OutMax = FVector2D(TNumericLimits<double>::Lowest());
+			OutMinDepth = TNumericLimits<double>::Max();
+			for (int32 Corner = 0; Corner < 8; ++Corner)
+			{
+				const FVector Screen = Camera->ProjectToScreen(FVector(Corner & 1 ? Box.Max.X : Box.Min.X,
+					Corner & 2 ? Box.Max.Y : Box.Min.Y, FMath::Lerp(Box.Min.Z, Box.Max.Z, Corner & 4 ? ZTo : ZFrom)));
+				OutMin = FVector2D(FMath::Min(OutMin.X, Screen.X), FMath::Min(OutMin.Y, Screen.Y));
+				OutMax = FVector2D(FMath::Max(OutMax.X, Screen.X), FMath::Max(OutMax.Y, Screen.Y));
+				OutMinDepth = FMath::Min(OutMinDepth, Screen.Z);
+			}
+		}
+	};
+
+	struct FFixedViewLayout
+	{
+		const TCHAR* Label;
+		TArray<double> AllyX;
+		TArray<double> EnemyX;
+	};
+
+	// Stage1(2:1), Stage2(2:2), 4:3 최대 인원 배치. 앞줄 아군 y +190(간격 260), 뒷줄 적 y -190(간격 400).
+	TArray<FFixedViewLayout> FixedViewLayouts()
+	{
+		return {
+			{TEXT("2:1"), {-20.0, -280.0}, {-150.0}},
+			{TEXT("2:2"), {-20.0, -280.0}, {-350.0, 50.0}},
+			{TEXT("4:3"), {-540.0, -280.0, -20.0, 240.0}, {-550.0, -150.0, 250.0}}};
 	}
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleTurnBackViewTest, "ProjectTAL.P56.TurnBackView",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleFixedViewTest, "ProjectTAL.P85.FixedBattleView",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FBattleTurnBackViewTest::RunTest(const FString& Parameters)
+bool FBattleFixedViewTest::RunTest(const FString& Parameters)
 {
-	UUnitDefinition* Definition = MakeTurnViewUnit();
-	UUnitVisualDefinition* Visual = MakeTurnViewVisual(Definition);
-	UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>();
-	TArray<FBattleParticipantInput> AllyInputs;
-	for (int32 Index = 0; Index < 2; ++Index)
+	constexpr double Tolerance = 0.002;
+	for (const float AspectRatio : {1.5f, 16.0f / 9.0f})
+	for (const FFixedViewLayout& Layout : FixedViewLayouts())
 	{
-		FBattleParticipantInput& Ally = AllyInputs.AddDefaulted_GetRef();
-		Ally.Definition = Definition;
-		Ally.PartyEquipmentState = Party;
-		Ally.CharacterId = FGuid::NewGuid();
-		Party->RegisterCharacter(Ally.CharacterId, Definition);
-	}
-	FBattleParticipantInput EnemyInput;
-	EnemyInput.Definition = Definition;
-	UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
-	if (!TestTrue(TEXT("2:1 Runtime 시작"), Runtime->StartBattle(AllyInputs, {EnemyInput}, 56))) return false;
-	TArray<FGuid> AllyIds, EnemyIds;
-	Runtime->GetUnitInstanceIds(EBattleSide::Ally, AllyIds);
-	Runtime->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+		FFixedViewScene Scene;
+		if (!Scene.Build(*this, Layout.AllyX, Layout.EnemyX, AspectRatio))
+		{
+			Scene.Destroy();
+			return false;
+		}
+		const FString Label = FString::Printf(TEXT("%s 화면비 %.2f"), Layout.Label, AspectRatio);
+		const FBox2D Fill = Scene.Camera->FillScreen;
+		TestEqual(Label + TEXT(" 고정 피치"), Scene.Camera->GetActorRotation().Pitch, -double(Scene.Camera->FixedPitch), 0.01);
+		// 구도 우선: 적 그림만 FillScreen 안에 들고, 가로·세로 가운데가 FillScreen 가운데이며, 한 방향은 양 끝까지 채운다. 아군은 검사하지 않는다.
+		FVector2D EnemyMin(TNumericLimits<double>::Max()), EnemyMax(TNumericLimits<double>::Lowest());
+		for (int32 Index = 0; Index < Scene.EnemyIds.Num(); ++Index)
+		{
+			FVector2D Min, Max;
+			double Depth;
+			Scene.BoxScreenRange(Scene.Bounds(Scene.EnemyIds[Index]), 0.0, 1.0, Min, Max, Depth);
+			TestTrue(FString::Printf(TEXT("%s 적%d 그림이 화면 범위 안(x %.3f~%.3f, y %.3f~%.3f)"), *Label, Index, Min.X, Max.X, Min.Y, Max.Y),
+				Depth > 0.0 && Min.X >= Fill.Min.X - Tolerance && Max.X <= Fill.Max.X + Tolerance
+				&& Min.Y >= Fill.Min.Y - Tolerance && Max.Y <= Fill.Max.Y + Tolerance);
+			EnemyMin = FVector2D(FMath::Min(EnemyMin.X, Min.X), FMath::Min(EnemyMin.Y, Min.Y));
+			EnemyMax = FVector2D(FMath::Max(EnemyMax.X, Max.X), FMath::Max(EnemyMax.Y, Max.Y));
+		}
+		const bool bFillX = EnemyMin.X <= Fill.Min.X + 0.01 && EnemyMax.X >= Fill.Max.X - 0.01;
+		const bool bFillY = EnemyMin.Y <= Fill.Min.Y + 0.01 && EnemyMax.Y >= Fill.Max.Y - 0.01;
+		TestTrue(FString::Printf(TEXT("%s 적이 가로 또는 세로 양 끝까지 채움(x %.3f~%.3f, y %.3f~%.3f)"), *Label,
+			EnemyMin.X, EnemyMax.X, EnemyMin.Y, EnemyMax.Y), bFillX || bFillY);
+		TestTrue(Label + TEXT(" 적 가로 가운데 = 범위 가운데"), FMath::Abs((EnemyMin.X + EnemyMax.X) - (Fill.Min.X + Fill.Max.X)) <= 0.01);
+		TestTrue(Label + TEXT(" 적 세로 가운데 = 범위 가운데"), FMath::Abs((EnemyMin.Y + EnemyMax.Y) - (Fill.Min.Y + Fill.Max.Y)) <= 0.01);
 
-	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
-	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
-	WorldContext.SetCurrentWorld(World);
-	World->InitializeActorsForPlay(FURL());
-	const auto AddAnchor = [World](const EBattleSide Side, const int32 Index, const FVector& Location)
-	{
-		ABattleSlotAnchor* Anchor = World->SpawnActor<ABattleSlotAnchor>();
-		Anchor->SlotId.Side = Side;
-		Anchor->SlotId.Index = Index;
-		Anchor->SetActorLocation(Location);
-	};
-	AddAnchor(EBattleSide::Ally, 0, FVector(0.0, 0.0, 0.0));
-	AddAnchor(EBattleSide::Ally, 1, FVector(100.0, 0.0, 0.0));
-	AddAnchor(EBattleSide::Enemy, 0, FVector(50.0, 500.0, 0.0));
-	TArray<FBattleUnitViewSpawnRequest> Requests;
-	for (const FGuid& Id : {AllyIds[0], AllyIds[1], EnemyIds[0]})
-	{
-		FBattleUnitViewSpawnRequest& Request = Requests.AddDefaulted_GetRef();
-		Request.UnitInstanceId = Id;
-		Request.VisualDefinition = Visual;
-		Request.ViewActorClass = ABattleUnitViewActor::StaticClass();
+		// 차례가 바뀌어도 카메라는 그대로다. 머리 위 표식만 현재 아군으로 옮긴다.
+		const FVector Location = Scene.Camera->GetActorLocation();
+		const FRotator Rotation = Scene.Camera->GetActorRotation();
+		for (const FGuid& AllyId : Scene.AllyIds)
+		{
+			TestTrue(Label + TEXT(" 차례 시작"), Scene.Presentation->BeginTurnView(AllyId));
+			Scene.Camera->Tick(1.0f);
+			TestTrue(Label + TEXT(" 차례 전환 후 카메라 위치 불변"), Scene.Camera->GetActorLocation().Equals(Location, 0.01));
+			TestTrue(Label + TEXT(" 차례 전환 후 카메라 회전 불변"), Scene.Camera->GetActorRotation().Equals(Rotation, 0.001f));
+			TestTrue(Label + TEXT(" 재생 대기 없으면 HUD 준비"), Scene.HUD->bTurnReady);
+			for (const FGuid& Other : Scene.AllyIds)
+			{
+				TestEqual(Label + TEXT(" 머리 위 표식은 현재 아군에만"), Scene.Presentation->GetUnitView(Other)->IsTurnMarkerVisible(), Other == AllyId);
+			}
+		}
+		Scene.Destroy();
 	}
-	UBattlePresentation* Presentation = NewObject<UBattlePresentation>();
-	FBattlePresentationInitResult InitResult;
-	ABattleCameraActor* Camera = World->SpawnActor<ABattleCameraActor>();
-	// Stage2와 같은 원근 FOV 50으로 검사한다.
-	Camera->GetCameraComponent()->SetProjectionMode(ECameraProjectionMode::Perspective);
-	Camera->GetCameraComponent()->SetFieldOfView(50.0f);
-	UBattleHUDWidget* HUD = NewObject<UBattleHUDWidget>();
-	const bool bSetup = Presentation->Initialize(World, Runtime, Requests, InitResult)
-		&& Presentation->AttachCamera(Camera, 16.0f / 9.0f, 0.3f);
-	if (!TestTrue(TEXT("Presentation·카메라 준비"), bSetup))
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleFocusScreenPointTest, "ProjectTAL.P85.FocusScreenPoint",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FBattleFocusScreenPointTest::RunTest(const FString& Parameters)
+{
+	const double BottomY = 2.0 * UBattleHUDWidget::GetBottomBarHeightFraction() - 1.0;
+	struct FFocusCase
 	{
-		GEngine->DestroyWorldContext(World);
-		World->DestroyWorld(false);
+		int32 Layout;
+		int32 Ally;
+		int32 Enemy;
+		bool bInCircle;
+	};
+	// 2:1 적, 2:2 오른쪽 적(x 15), 4:3 가운데 적은 원 안. 4:3 양끝 적은 반대편 끝 아군 보호 한도만 본다.
+	const TArray<FFocusCase> Cases = {{0, 0, 0, true}, {0, 1, 0, true}, {1, 0, 1, true}, {1, 1, 0, true}, {1, 0, 0, false}, {1, 1, 1, false}, {2, 2, 1, true}, {2, 3, 0, false}, {2, 0, 2, false}};
+	const TArray<FFixedViewLayout> Layouts = FixedViewLayouts();
+	for (const FFocusCase& Case : Cases)
+	{
+		const FFixedViewLayout& Layout = Layouts[Case.Layout];
+		FFixedViewScene Scene;
+		if (!Scene.Build(*this, Layout.AllyX, Layout.EnemyX))
+		{
+			Scene.Destroy();
+			return false;
+		}
+		const FString Label = FString::Printf(TEXT("%s 아군%d→적%d"), Layout.Label, Case.Ally, Case.Enemy);
+		const FGuid AllyId = Scene.AllyIds[Case.Ally];
+		const FGuid EnemyId = Scene.EnemyIds[Case.Enemy];
+		TestTrue(Label + TEXT(" 차례 시작"), Scene.Presentation->BeginTurnView(AllyId));
+		const FVector Location = Scene.Camera->GetActorLocation();
+		const FRotator Rotation = Scene.Camera->GetActorRotation();
+		TestTrue(Label + TEXT(" FocusEnemy 성공"), Scene.Presentation->FocusEnemy(EnemyId));
+		TestTrue(Label + TEXT(" 포커스 대상 기록"), Scene.Presentation->FocusedUnitId == EnemyId);
+		Scene.Camera->Tick(0.1f);
+		TestTrue(Label + TEXT(" 0.1초에는 회전 중"), Scene.Camera->IsMoving());
+		Scene.Camera->Tick(0.11f);
+		TestFalse(Label + TEXT(" 0.2초 뒤 도착"), Scene.Camera->IsMoving());
+		TestTrue(Label + TEXT(" 카메라 위치 불변"), Scene.Camera->GetActorLocation().Equals(Location, 0.01));
+		const FVector Center = Scene.Camera->ProjectToScreen(Scene.Bounds(EnemyId).GetCenter());
+		if (Case.bInCircle)
+		{
+			TestTrue(FString::Printf(TEXT("%s 대상 중심이 빨간 원 안(x %.2f, y %.2f)"), *Label, Center.X, Center.Y),
+				Center.Z > 0.0 && Center.X >= -0.06 && Center.X <= 0.40 && Center.Y >= 0.01 && Center.Y <= 0.91);
+		}
+		else AddInfo(FString::Printf(TEXT("%s 대상 중심(x %.2f, y %.2f)"), *Label, Center.X, Center.Y));
+		// 보호 대상: 현재 아군 그림 위쪽 절반과 머리 위 표식.
+		FVector2D Min, Max, MarkerMin, MarkerMax;
+		double Depth, MarkerDepth;
+		Scene.BoxScreenRange(Scene.Bounds(AllyId), 0.5, 1.0, Min, Max, Depth);
+		Scene.BoxScreenRange(Scene.Presentation->GetUnitView(AllyId)->GetTurnMarkerBounds(), 0.0, 1.0, MarkerMin, MarkerMax, MarkerDepth);
+		TestTrue(FString::Printf(TEXT("%s 현재 아군 위쪽 절반·표식이 보호 한도 안(x %.2f~%.2f, y %.2f~%.2f / 표식 x %.2f~%.2f)"), *Label,
+			Min.X, Max.X, Min.Y, Max.Y, MarkerMin.X, MarkerMax.X), Depth > 0.0 && MarkerDepth > 0.0 && Min.X >= -0.951 && Max.X <= 0.951
+			&& MarkerMin.X >= -0.951 && MarkerMax.X <= 0.951 && Min.Y >= BottomY - 0.001 && MarkerMin.Y >= BottomY - 0.001);
+		// 해제하면 고정 화면 회전으로 돌아온다.
+		Scene.Presentation->ReleaseFocus();
+		TestFalse(Label + TEXT(" 해제 후 포커스 없음"), Scene.Presentation->FocusedUnitId.IsValid());
+		Scene.Camera->Tick(0.26f);
+		TestTrue(Label + TEXT(" 해제 후 원래 회전"), !Scene.Camera->IsMoving() && Scene.Camera->GetActorRotation().Equals(Rotation, 0.001f)
+			&& Scene.Camera->GetActorLocation().Equals(Location, 0.01));
+		Scene.Destroy();
+	}
+
+	// 아군 ID·없는 GUID·죽은 적은 거절하고 카메라를 건드리지 않는다.
+	FFixedViewScene Scene;
+	if (!Scene.Build(*this, Layouts[1].AllyX, Layouts[1].EnemyX))
+	{
+		Scene.Destroy();
 		return false;
 	}
-	Presentation->SetDamageHUD(HUD);
-	int32 Arrivals = 0;
-	Camera->OnMoveFinished.AddLambda([&Arrivals]() { ++Arrivals; });
-	TMap<FGuid, FTransform> AllyTransforms;
-	for (const FGuid& Id : AllyIds) AllyTransforms.Add(Id, Presentation->GetUnitView(Id)->GetActorTransform());
-
-	const float FramingWidth = Camera->DefaultWidth;
-	// 원근 투영 화면 좌표(-1~1 기준 tan 값). X 오른쪽+, Y 위+.
-	const double TanX = FMath::Tan(FMath::DegreesToRadians(25.0));
-	const auto Screen = [Camera](const FVector& Point)
-	{
-		const FVector Rel = Point - Camera->GetActorLocation();
-		const double Depth = FVector::DotProduct(Rel, Camera->GetActorForwardVector());
-		return FVector(FVector::DotProduct(Rel, Camera->GetActorRightVector()) / Depth,
-			FVector::DotProduct(Rel, Camera->GetActorUpVector()) / Depth, Depth);
-	};
-	const auto InView = [&](const FVector& Point)
-	{
-		const FVector P = Screen(Point);
-		return P.Z > 0.0 && FMath::Abs(P.X) <= TanX && FMath::Abs(P.Y) <= TanX / Camera->Aspect;
-	};
-	const auto Focus = [Presentation](const FGuid& Id)
-	{
-		FTransform Transform;
-		Presentation->GetUnitFocusTransform(Id, Transform);
-		return Transform.GetLocation();
-	};
-	const FVector EnemyFocus = Focus(EnemyIds[0]);
-	// 아군 대열 중심(50,0) → 적(50,500): 전투 방향 +Y, 오른쪽 -X.
-	const FRotator TurnRotation(-Camera->TurnPitch, 90.0, 0.0);
-	const auto CheckTurn = [&](const TCHAR* Label, const FGuid& AllyId)
-	{
-		const FVector Ally = Focus(AllyId);
-		const FVector Expected = Ally - FVector(0, 1, 0) * Camera->TurnBackDistance + FVector::UpVector * Camera->TurnHeight
-			+ FVector(-1, 0, 0) * Camera->TurnSideOffset;
-		TestTrue(FString::Printf(TEXT("%s 위치 = 아군 뒤·위·오른쪽"), Label), Camera->GetActorLocation().Equals(Expected, 0.1));
-		TestTrue(FString::Printf(TEXT("%s 회전 = 전투 방향 + 피치"), Label), Camera->GetActorRotation().Equals(TurnRotation, 0.01f));
-		const FVector A = Screen(Ally);
-		const FVector E = Screen(EnemyFocus);
-		TestTrue(FString::Printf(TEXT("%s 아군·적 화면 안"), Label), InView(Ally) && InView(EnemyFocus));
-		TestTrue(FString::Printf(TEXT("%s 아군이 적보다 카메라에 가까움"), Label), A.Z < E.Z);
-		TestTrue(FString::Printf(TEXT("%s 아군은 화면 왼쪽·적보다 아래"), Label), A.X < 0.0 && A.Y < E.Y);
-		TestTrue(FString::Printf(TEXT("%s 적은 아군보다 화면 오른쪽"), Label), E.X > A.X);
-		TestEqual(FString::Printf(TEXT("%s 원근 기본 폭 유지(Focus 최소 폭 보존)"), Label), Camera->DefaultWidth, FramingWidth);
-	};
-
-	TestTrue(TEXT("차례 구도 시작"), Presentation->BeginTurnView(AllyIds[0]));
-	TestFalse(TEXT("도착 전 HUD 준비 안 됨"), HUD->bTurnReady);
-	TestTrue(TEXT("도착 전 IsMoving"), Camera->IsMoving());
-	Camera->Tick(0.3f);
-	TestTrue(TEXT("0.3초에는 이동 중"), Camera->IsMoving() && Arrivals == 0 && !HUD->bTurnReady);
-	Camera->Tick(0.31f);
-	TestFalse(TEXT("0.6초 뒤 도착"), Camera->IsMoving());
-	TestEqual(TEXT("도착 알림 1회"), Arrivals, 1);
-	TestTrue(TEXT("도착 후 HUD 준비 완료"), HUD->bTurnReady);
-	Camera->Tick(1.0f);
-	TestEqual(TEXT("도착 뒤 추가 알림 없음"), Arrivals, 1);
-	CheckTurn(TEXT("첫째 아군"), AllyIds[0]);
-	const FVector FirstLocation = Camera->GetActorLocation();
-	const FRotator FirstRotation = Camera->GetActorRotation();
-	for (const FGuid& Id : AllyIds)
-	{
-		TestTrue(TEXT("아군 Transform 불변"), Presentation->GetUnitView(Id)->GetActorTransform().Equals(AllyTransforms[Id]));
-	}
-
-	// 다른 아군 차례: 회전은 그대로, 위치만 보간. 도중 대상 포커스가 끼어들면 그 이동의 도착은 늦은 알림으로 버린다.
-	TestTrue(TEXT("둘째 아군 차례 구도 시작"), Presentation->BeginTurnView(AllyIds[1]));
-	Camera->Tick(0.3f);
-	TestTrue(TEXT("차례 전환 중에도 회전 고정"), Camera->GetActorRotation().Equals(FirstRotation, 0.01f));
-	FBattleTargetSelection EnemySelection;
-	EnemySelection.UnitInstanceId = EnemyIds[0];
-	EnemySelection.PartId = TEXT("core");
-	Presentation->FocusSelection(EnemySelection);
-	const int32 BeforeFocusArrival = Arrivals;
-	Camera->Tick(1.0f);
-	TestEqual(TEXT("포커스 이동 도착 알림"), Arrivals, BeforeFocusArrival + 1);
-	TestFalse(TEXT("늦은 알림은 준비 완료로 치지 않음"), HUD->bTurnReady);
-	Presentation->ReturnToTurnView();
-	Camera->Tick(1.0f);
-	TestTrue(TEXT("차례 구도로 복귀 후 준비 완료"), HUD->bTurnReady);
-	CheckTurn(TEXT("둘째 아군"), AllyIds[1]);
-	TestTrue(TEXT("두 차례 회전 같음"), Camera->GetActorRotation().Equals(FirstRotation, 0.01f));
-	TestFalse(TEXT("두 차례 위치 다름"), Camera->GetActorLocation().Equals(FirstLocation, 1.0));
-	for (const FGuid& Id : AllyIds)
-	{
-		TestTrue(TEXT("둘째 차례 뒤 아군 Transform 불변"),
-			Presentation->GetUnitView(Id)->GetActorTransform().Equals(AllyTransforms[Id]));
-	}
-
-	Presentation->Shutdown();
-	GEngine->DestroyWorldContext(World);
-	World->DestroyWorld(false);
+	Scene.Presentation->BeginTurnView(Scene.AllyIds[0]);
+	Scene.Camera->Tick(1.0f);
+	TestTrue(TEXT("적1 사망"), Scene.Runtime->ChangeTotalHP(Scene.EnemyIds[1], -100000) && Scene.Runtime->FindUnitRuntime(Scene.EnemyIds[1])->IsDead());
+	const FRotator Rest = Scene.Camera->GetActorRotation();
+	TestFalse(TEXT("아군 ID 거절"), Scene.Presentation->FocusEnemy(Scene.AllyIds[0]));
+	TestFalse(TEXT("없는 GUID 거절"), Scene.Presentation->FocusEnemy(FGuid::NewGuid()));
+	TestFalse(TEXT("죽은 적 거절"), Scene.Presentation->FocusEnemy(Scene.EnemyIds[1]));
+	TestTrue(TEXT("거절 시 카메라 그대로"), !Scene.Camera->IsMoving() && Scene.Camera->GetActorRotation().Equals(Rest));
+	Scene.Destroy();
 	return true;
 }
 #endif

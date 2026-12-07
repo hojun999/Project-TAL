@@ -69,6 +69,8 @@ struct PROJECT_TAL_API FBattleHUDAction
 	UPROPERTY(BlueprintReadOnly) EBattleActionType Type = EBattleActionType::BasicAttack;
 	UPROPERTY(BlueprintReadOnly) FName SkillId = NAME_None;
 	UPROPERTY(BlueprintReadOnly) FText Name;
+	// 툴팁 첫 줄. 스킬은 USkillDefinition::Description, 방어·대기·차례 종료는 고정 문구.
+	UPROPERTY(BlueprintReadOnly) FText Description;
 	UPROPERTY(BlueprintReadOnly) int32 APCost = 0;
 	UPROPERTY(BlueprintReadOnly) bool bAvailable = false;
 	UPROPERTY(BlueprintReadOnly) ESkillExecutionFailure SkillFailure = ESkillExecutionFailure::None;

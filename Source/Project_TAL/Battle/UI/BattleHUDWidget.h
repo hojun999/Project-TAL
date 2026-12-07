@@ -7,7 +7,8 @@
 
 class UTextBlock;
 class UProgressBar;
-class SVerticalBox;
+class SWrapBox;
+class SBorder;
 class STextBlock;
 class UBattlePresentation;
 class UBattleTargetingController;
@@ -30,13 +31,17 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Battle HUD")
 	void SetFeedback(const FText& Feedback);
 
+	// 하단 HUD 막대가 차지하는 화면 높이 비율. 카메라 AttachCamera의 HUDHeightFraction도 이 값을 쓴다.
+	UFUNCTION(BlueprintPure, Category = "Battle HUD")
+	static float GetBottomBarHeightFraction() { return 0.25f; }
+
 	UFUNCTION(BlueprintCallable, Category = "Battle HUD")
 	void InitializeWorldInput(UBattlePresentation* Presentation, UBattleTargetingController* Targeting, UBattleRuntime* Runtime);
 
 	UFUNCTION(BlueprintCallable, Category = "Battle HUD")
 	void ShutdownWorldInput();
 
-	// Presentation이 차례 카메라 도착 전 false, 도착 후 true로 알린다. false면 행동 줄을 숨기고 입력을 무시한다.
+	// Presentation이 행동 재생(공격·피격)을 기다리는 동안 false, 끝나면 true로 알린다. false면 행동 줄을 숨기고 입력을 무시한다.
 	void SetTurnReady(bool bInReady);
 
 	void AddDamageNumber(FGuid UnitInstanceId, FName PartId, const FVector& WorldLocation, int32 Amount, bool bSmall);
@@ -79,12 +84,37 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> Summary;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> PrimaryLabel;
 	UPROPERTY(Transient) TObjectPtr<UProgressBar> PrimaryBar;
-	UPROPERTY(Transient) TObjectPtr<UTextBlock> FeedbackText;
+	// 켜면 기존 디버그 요약(라운드·아군 전원·부위 상세·파괴 누적·행동 목록)을 화면 왼쪽 위에 보인다.
+	UPROPERTY(EditAnywhere, Category = "Battle HUD|Debug") bool bShowDebugSummary = false;
 	void RefreshDisplay();
-	TSharedPtr<SVerticalBox> SelectionControls;
+	// Slate 화면 구성. 테스트가 UMG 없이 배치를 검사할 수 있게 RebuildWidget에서 분리했다.
+	TSharedRef<SWidget> BuildLayout(const TSharedRef<SWidget>& DebugSummary);
+	TSharedPtr<SBorder> BottomBar;
+	TSharedPtr<SWrapBox> ButtonRow;
+	TSharedPtr<STextBlock> GuideText;
+	TSharedPtr<STextBlock> FeedbackLine;
+	TSharedPtr<STextBlock> AllyInfoText;
 	TSharedPtr<STextBlock> PartInfoText;
 	TSharedPtr<STextBlock> TargetInfoText;
 	void RefreshControls();
+	// 하단 가운데 버튼 한 개. Slate 없이 테스트할 수 있게 내용과 동작을 데이터로 둔다.
+	enum class EMenuButton : uint8 { Attack, SkillMenu, BasicAction, Skill, Back };
+	struct FMenuButton
+	{
+		EMenuButton Kind = EMenuButton::Attack;
+		EBattleActionType Type = EBattleActionType::BasicAttack;
+		FName SkillId = NAME_None;
+		FString Label;
+		FText ToolTip;
+		bool bEnabled = false;
+	};
+	TArray<FMenuButton> BuildMenuButtons() const;
+	void PressMenuButton(const FMenuButton& Button);
+	static FText BuildActionToolTip(const FBattleHUDAction& Action);
+	FString BuildAllyInfo() const;
+	FString BuildGuide() const;
+	// 하단 가운데가 스킬 목록인가(GDD-014 05). 차례가 바뀌거나 행동이 받아들여지면 기본 메뉴로 돌아간다.
+	bool bSkillMenu = false;
 	// 행동하는 유닛 쪽 사유(AP 부족·기본공격 사용)로 공격·스킬을 쓸 수 없는가. 대상 쪽 사유(보호됨 등)는 보지 않는다.
 	bool IsBlockedByActor(const struct FBattleHUDAction& Action) const;
 	UPROPERTY(Transient) TObjectPtr<UBattlePresentation> InputPresentation;
@@ -121,7 +151,8 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FBattleHUDSelectionTest;
 	friend class FBattleTargetingFlowTest;
-	friend class FBattleTurnBackViewTest;
+	friend class FBattleFixedViewTest;
 	friend class FBattlePresentationTest;
+	friend class FBattleHUDLayoutTest;
 #endif
 };

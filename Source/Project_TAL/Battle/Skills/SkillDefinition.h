@@ -65,6 +65,10 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill")
 	FText DisplayName;
 
+	// HUD 스킬 버튼 툴팁에 보이는 설명.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Skill", meta = (MultiLine = "true"))
+	FText Description;
+
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Action")
 	EBattleActionType ActionType = EBattleActionType::Skill;
 

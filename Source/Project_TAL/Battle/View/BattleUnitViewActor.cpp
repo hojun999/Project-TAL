@@ -2,6 +2,9 @@
 
 #include "PaperFlipbook.h"
 #include "PaperFlipbookComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "UObject/ConstructorHelpers.h"
 #include "Materials/MaterialInterface.h"
 #include "Battle/Runtime/UnitDefinition.h"
 #include "UnitVisualDefinition.h"
@@ -10,6 +13,9 @@ namespace
 {
 	// RenderLayer 1 차이당 스프라이트 면의 수직(로컬 Y) 방향 간격(cm). 직교 카메라 깊이 정밀도에 충분하고 화면 위치 차이는 거의 없다.
 	constexpr double RenderLayerDepthGap = 1.0;
+	// 머리 위 표식(임시값): 지름 = 그림 가로 폭 × 이 값, 높이 = 그림 위 끝 + 이 값(cm). 엔진 평면 메시는 한 변 100cm다.
+	constexpr double TurnMarkerWidthScale = 0.5;
+	constexpr double TurnMarkerGap = 20.0;
 }
 
 ABattleUnitViewActor::ABattleUnitViewActor()
@@ -17,6 +23,32 @@ ABattleUnitViewActor::ABattleUnitViewActor()
 	PrimaryActorTick.bCanEverTick = false;
 	ViewRoot = CreateDefaultSubobject<USceneComponent>(TEXT("ViewRoot"));
 	SetRootComponent(ViewRoot);
+	TurnMarker = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("TurnMarker"));
+	TurnMarker->SetupAttachment(ViewRoot);
+	TurnMarker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	TurnMarker->SetCastShadow(false);
+	TurnMarker->SetHiddenInGame(true);
+	TurnMarker->SetVisibility(false);
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> PlaneMesh(TEXT("/Engine/BasicShapes/Plane.Plane"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> RingMaterial(TEXT("/Game/TAL/Battle/Materials/M_TAL_TurnRing.M_TAL_TurnRing"));
+	if (PlaneMesh.Succeeded()) TurnMarker->SetStaticMesh(PlaneMesh.Object);
+	if (RingMaterial.Succeeded()) TurnMarker->SetMaterial(0, RingMaterial.Object);
+}
+
+void ABattleUnitViewActor::SetTurnMarker(const bool bVisible)
+{
+	TurnMarker->SetHiddenInGame(!bVisible);
+	TurnMarker->SetVisibility(bVisible);
+}
+
+bool ABattleUnitViewActor::IsTurnMarkerVisible() const
+{
+	return TurnMarker->IsVisible() && !TurnMarker->bHiddenInGame;
+}
+
+FBox ABattleUnitViewActor::GetTurnMarkerBounds() const
+{
+	return TurnMarker->GetStaticMesh() ? TurnMarker->Bounds.GetBox() : FBox(ForceInit);
 }
 
 void ABattleUnitViewActor::ClearView()
@@ -94,6 +126,14 @@ bool ABattleUnitViewActor::InitializeView(const FGuid InUnitInstanceId, UUnitVis
 		Runtime.Component->PlayFromStart();
 	}
 	ApplyPartTransforms();
+	// 머리 위 표식: 그림 위 끝보다 조금 위에 눕힌 작은 고리(후광). 유닛 축척과 무관하게 월드 크기로 맞춘다.
+	FBox SpriteBounds(ForceInit);
+	for (const TPair<FName, FVisualPartRuntime>& Entry : RuntimeParts) SpriteBounds += Entry.Value.Component->Bounds.GetBox();
+	const double Diameter = SpriteBounds.IsValid ? FMath::Max(SpriteBounds.GetSize().X, SpriteBounds.GetSize().Y) * TurnMarkerWidthScale : 0.0;
+	const FVector Center = SpriteBounds.IsValid ? SpriteBounds.GetCenter() : GetActorLocation();
+	const double MarkerZ = (SpriteBounds.IsValid ? SpriteBounds.Max.Z : GetActorLocation().Z) + TurnMarkerGap;
+	TurnMarker->SetWorldLocationAndRotation(FVector(Center.X, Center.Y, MarkerZ), FRotator::ZeroRotator);
+	TurnMarker->SetWorldScale3D(FVector(FMath::Max(Diameter, 1.0) / 100.0, FMath::Max(Diameter, 1.0) / 100.0, 1.0));
 	bInitialized = true;
 	return true;
 }
