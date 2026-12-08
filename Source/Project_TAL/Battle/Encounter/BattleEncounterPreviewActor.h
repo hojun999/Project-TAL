@@ -22,8 +22,13 @@ public:
 	UPROPERTY(VisibleInstanceOnly, Transient, Category = "Encounter Preview") FString PreviewStatus;
 	UPROPERTY(EditInstanceOnly, Category = "Encounter Preview", meta = (ClampMin = "0.1")) float PreviewAspectRatio = 16.0f / 9.0f;
 	UPROPERTY(EditInstanceOnly, Category = "Encounter Preview", meta = (ClampMin = "0", ClampMax = "0.99")) float PreviewHUDHeightFraction = 0.0f;
+	// 어떤 구도를 뷰포트에서 미리볼지 고른다. 0 = Overall, 1..N = FocusCameras[i-1]. 뷰포트에서 액터를 옮기면 선택된 구도에 Transform이 역기록된다.
+	UPROPERTY(EditInstanceOnly, Transient, Category = "Encounter Preview", meta = (GetOptions = "GetPreviewShotOptions", DisplayName = "Preview Shot"))
+	FName PreviewShot;
 	UFUNCTION(CallInEditor, Category = "Encounter Preview", meta = (DisplayName = "Refresh Preview")) void RefreshPreview();
 	UFUNCTION(CallInEditor, Category = "Encounter Preview", meta = (DisplayName = "Frame All Units")) void FrameAllUnits();
+	UFUNCTION()
+	TArray<FString> GetPreviewShotOptions() const;
 	virtual bool IsEditorOnly() const override { return true; }
 
 #if WITH_EDITORONLY_DATA

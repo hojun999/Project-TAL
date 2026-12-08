@@ -742,7 +742,10 @@ void UBattleHUDWidget::RefreshDisplay()
 #include "BattleHUDLibrary.h"
 #include "Battle/Runtime/UnitDefinition.h"
 #include "Battle/Camera/BattleCameraActor.h"
+#include "Battle/Encounter/BattleEncounterDefinition.h"
 #include "Battle/Placement/BattleSlotAnchor.h"
+#include "Battle/Placement/BattleSlotLayoutDefinition.h"
+#include "Battle/Placement/BattleUnitLayoutDefinition.h"
 #include "Battle/View/UnitVisualDefinition.h"
 #include "Camera/CameraComponent.h"
 #include "Engine/Engine.h"
@@ -1058,8 +1061,35 @@ bool FBattleTargetingFlowTest::RunTest(const FString& Parameters)
 		ABattleCameraActor* Camera = World->SpawnActor<ABattleCameraActor>();
 		Camera->GetCameraComponent()->SetProjectionMode(ECameraProjectionMode::Perspective);
 		Camera->GetCameraComponent()->SetFieldOfView(50.0f);
+		// TASK-86: AttachCamera는 Encounter 하나만 받는다. 수동 지정 Encounter를 만들어 쓴다.
+		UBattleEncounterDefinition* ViewEncounter = NewObject<UBattleEncounterDefinition>();
+		ViewEncounter->StageMap = TSoftObjectPtr<UWorld>(FSoftObjectPath(TEXT("/Engine/Transient.TransientWorld")));
+		ViewEncounter->SlotLayout = NewObject<UBattleSlotLayoutDefinition>();
+		ViewEncounter->UnitLayout = NewObject<UBattleUnitLayoutDefinition>();
+		for (int32 EnemyIndex = 0; EnemyIndex < 2; ++EnemyIndex)
+		{
+			FBattleSlotPosition& Slot = ViewEncounter->SlotLayout->Slots.AddDefaulted_GetRef();
+			Slot.SlotId.Side = EBattleSide::Enemy;
+			Slot.SlotId.Index = EnemyIndex;
+			Slot.Position = FVector(EnemyIndex * 100.0, -200.0, 0.0);
+			FBattleUnitPlacement& Unit = ViewEncounter->UnitLayout->Units.AddDefaulted_GetRef();
+			Unit.SlotId = Slot.SlotId;
+			Unit.RelativeTransform = FTransform::Identity;
+		}
+		ViewEncounter->EnemyVisuals = {EnemyVisual, EnemyVisual};
+		ViewEncounter->OverallCamera.Location = FVector(-800.0, 600.0, 180.0);
+		ViewEncounter->OverallCamera.Rotation = FRotator(-8.0, -90.0, 0.0);
+		ViewEncounter->OverallCamera.Projection = ECameraProjectionMode::Perspective;
+		ViewEncounter->OverallCamera.FOV = 50.0f;
+		ViewEncounter->OverallCamera.OrthoWidth = 1200.0f;
+		for (int32 EnemyIndex = 0; EnemyIndex < 2; ++EnemyIndex)
+		{
+			FBattleCameraState Focus = ViewEncounter->OverallCamera;
+			Focus.Rotation.Yaw += (EnemyIndex + 1) * 10.0f;
+			ViewEncounter->FocusCameras.Add(Focus);
+		}
 		if (TestTrue(TEXT("표시 Presentation·카메라 준비"), Presentation->Initialize(World, ViewRuntime, Requests, InitResult)
-			&& Presentation->AttachCamera(Camera, 16.0f / 9.0f, UBattleHUDWidget::GetBottomBarHeightFraction())))
+			&& Presentation->AttachCamera(Camera, ViewEncounter)))
 		{
 			UBattleTargetingController* ViewTargeting = NewObject<UBattleTargetingController>();
 			ViewTargeting->Initialize(ViewRuntime);

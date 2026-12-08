@@ -50,6 +50,26 @@ struct PROJECT_TAL_API FVisualPartDefinition
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Flipbooks")
 	TObjectPtr<UPaperFlipbook> DeathFlipbook;
+
+	// 아군 백뷰(뒷모습) 전용 Flipbook. 비워 두면 BattleUnitViewActor가 정면 Flipbook을 그대로 쓴다.
+	// 3안: 자산 쌍을 미래 아트 파이프라인에 맞춰 준비해 둔다. 이번 업무에서는 모두 비워 둔다.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Flipbooks|Back")
+	TObjectPtr<UPaperFlipbook> BackNormalFlipbook;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Flipbooks|Back")
+	TObjectPtr<UPaperFlipbook> BackDisabledFlipbook;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Flipbooks|Back")
+	TObjectPtr<UPaperFlipbook> BackDamagedFlipbook;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Flipbooks|Back")
+	TObjectPtr<UPaperFlipbook> BackActionFlipbook;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Flipbooks|Back")
+	TObjectPtr<UPaperFlipbook> BackHitFlipbook;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Flipbooks|Back")
+	TObjectPtr<UPaperFlipbook> BackDeathFlipbook;
 };
 
 USTRUCT()

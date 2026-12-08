@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Battle/Camera/BattleCameraPreset.h"
 #include "Battle/Runtime/BattleRuntimeTypes.h"
 #include "Battle/Runtime/BattleSessionTypes.h"
 #include "Battle/Targeting/BattleTargetingController.h"
@@ -43,9 +44,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Battle Presentation")
 	bool GetPartFocusTransform(const FGuid& UnitInstanceId, FName PartId, FTransform& OutWorldTransform) const;
 
-	// 살아 있는 유닛마다 그림·진영·아군 머리 위 표식을 넘겨 화면 채움 고정 화면을 한 번 계산한다. 이후 사망해도 다시 계산하지 않는다.
+	// Encounter 자산의 OverallCamera를 즉시 적용하고, FocusCameras 배열을 포커스 전환에 쓰려고 캐시한다. Encounter가 없으면 실패한다.
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
-	bool AttachCamera(ABattleCameraActor* InCamera, float AspectRatio, float HUDHeightFraction);
+	bool AttachCamera(ABattleCameraActor* InCamera, UBattleEncounterDefinition* InEncounter);
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	void HighlightSelection(const FBattleTargetSelection& Selection);
@@ -55,13 +56,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	bool BeginTurnView(FGuid AllyUnitInstanceId);
 
-	// 카메라를 제자리에서 돌려 살아 있는 적을 FocusScreenPoint에 둔다. 현재 차례 아군이 화면 밖으로 나가지 않게 보호한다.
+	// 카메라를 그 적의 포커스 구도(Encounter.FocusCameras[Enemy.SlotIndex])로 보간 전환한다.
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	bool FocusEnemy(FGuid EnemyId);
 
-	// 적 포커스를 풀고 고정 화면 회전으로 돌아간다.
+	// 적 포커스를 풀고 전체 구도로 돌아간다.
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	void ReleaseFocus();
+
+	UFUNCTION(BlueprintPure, Category = "Battle Presentation")
+	FGuid GetFocusedUnitId() const { return FocusedUnitId; }
 
 	// OnlyUnitId가 유효하면 그 적만 검사한다(다른 적에 가려져도 선택 적의 부위를 고를 수 있게).
 	bool TraceEnemyPart(const FVector& Start, const FVector& End, FBattleTargetSelection& OutSelection,
@@ -97,9 +101,10 @@ private:
 	bool bAddingPlayback = false;
 	// 새 행동·종료 때 올린다. 이전 행동의 늦은 재생 종료 알림을 버린다.
 	uint64 FocusRevision = 0;
-	// 전투 방향(아군 대열 중심 → 적 대열 중심, 수평). 카메라 연결 때(없으면 첫 차례에) 정해 전투 내내 고정한다.
-	FVector BattleForward = FVector::ZeroVector;
-	bool ComputeBattleForward();
+	// Encounter에서 받아온 포커스 구도 캐시. 적 슬롯 번호별 Camera State(배열 길이 = EnemyVisuals.Num()).
+	TArray<FBattleCameraState> FocusCameras;
+	FBattleCameraState OverallCamera;
+	bool bCameraStatesValid = false;
 	void ClearPendingPlaybacks();
 	void TrackPlayback(ABattleUnitViewActor* View);
 	void RemovePendingView(const ABattleUnitViewActor* View);
@@ -121,8 +126,6 @@ private:
 
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FBattlePresentationTest;
-	friend class FBattleFixedViewTest;
-	friend class FBattleFocusScreenPointTest;
 	friend class FBattleTargetingFlowTest;
 #endif
 };

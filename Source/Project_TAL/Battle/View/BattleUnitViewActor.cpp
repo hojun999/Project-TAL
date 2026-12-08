@@ -51,6 +51,20 @@ FBox ABattleUnitViewActor::GetTurnMarkerBounds() const
 	return TurnMarker->GetStaticMesh() ? TurnMarker->Bounds.GetBox() : FBox(ForceInit);
 }
 
+void ABattleUnitViewActor::SetUseBackView(const bool bInUseBackView)
+{
+	if (bUseBackView == bInUseBackView) return;
+	bUseBackView = bInUseBackView;
+	// 재생 중이 아닌 파츠만 정면/백뷰 Flipbook을 바꾼다. 재생 중인 파츠는 끝난 뒤 RestoreVisualPart가 반영한다.
+	if (!Definition) return;
+	for (const FVisualPartDefinition& Part : Definition->Parts)
+	{
+		FVisualPartRuntime& Runtime = RuntimeParts.FindChecked(Part.VisualPartId);
+		if (Runtime.bHidden || ActiveParticipants.Contains(Part.VisualPartId)) continue;
+		Runtime.Component->SetFlipbook(GetStateFlipbook(Part, Runtime.LastState));
+	}
+}
+
 void ABattleUnitViewActor::ClearView()
 {
 	for (TPair<FName, FVisualPartRuntime>& Entry : RuntimeParts)
@@ -115,7 +129,7 @@ bool ABattleUnitViewActor::InitializeView(const FGuid InUnitInstanceId, UUnitVis
 		Runtime.Component->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 		Runtime.Component->SetCollisionResponseToAllChannels(ECR_Ignore);
 		Runtime.Component->SetLooping(true);
-		Runtime.Component->SetFlipbook(Part.NormalFlipbook);
+		Runtime.Component->SetFlipbook(GetStateFlipbook(Part, EPartState::Normal));
 		Runtime.Component->OnFinishedPlaying.AddDynamic(this, &ABattleUnitViewActor::HandleFlipbookFinished);
 		Runtime.Component->RegisterComponent();
 		if (!Runtime.Component->IsRegistered())
@@ -201,11 +215,13 @@ FTransform ABattleUnitViewActor::RemovePreviewRenderOffset(const FName VisualPar
 
 UPaperFlipbook* ABattleUnitViewActor::GetStateFlipbook(const FVisualPartDefinition& Part, const EPartState State) const
 {
+	// 아군 백뷰 일지라도 Back*Flipbook이 비어 있으면(이번 업무 기준) 기존 정면 Flipbook을 그대로 쓴다.
+	const auto Pick = [this](UPaperFlipbook* Back, UPaperFlipbook* Front) { return bUseBackView && Back ? Back : Front; };
 	switch (State)
 	{
-	case EPartState::Normal: return Part.NormalFlipbook;
-	case EPartState::Disabled: return Part.DisabledFlipbook;
-	case EPartState::Damaged: return Part.DamagedFlipbook;
+	case EPartState::Normal: return Pick(Part.BackNormalFlipbook, Part.NormalFlipbook);
+	case EPartState::Disabled: return Pick(Part.BackDisabledFlipbook, Part.DisabledFlipbook);
+	case EPartState::Damaged: return Pick(Part.BackDamagedFlipbook, Part.DamagedFlipbook);
 	default: return nullptr;
 	}
 }
@@ -363,8 +379,11 @@ bool ABattleUnitViewActor::RequestPlayback(const EPlayback Playback, const FName
 	{
 		const FVisualPartDefinition& Part = *Definition->FindVisualPart(VisualPartId);
 		FVisualPartRuntime& Runtime = RuntimeParts.FindChecked(VisualPartId);
-		UPaperFlipbook* Flipbook = Playback == EPlayback::Action ? Part.ActionFlipbook
-			: Playback == EPlayback::Hit ? Part.HitFlipbook : Part.DeathFlipbook;
+		// 백뷰 아군은 Back* 재생 Flipbook이 있으면 그걸 쓴다. 비면 정면 Flipbook으로 돌아간다.
+		const auto Pick = [this](UPaperFlipbook* Back, UPaperFlipbook* Front) { return bUseBackView && Back ? Back : Front; };
+		UPaperFlipbook* Flipbook = Playback == EPlayback::Action ? Pick(Part.BackActionFlipbook, Part.ActionFlipbook)
+			: Playback == EPlayback::Hit ? Pick(Part.BackHitFlipbook, Part.HitFlipbook)
+			: Pick(Part.BackDeathFlipbook, Part.DeathFlipbook);
 		Runtime.Component->SetLooping(false);
 		Runtime.Component->SetFlipbook(Flipbook);
 		Runtime.Component->PlayFromStart();

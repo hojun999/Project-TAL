@@ -151,7 +151,6 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FBattleHUDSelectionTest;
 	friend class FBattleTargetingFlowTest;
-	friend class FBattleFixedViewTest;
 	friend class FBattlePresentationTest;
 	friend class FBattleHUDLayoutTest;
 #endif
