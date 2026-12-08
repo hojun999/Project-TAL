@@ -132,6 +132,7 @@ FBattleHUDFrame UBattleHUDLibrary::BuildHUDFrame(const UBattleRuntime* Runtime, 
 			Action.Type = Skill->ActionType;
 			Action.SkillId = Skill->SkillId;
 			Action.Name = Skill->DisplayName;
+			Action.Description = Skill->Description;
 			Action.APCost = Skill->ActionPointCost;
 		}
 		Action.SkillFailure = Runtime->QuerySkillAvailability(Request, Action.ActionFailure);
@@ -144,6 +145,9 @@ FBattleHUDFrame UBattleHUDLibrary::BuildHUDFrame(const UBattleRuntime* Runtime, 
 		Action.Type = Type;
 		Action.Name = FText::FromString(Type == EBattleActionType::Guard ? TEXT("방어")
 			: Type == EBattleActionType::Wait ? TEXT("대기") : TEXT("차례 종료"));
+		// 임시 문구(게임 문구 아님). 최종 문구는 기획에서 정한다.
+		Action.Description = FText::FromString(Type == EBattleActionType::Guard ? TEXT("AP 1을 써서 방어 자세를 취한다.")
+			: Type == EBattleActionType::Wait ? TEXT("행동하지 않고 대기한다.") : TEXT("남은 행동을 마치고 차례를 넘긴다."));
 		Action.APCost = Type == EBattleActionType::Guard ? 1 : 0;
 		FBattleActionRequest Request;
 		Request.UnitInstanceId = ActingUnitId;
@@ -185,45 +189,13 @@ FText UBattleHUDLibrary::GetFailureText(ESkillExecutionFailure SkillFailure, EBa
 	}
 }
 
+// 성공은 노란 사유 줄에 쓰지 않는다(빈 문구). 실패면 사유만 돌려준다.
 FText UBattleHUDLibrary::BuildActionFeedback(const FActionCommitResult& Result)
 {
-	if (Result.Failure != EBattleActionFailure::None) return GetFailureText(ESkillExecutionFailure::None, Result.Failure);
-	return FText::FromString(FString::Printf(TEXT("행동 완료 / AP 변화 %+d / 현재 %d%s%s"),
-		Result.ActionPointDelta, Result.CurrentActionPoints, Result.bActivationEnded ? TEXT(" / 차례 종료") : TEXT(""),
-		Result.bBattleEnded ? TEXT(" / 전투 종료") : TEXT("")));
+	return GetFailureText(ESkillExecutionFailure::None, Result.Failure);
 }
 
 FText UBattleHUDLibrary::BuildSkillFeedback(const FSkillExecutionResult& Result)
 {
-	if (Result.Failure != ESkillExecutionFailure::None) return GetFailureText(Result.Failure, Result.CommitResult.Failure);
-	if (!Result.bEffectsCalculated) return FText::GetEmpty();
-	FString Text;
-	for (const FSkillDirectTargetResult& Hit : Result.DirectResults)
-	{
-		const TCHAR* Outcome = Hit.Outcome == ESkillTargetOutcome::Hit ? TEXT("명중")
-			: Hit.Outcome == ESkillTargetOutcome::Miss ? TEXT("빗나감")
-			: Hit.Outcome == ESkillTargetOutcome::Protected ? TEXT("보호")
-			: Hit.Outcome == ESkillTargetOutcome::Severed ? TEXT("이미 절단") : TEXT("이미 사망");
-		Text += FString::Printf(TEXT("%s / %s / 타격 %d: %s, 직접 피해 %d\n"),
-			*Hit.TargetUnitInstanceId.ToString(), *Hit.TargetPartId.ToString(), Hit.HitIndex + 1, Outcome,
-			Hit.DirectDamageResult.FinalDamage);
-		const FPartStateTransitionResult& Transition = Hit.PartStateTransitionResult;
-		if (Transition.bTransitioned)
-		{
-			Text += FString::Printf(TEXT("상태 %s → %s / 절단 추가 HP 피해 %d\n"),
-				*StaticEnum<EPartState>()->GetNameStringByValue(int64(Transition.PreviousState)),
-				*StaticEnum<EPartState>()->GetNameStringByValue(int64(Transition.FinalState)), Transition.SeveringAdditionalHPDamage);
-		}
-		for (FName PartId : Transition.SeveredDependentPartIds)
-		{
-			Text += FString::Printf(TEXT("종속 부위 %s: 절단\n"), *PartId.ToString());
-		}
-	}
-	for (const FSecondaryDamageResult& Secondary : Result.SecondaryResults)
-	{
-		Text += FString::Printf(TEXT("2차 %s → %s: 적용 피해 %d%s\n"), *Secondary.StartingPartId.ToString(),
-			*Secondary.ReceiverPartId.ToString(), Secondary.AppliedDamage, Secondary.bProtected ? TEXT(" (보호)") : TEXT(""));
-	}
-	Text += BuildActionFeedback(Result.CommitResult).ToString();
-	return FText::FromString(Text);
+	return GetFailureText(Result.Failure, Result.CommitResult.Failure);
 }

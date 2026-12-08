@@ -32,6 +32,9 @@ namespace
 		return FString::Printf(TEXT("%s %d"), Slot.Side == EBattleSide::Ally ? TEXT("Ally") : TEXT("Enemy"), Slot.Index);
 	}
 
+	const FName OverallShotName(TEXT("Overall"));
+	FName FocusShotName(const int32 Index) { return FName(*FString::Printf(TEXT("Focus %d"), Index)); }
+
 	bool FindSelectionSlot(const UUnitDefinition* Unit, const FName PartId, int32& OutLayer, int32& OutIndex)
 	{
 		OutLayer = OutIndex = INDEX_NONE;
@@ -148,11 +151,37 @@ void ABattleEncounterPreviewActor::RefreshPreview()
 	ChangedVisuals.Reset();
 	bPartTransformsPending = false;
 	RefreshPartConfig();
-	ApplyCamera(Encounter->CameraPreset->Camera);
+	// PreviewShot에 맞는 구도를 적용한다. 선택된 Shot이 Encounter 포커스 범위 밖이면 Overall로 되돌린다.
+	int32 FocusIndex = INDEX_NONE;
+	if (PreviewShot != OverallShotName)
+	{
+		for (int32 Index = 0; Index < Encounter->FocusCameras.Num(); ++Index)
+			if (PreviewShot == FocusShotName(Index)) { FocusIndex = Index; break; }
+	}
+	const FBattleCameraState& ShotState = FocusIndex != INDEX_NONE ? Encounter->FocusCameras[FocusIndex] : Encounter->OverallCamera;
+	if (ShotState.IsValid()) ApplyCamera(ShotState);
 	GetCameraComponent()->SetAspectRatio(PreviewAspectRatio);
-	PreviewStatus = TEXT("Outliner에서 Preview Slot / Preview Unit / PreviewActor를 선택해 수정하면 해당 배치 / 카메라 원본에 자동 반영됩니다. 원본 DataAsset도 직접 편집할 수 있습니다. 디스크 저장은 Save All을 사용하세요.");
+	const bool bFocusCountMatches = Encounter->FocusCameras.Num() == Encounter->EnemyVisuals.Num();
+	PreviewStatus = bFocusCountMatches
+		? TEXT("Preview Shot(Overall / Focus N)을 바꿔 가며 뷰포트에서 PreviewActor를 옮기면 해당 구도가 Encounter에 자동 저장됩니다. 디스크 저장은 Save All을 사용하세요.")
+		: FString::Printf(TEXT("경고: FocusCameras(%d)와 EnemyVisuals(%d) 수가 다릅니다. 포커스 구도를 적 수에 맞춰 두세요."),
+			Encounter->FocusCameras.Num(), Encounter->EnemyVisuals.Num());
 	if (GEditor) GEditor->RedrawLevelEditingViewports();
 #endif
+}
+
+TArray<FString> ABattleEncounterPreviewActor::GetPreviewShotOptions() const
+{
+	TArray<FString> Options;
+	Options.Add(OverallShotName.ToString());
+#if WITH_EDITOR
+	if (Encounter)
+	{
+		for (int32 Index = 0; Index < Encounter->FocusCameras.Num(); ++Index)
+			Options.Add(FocusShotName(Index).ToString());
+	}
+#endif
+	return Options;
 }
 
 void ABattleEncounterPreviewActor::FrameAllUnits()
@@ -173,10 +202,12 @@ void ABattleEncounterPreviewActor::FrameAllUnits()
 	TGuardValue<bool> Guard(bUpdating, true);
 	if (!InitializeFraming(Bounds, PreviewAspectRatio, PreviewHUDHeightFraction))
 	{ PreviewStatus = TEXT("카메라 자동 맞춤 설정 또는 유닛 Bounds가 유효하지 않습니다."); return; }
-	Encounter->CameraPreset->SetFlags(RF_Transactional);
-	Encounter->CameraPreset->Modify();
-	Encounter->CameraPreset->Camera = CaptureCamera();
-	NotifyAsset(Encounter->CameraPreset, GET_MEMBER_NAME_CHECKED(UBattleCameraPreset, Camera));
+	// Frame All은 '전체 구도' 자동 맞춤이므로 결과를 Encounter.OverallCamera에 기록한다.
+	Encounter->SetFlags(RF_Transactional);
+	Encounter->Modify();
+	Encounter->OverallCamera = CaptureCamera();
+	PreviewShot = OverallShotName;
+	NotifyAsset(Encounter, GET_MEMBER_NAME_CHECKED(UBattleEncounterDefinition, OverallCamera));
 	SetActorTickEnabled(true);
 #endif
 }
@@ -430,10 +461,25 @@ void ABattleEncounterPreviewActor::HandleActorMoved(AActor* Actor)
 		{
 			const FBattleCameraState State = CaptureCamera();
 			if (!State.IsValid()) { PreviewStatus = TEXT("유효하지 않은 카메라 값은 저장하지 않습니다."); return; }
-			Encounter->CameraPreset->SetFlags(RF_Transactional);
-			Encounter->CameraPreset->Modify();
-			Encounter->CameraPreset->Camera = State;
-			NotifyAsset(Encounter->CameraPreset, GET_MEMBER_NAME_CHECKED(UBattleCameraPreset, Camera));
+			Encounter->SetFlags(RF_Transactional);
+			Encounter->Modify();
+			// PreviewShot에 맞는 구도 슬롯에 역기록한다. Focus N을 지정했지만 Encounter 범위를 벗어난 경우 Overall로 되돌린다.
+			int32 FocusIndex = INDEX_NONE;
+			if (PreviewShot != OverallShotName)
+			{
+				for (int32 Index = 0; Index < Encounter->FocusCameras.Num(); ++Index)
+					if (PreviewShot == FocusShotName(Index)) { FocusIndex = Index; break; }
+			}
+			if (FocusIndex != INDEX_NONE)
+			{
+				Encounter->FocusCameras[FocusIndex] = State;
+				NotifyAsset(Encounter, GET_MEMBER_NAME_CHECKED(UBattleEncounterDefinition, FocusCameras));
+			}
+			else
+			{
+				Encounter->OverallCamera = State;
+				NotifyAsset(Encounter, GET_MEMBER_NAME_CHECKED(UBattleEncounterDefinition, OverallCamera));
+			}
 		}
 		else if (FPreviewSlot* SlotHandle = SlotHandles.FindByPredicate([&](const auto& Entry) { return Entry.Anchor.Get() == Actor; }))
 		{
@@ -478,7 +524,9 @@ bool ABattleEncounterPreviewActor::VisualUses(const UUnitVisualDefinition* Visua
 	if (Object == Visual || Object == Visual->UnitDefinition) return true;
 	for (const FVisualPartDefinition& Part : Visual->Parts)
 		for (const UPaperFlipbook* Flipbook : {Part.NormalFlipbook.Get(), Part.DisabledFlipbook.Get(), Part.DamagedFlipbook.Get(),
-			Part.ActionFlipbook.Get(), Part.HitFlipbook.Get(), Part.DeathFlipbook.Get()})
+			Part.ActionFlipbook.Get(), Part.HitFlipbook.Get(), Part.DeathFlipbook.Get(),
+			Part.BackNormalFlipbook.Get(), Part.BackDisabledFlipbook.Get(), Part.BackDamagedFlipbook.Get(),
+			Part.BackActionFlipbook.Get(), Part.BackHitFlipbook.Get(), Part.BackDeathFlipbook.Get()})
 		{
 			if (!Flipbook) continue;
 			if (Object == Flipbook) return true;
@@ -530,11 +578,12 @@ void ABattleEncounterPreviewActor::HandlePropertyChanged(UObject* Object, FPrope
 		if (Property == GET_MEMBER_NAME_CHECKED(ThisClass, Encounter)
 			|| Property == GET_MEMBER_NAME_CHECKED(ThisClass, AllyVisuals)
 			|| Property == GET_MEMBER_NAME_CHECKED(ThisClass, PreviewAspectRatio)
-			|| Property == GET_MEMBER_NAME_CHECKED(ThisClass, PreviewHUDHeightFraction)) bRefreshPending = true;
+			|| Property == GET_MEMBER_NAME_CHECKED(ThisClass, PreviewHUDHeightFraction)
+			|| Property == GET_MEMBER_NAME_CHECKED(ThisClass, PreviewShot)) bRefreshPending = true;
 		return;
 	}
 	if (!Encounter) return;
-	bool bRelevant = Object == Encounter || Object == Encounter->SlotLayout || Object == Encounter->UnitLayout || Object == Encounter->CameraPreset;
+	bool bRelevant = Object == Encounter || Object == Encounter->SlotLayout || Object == Encounter->UnitLayout;
 	for (const auto* Visuals : {&AllyVisuals, &Encounter->EnemyVisuals})
 		for (UUnitVisualDefinition* Visual : *Visuals)
 			if (VisualUses(Visual, Object))

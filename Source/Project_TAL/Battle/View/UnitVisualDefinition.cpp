@@ -33,7 +33,9 @@ bool UUnitVisualDefinition::ValidatePickingMasks(FString& OutError) const
 	for (const FVisualPartDefinition& Part : Parts)
 	{
 		for (const UPaperFlipbook* Flipbook : {Part.NormalFlipbook.Get(), Part.DisabledFlipbook.Get(),
-			Part.DamagedFlipbook.Get(), Part.ActionFlipbook.Get(), Part.HitFlipbook.Get(), Part.DeathFlipbook.Get()})
+			Part.DamagedFlipbook.Get(), Part.ActionFlipbook.Get(), Part.HitFlipbook.Get(), Part.DeathFlipbook.Get(),
+			Part.BackNormalFlipbook.Get(), Part.BackDisabledFlipbook.Get(), Part.BackDamagedFlipbook.Get(),
+			Part.BackActionFlipbook.Get(), Part.BackHitFlipbook.Get(), Part.BackDeathFlipbook.Get()})
 		{
 			if (!Flipbook) continue; // 정의 자체의 필수 참조는 ValidateDefinition에서 검사한다.
 			for (int32 Index = 0; Index < Flipbook->GetNumKeyFrames(); ++Index)
@@ -184,7 +186,9 @@ void UUnitVisualDefinition::PreSave(FObjectPreSaveContext SaveContext)
 	for (const FVisualPartDefinition& Part : Parts)
 	{
 		for (const UPaperFlipbook* Flipbook : {Part.NormalFlipbook.Get(), Part.DisabledFlipbook.Get(),
-			Part.DamagedFlipbook.Get(), Part.ActionFlipbook.Get(), Part.HitFlipbook.Get(), Part.DeathFlipbook.Get()})
+			Part.DamagedFlipbook.Get(), Part.ActionFlipbook.Get(), Part.HitFlipbook.Get(), Part.DeathFlipbook.Get(),
+			Part.BackNormalFlipbook.Get(), Part.BackDisabledFlipbook.Get(), Part.BackDamagedFlipbook.Get(),
+			Part.BackActionFlipbook.Get(), Part.BackHitFlipbook.Get(), Part.BackDeathFlipbook.Get()})
 		{
 			if (!Flipbook) continue;
 			for (int32 Index = 0; Index < Flipbook->GetNumKeyFrames(); ++Index)
