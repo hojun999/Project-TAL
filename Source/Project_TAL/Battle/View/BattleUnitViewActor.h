@@ -7,6 +7,7 @@
 
 class UPaperFlipbook;
 class USceneComponent;
+class UStaticMeshComponent;
 class UUnitVisualDefinition;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnUnitVisualPlaybackFinished, bool);
@@ -57,6 +58,17 @@ public:
 	bool TraceGameplayPart(const FVector& Start, const FVector& End, FName& OutPartId, double& OutDistance, FName* OutVisualPartId = nullptr) const;
 	bool GetGameplayPartDamageLocation(FName GameplayPartId, FVector& OutLocation) const;
 
+	// 현재 차례 아군 머리 위 표식(작은 고리). 기본은 숨김이다.
+	void SetTurnMarker(bool bVisible);
+	bool IsTurnMarkerVisible() const;
+	// 숨김 여부와 무관한 머리 위 표식 월드 범위(고정 화면 계산·포커스 보호용).
+	FBox GetTurnMarkerBounds() const;
+
+	// 아군 백뷰: true로 두면 FVisualPartDefinition의 Back* Flipbook이 있는 상태에서만 그 Flipbook을 쓴다.
+	// Back* Flipbook이 비어 있으면 기존 정면 Flipbook을 그대로 쓴다(임시 자산 유지).
+	void SetUseBackView(bool bInUseBackView);
+	bool IsUsingBackView() const { return bUseBackView; }
+
 #if WITH_EDITOR
 	FName FindPreviewVisualPartId(const USceneComponent* Component) const;
 	void ApplyPreviewPartTransforms();
@@ -78,6 +90,9 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Unit View")
 	TObjectPtr<USceneComponent> ViewRoot;
 
+	UPROPERTY(VisibleAnywhere, Category = "Unit View")
+	TObjectPtr<UStaticMeshComponent> TurnMarker;
+
 	UPROPERTY(Transient)
 	TObjectPtr<UUnitVisualDefinition> Definition;
 
@@ -96,6 +111,7 @@ private:
 	bool bInitialized = false;
 	bool bReplacingPlayback = false;
 	bool bEndingPlay = false;
+	bool bUseBackView = false;
 
 	void ClearView();
 	void ApplyPartTransforms();

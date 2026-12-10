@@ -1,11 +1,11 @@
 #include "BattleEncounterDefinition.h"
 #include "Battle/Placement/BattleSlotLayoutDefinition.h"
 #include "Battle/Placement/BattleUnitLayoutDefinition.h"
-#include "Battle/Camera/BattleCameraPreset.h"
 #include "Battle/View/UnitVisualDefinition.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
 #include "Misc/DataValidation.h"
+#include "Project_TAL.h"
 
 bool UBattleEncounterDefinition::ResolveTransform(const FBattleSlotId& Slot, FTransform& Transform, FString& Error) const
 {
@@ -21,10 +21,24 @@ bool UBattleEncounterDefinition::ResolveTransform(const FBattleSlotId& Slot, FTr
 
 bool UBattleEncounterDefinition::ValidateDefinition(FString& Error) const
 {
-	if (StageMap.IsNull() || !SlotLayout || !UnitLayout || !CameraPreset || EnemyVisuals.IsEmpty())
-	{ Error = TEXT("Stage, 배치 모듈, 카메라 또는 적 구성이 없습니다."); return false; }
+	if (StageMap.IsNull() || !SlotLayout || !UnitLayout || EnemyVisuals.IsEmpty())
+	{ Error = TEXT("Stage, 배치 모듈 또는 적 구성이 없습니다."); return false; }
 	if (!SlotLayout->ValidateDefinition(Error) || !UnitLayout->ValidateDefinition(Error)) return false;
-	if (!CameraPreset->Camera.IsValid()) { Error = TEXT("카메라 값이 유효하지 않습니다."); return false; }
+	if (!OverallCamera.IsValid()) { Error = TEXT("Encounter.OverallCamera 값이 유효하지 않습니다."); return false; }
+	if (FocusCameras.Num() != EnemyVisuals.Num())
+	{
+		Error = FString::Printf(TEXT("Encounter.FocusCameras(%d)와 EnemyVisuals(%d) 수가 다릅니다."),
+			FocusCameras.Num(), EnemyVisuals.Num());
+		return false;
+	}
+	for (int32 Index = 0; Index < FocusCameras.Num(); ++Index)
+	{
+		if (!FocusCameras[Index].IsValid())
+		{
+			Error = FString::Printf(TEXT("Encounter.FocusCameras[%d] 값이 유효하지 않습니다."), Index);
+			return false;
+		}
+	}
 	for (int32 Index = 0; Index < EnemyVisuals.Num(); ++Index)
 	{
 		if (!EnemyVisuals[Index] || !EnemyVisuals[Index]->ValidateDefinition(Error))
@@ -61,7 +75,11 @@ bool UBattleEncounterDefinition::BuildEnemyParticipants(TArray<FBattleParticipan
 
 bool UBattleEncounterDefinition::ValidateForBattle(UObject* WorldContextObject, int32 AllyCount, FString& Error) const
 {
-	if (!ValidateDefinition(Error)) return false;
+	if (!ValidateDefinition(Error))
+	{
+		UE_LOG(LogProject_TAL, Error, TEXT("Encounter validation failed: %s (Asset=%s)"), *Error, *GetPathName());
+		return false;
+	}
 	const UWorld* World = GEngine ? GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::ReturnNull) : nullptr;
 	if (!MatchesWorld(World)) { Error = TEXT("현재 맵과 Encounter StageMap이 다릅니다."); return false; }
 	if (AllyCount <= 0) { Error = TEXT("아군이 없습니다."); return false; }

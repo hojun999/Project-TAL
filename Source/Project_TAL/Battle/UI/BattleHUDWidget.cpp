@@ -11,6 +11,9 @@
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Widgets/SBoxPanel.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SWrapBox.h"
 #include "Widgets/SOverlay.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SSpacer.h"
@@ -69,6 +72,7 @@ namespace
 
 TSharedRef<SWidget> UBattleHUDWidget::RebuildWidget()
 {
+	// 디버그 요약(UMG): bShowDebugSummary일 때만 화면 왼쪽 위에 보인다.
 	UScrollBox* Scroll = WidgetTree->ConstructWidget<UScrollBox>();
 	UVerticalBox* Panel = WidgetTree->ConstructWidget<UVerticalBox>();
 	WidgetTree->RootWidget = Scroll;
@@ -76,38 +80,82 @@ TSharedRef<SWidget> UBattleHUDWidget::RebuildWidget()
 	Summary = WidgetTree->ConstructWidget<UTextBlock>();
 	PrimaryLabel = WidgetTree->ConstructWidget<UTextBlock>();
 	PrimaryBar = WidgetTree->ConstructWidget<UProgressBar>();
-	FeedbackText = WidgetTree->ConstructWidget<UTextBlock>();
 	Panel->AddChild(Summary);
 	Panel->AddChild(PrimaryLabel);
 	Panel->AddChild(PrimaryBar);
-	Panel->AddChild(FeedbackText);
 	Summary->SetAutoWrapText(true);
-	FeedbackText->SetAutoWrapText(true);
-	SAssignNew(SelectionControls, SVerticalBox);
-	const FSlateFontInfo InfoFont = FCoreStyle::GetDefaultFontStyle("Bold", 20);
-	SAssignNew(PartInfoText, STextBlock).Font(InfoFont).ShadowOffset(FVector2D(1.0, 1.0)).Visibility(EVisibility::HitTestInvisible);
-	SAssignNew(TargetInfoText, STextBlock).Font(InfoFont).ShadowOffset(FVector2D(1.0, 1.0)).Visibility(EVisibility::HitTestInvisible);
+	return BuildLayout(Super::RebuildWidget());
+}
+
+TSharedRef<SWidget> UBattleHUDWidget::BuildLayout(const TSharedRef<SWidget>& DebugSummary)
+{
+	// 글꼴 크기·바탕 알파는 화면 조정용 임시값이다.
+	const FSlateFontInfo InfoFont = FCoreStyle::GetDefaultFontStyle("Regular", 18);
+	const FSlateFontInfo LineFont = FCoreStyle::GetDefaultFontStyle("Regular", 16);
+	SAssignNew(PartInfoText, STextBlock).Font(FCoreStyle::GetDefaultFontStyle("Bold", 20)).ShadowOffset(FVector2D(1.0, 1.0))
+		.Visibility(EVisibility::HitTestInvisible);
+	SAssignNew(AllyInfoText, STextBlock).Font(InfoFont).ShadowOffset(FVector2D(1.0, 1.0));
+	SAssignNew(TargetInfoText, STextBlock).Font(InfoFont).ShadowOffset(FVector2D(1.0, 1.0)).AutoWrapText(true);
+	SAssignNew(GuideText, STextBlock).Font(LineFont).AutoWrapText(true);
+	SAssignNew(FeedbackLine, STextBlock).Font(LineFont).ColorAndOpacity(FLinearColor(1.0f, 0.75f, 0.3f)).AutoWrapText(true);
+	SAssignNew(ButtonRow, SWrapBox).UseAllottedSize(true);
 	RefreshDisplay();
+	const float BarHeight = GetBottomBarHeightFraction();
+	// 위 칸은 항상 빈 자리로 둔다. 접으면(Collapsed) 하단 막대가 화면 전체를 차지한다.
 	return SNew(SOverlay)
 		+ SOverlay::Slot()
 		[
 			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().FillHeight(0.7f)[SNew(SSpacer).Visibility(EVisibility::HitTestInvisible)]
-			+ SVerticalBox::Slot().FillHeight(0.3f)
+			+ SVerticalBox::Slot().FillHeight(1.0f - BarHeight)[SNew(SSpacer).Visibility(EVisibility::HitTestInvisible)]
+			+ SVerticalBox::Slot().FillHeight(BarHeight)
 			[
-				SNew(SVerticalBox)
-				+ SVerticalBox::Slot().AutoHeight()[SelectionControls.ToSharedRef()]
-				+ SVerticalBox::Slot().FillHeight(1.0f)[Super::RebuildWidget()]
+				SAssignNew(BottomBar, SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+				.BorderBackgroundColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.6f)).Padding(12.0f)
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().FillWidth(0.28f).Padding(4.0f)
+					[
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight()[AllyInfoText.ToSharedRef()]
+						// 6부위 도식 자리(TASK-57). 임시 120×160.
+						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f)[SNew(SBox).WidthOverride(120.0f).HeightOverride(160.0f)]
+					]
+					+ SHorizontalBox::Slot().FillWidth(0.44f).Padding(4.0f)
+					[
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight()[GuideText.ToSharedRef()]
+						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f)[FeedbackLine.ToSharedRef()]
+						+ SVerticalBox::Slot().AutoHeight()[ButtonRow.ToSharedRef()]
+					]
+					+ SHorizontalBox::Slot().FillWidth(0.28f).Padding(4.0f)
+					[
+						SNew(SVerticalBox)
+						+ SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).Font(LineFont).Text(FText::FromString(TEXT("선택 대상")))]
+						+ SVerticalBox::Slot().AutoHeight()[TargetInfoText.ToSharedRef()]
+					]
+				]
 			]
 		]
-		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(0.0f, 24.0f)[PartInfoText.ToSharedRef()]
-		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Bottom).Padding(24.0f)[TargetInfoText.ToSharedRef()];
+		// 디버그 요약: bShowDebugSummary일 때만 화면 왼쪽 위에 보인다.
+		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(8.0f)
+		[
+			SNew(SBox).WidthOverride(560.0f).MaxDesiredHeight(480.0f)
+			.Visibility(bShowDebugSummary ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed)
+			[
+				DebugSummary
+			]
+		]
+		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(0.0f, 24.0f)[PartInfoText.ToSharedRef()];
 }
 
 void UBattleHUDWidget::ReleaseSlateResources(bool bReleaseChildren)
 {
 	Super::ReleaseSlateResources(bReleaseChildren);
-	SelectionControls.Reset();
+	BottomBar.Reset();
+	ButtonRow.Reset();
+	GuideText.Reset();
+	FeedbackLine.Reset();
+	AllyInfoText.Reset();
 	PartInfoText.Reset();
 	TargetInfoText.Reset();
 }
@@ -123,51 +171,138 @@ bool UBattleHUDWidget::IsBlockedByActor(const FBattleHUDAction& Action) const
 	return Actor && Actor->Definition && Actor->Definition->bUsesActionPoints && Actor->CurrentActionPoints < Action.APCost;
 }
 
-void UBattleHUDWidget::RefreshControls()
+FText UBattleHUDWidget::BuildActionToolTip(const FBattleHUDAction& Action)
 {
-	if (PartInfoText) PartInfoText->SetText(FText::FromString(BuildPartInfo()));
-	if (TargetInfoText) TargetInfoText->SetText(FText::FromString(BuildTargetInfo()));
-	if (!SelectionControls) return;
-	static const FTextBlockStyle ButtonTextStyle = FTextBlockStyle(FCoreStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText"))
-		.SetFont(FCoreStyle::GetDefaultFontStyle("Regular", 16));
-	SelectionControls->ClearChildren();
-	const FBattleHUDAction* SelectedAttack = DisplayedFrame.Actions.FindByPredicate([this](const auto& Action)
-	{
-		return !SelectedAttackId.IsNone() && Action.SkillId == SelectedAttackId;
-	});
-	const FString AttackName = SelectedAttack ? SelectedAttack->Name.ToString() : FString();
-	const FString Guide = !bTurnReady ? FString(TEXT("카메라 이동 중"))
-		: TargetingStage == ETargetingStage::EnemySelect ? FString::Printf(TEXT("%s: 적을 클릭해 선택 / 우클릭·Esc 취소"), *AttackName)
-		: TargetingStage == ETargetingStage::PartSelect ? FString::Printf(TEXT("%s: 부위 클릭·WASD로 선택, 같은 부위 다시 클릭 또는 F 실행 / 우클릭·Esc 취소"), *AttackName)
-		: SelectedAttack ? FString::Printf(TEXT("직전 선택: %s / 공격·스킬을 눌러 대상 지정"), *AttackName)
-		: FString(TEXT("공격·스킬을 눌러 대상 지정"));
-	SelectionControls->AddSlot().AutoHeight()[SNew(STextBlock).TextStyle(&ButtonTextStyle).Text(FText::FromString(Guide))];
+	// 설명 + (불가면) 다음 줄에 사유. 설명이 비면 사유만.
+	const FString Reason = Action.bAvailable ? FString() : Action.Reason.ToString();
+	const FString Description = Action.Description.ToString();
+	return FText::FromString(Description.IsEmpty() ? Reason : Reason.IsEmpty() ? Description : Description + TEXT("\n") + Reason);
+}
+
+TArray<UBattleHUDWidget::FMenuButton> UBattleHUDWidget::BuildMenuButtons() const
+{
+	TArray<FMenuButton> Buttons;
 	// 카메라 도착 전에는 행동 줄을 숨긴다.
-	if (!bTurnReady) return;
+	if (!bTurnReady) return Buttons;
 	const bool bMenu = TargetingStage == ETargetingStage::ActionMenu;
 	const bool bAllyTurn = DisplayedFrame.Allies.ContainsByPredicate([this](const auto& Unit)
 	{
 		return Unit.UnitInstanceId == DisplayedFrame.CurrentUnitInstanceId && !Unit.bDead;
 	});
-	for (const FBattleHUDAction& Action : DisplayedFrame.Actions)
+	// 공격·스킬은 대상에 따라 실행 가능 여부가 바뀌므로 행동하는 유닛 쪽 사유가 없으면 대상 지정은 열어 둔다.
+	const auto AddTargeted = [&](const EMenuButton Kind, const FBattleHUDAction& Action, const FString& Label)
 	{
-		// 공격·스킬은 대상에 따라 실행 가능 여부가 바뀌므로 아군 차례면 대상 지정은 열어 둔다.
-		const bool bTargeted = (Action.Type == EBattleActionType::BasicAttack || Action.Type == EBattleActionType::Skill)
-			&& !Action.SkillId.IsNone();
-		const FString Label = bTargeted && Action.SkillId == SelectedAttackId
-			? Action.Name.ToString() + TEXT(" (선택됨)") : Action.Name.ToString();
-		// 확정 키(F)가 버튼 재클릭으로 먹히지 않도록 버튼은 포커스를 받지 않는다.
-		SelectionControls->AddSlot().AutoHeight()
+		FMenuButton& Button = Buttons.AddDefaulted_GetRef();
+		Button.Kind = Kind;
+		Button.Type = Action.Type;
+		Button.SkillId = Action.SkillId;
+		Button.Label = Label;
+		Button.ToolTip = BuildActionToolTip(Action);
+		Button.bEnabled = bMenu && bAllyTurn && !Action.SkillId.IsNone() && !IsBlockedByActor(Action);
+	};
+	if (bSkillMenu)
+	{
+		for (const FBattleHUDAction& Action : DisplayedFrame.Actions)
+		{
+			if (Action.Type != EBattleActionType::Skill || Action.SkillId.IsNone()) continue;
+			AddTargeted(EMenuButton::Skill, Action, Action.SkillId == SelectedAttackId
+				? Action.Name.ToString() + TEXT(" (선택됨)") : Action.Name.ToString());
+		}
+		FMenuButton& Back = Buttons.AddDefaulted_GetRef();
+		Back.Kind = EMenuButton::Back;
+		Back.Label = TEXT("뒤로");
+		Back.bEnabled = bMenu;
+		return Buttons;
+	}
+	const FBattleHUDAction* Attack = DisplayedFrame.Actions.FindByPredicate([](const auto& Action)
+	{
+		return Action.Type == EBattleActionType::BasicAttack && !Action.SkillId.IsNone();
+	});
+	if (Attack) AddTargeted(EMenuButton::Attack, *Attack, TEXT("공격"));
+	else Buttons.AddDefaulted_GetRef().Label = TEXT("공격");
+	FMenuButton& Skills = Buttons.AddDefaulted_GetRef();
+	Skills.Kind = EMenuButton::SkillMenu;
+	Skills.Label = TEXT("스킬");
+	Skills.bEnabled = bMenu && bAllyTurn && DisplayedFrame.Actions.ContainsByPredicate([](const auto& Action)
+	{
+		return Action.Type == EBattleActionType::Skill && !Action.SkillId.IsNone();
+	});
+	for (const EBattleActionType Type : {EBattleActionType::Guard, EBattleActionType::Wait, EBattleActionType::EndActivation})
+	{
+		const FBattleHUDAction* Action = DisplayedFrame.Actions.FindByPredicate([Type](const auto& Item) { return Item.Type == Type; });
+		FMenuButton& Button = Buttons.AddDefaulted_GetRef();
+		Button.Kind = EMenuButton::BasicAction;
+		Button.Type = Type;
+		Button.Label = Type == EBattleActionType::Guard ? TEXT("방어") : Type == EBattleActionType::Wait ? TEXT("대기") : TEXT("차례 종료");
+		if (!Action) continue;
+		Button.ToolTip = BuildActionToolTip(*Action);
+		Button.bEnabled = bMenu && Action->bAvailable;
+	}
+	return Buttons;
+}
+
+void UBattleHUDWidget::PressMenuButton(const FMenuButton& Button)
+{
+	if (!Button.bEnabled || !bTurnReady) return;
+	switch (Button.Kind)
+	{
+	case EMenuButton::Attack:
+	case EMenuButton::Skill: BeginTargeting(Button.SkillId); return;
+	case EMenuButton::SkillMenu: bSkillMenu = true; break;
+	case EMenuButton::Back: bSkillMenu = false; break;
+	case EMenuButton::BasicAction: OnBasicActionRequested.Broadcast(Button.Type); return;
+	}
+	RefreshControls();
+}
+
+FString UBattleHUDWidget::BuildAllyInfo() const
+{
+	const FBattleHUDUnit* Ally = DisplayedFrame.Allies.FindByPredicate([this](const auto& Unit)
+	{
+		return Unit.UnitInstanceId == DisplayedFrame.CurrentUnitInstanceId;
+	});
+	if (!Ally) return TEXT("—");
+	FString Text = FString::Printf(TEXT("%s\nHP %d/%d"), *Ally->Name.ToString(), Ally->HP, Ally->MaxHP);
+	if (Ally->bShowAP) Text += FString::Printf(TEXT("\n행동력 %d/%d"), Ally->AP, Ally->MaxAP);
+	return Text;
+}
+
+FString UBattleHUDWidget::BuildGuide() const
+{
+	const FBattleHUDAction* SelectedAttack = DisplayedFrame.Actions.FindByPredicate([this](const auto& Action)
+	{
+		return !SelectedAttackId.IsNone() && Action.SkillId == SelectedAttackId;
+	});
+	const FString AttackName = SelectedAttack ? SelectedAttack->Name.ToString() : FString();
+	return !bTurnReady ? FString(TEXT("행동 재생 중"))
+		: TargetingStage == ETargetingStage::EnemySelect ? FString::Printf(TEXT("%s: 적을 클릭해 선택 / 우클릭·Esc 취소"), *AttackName)
+		: TargetingStage == ETargetingStage::PartSelect ? FString::Printf(TEXT("%s: 부위 클릭·WASD로 선택, 선택된 부위 다시 좌클릭 또는 F로 실행 / 우클릭·Esc 취소"), *AttackName)
+		: bSkillMenu ? (SelectedAttack ? FString::Printf(TEXT("직전 선택: %s / 스킬을 골라 대상 지정"), *AttackName) : FString(TEXT("스킬을 골라 대상 지정")))
+		: SelectedAttack ? FString::Printf(TEXT("직전 선택: %s / 공격·스킬을 눌러 대상 지정"), *AttackName)
+		: FString(TEXT("공격·스킬을 눌러 대상 지정"));
+}
+
+void UBattleHUDWidget::RefreshControls()
+{
+	if (PartInfoText) PartInfoText->SetText(FText::FromString(BuildPartInfo()));
+	if (TargetInfoText) TargetInfoText->SetText(FText::FromString(BuildTargetInfo()));
+	if (AllyInfoText) AllyInfoText->SetText(FText::FromString(BuildAllyInfo()));
+	if (GuideText) GuideText->SetText(FText::FromString(BuildGuide()));
+	if (FeedbackLine) FeedbackLine->SetText(DisplayedFeedback);
+	if (!ButtonRow) return;
+	static const FTextBlockStyle ButtonTextStyle = FTextBlockStyle(FCoreStyle::Get().GetWidgetStyle<FTextBlockStyle>("NormalText"))
+		.SetFont(FCoreStyle::GetDefaultFontStyle("Regular", 16));
+	ButtonRow->ClearChildren();
+	for (const FMenuButton& Button : BuildMenuButtons())
+	{
+		// 확정 키(F)가 버튼 재클릭으로 먹히지 않도록 버튼은 포커스를 받지 않는다. 비활성 버튼은 회색으로 남는다.
+		ButtonRow->AddSlot().Padding(4.0f)
 		[
-			SNew(SButton).TextStyle(&ButtonTextStyle).IsFocusable(false).Text(FText::FromString(Label))
-			.IsEnabled(bMenu && (bTargeted ? bAllyTurn && !IsBlockedByActor(Action) : Action.bAvailable)).ToolTipText(Action.Reason)
-			.OnClicked_Lambda([WeakThis = TWeakObjectPtr<UBattleHUDWidget>(this), Id = Action.SkillId, Type = Action.Type, bTargeted]()
+			SNew(SButton).TextStyle(&ButtonTextStyle).IsFocusable(false).Text(FText::FromString(Button.Label))
+			.IsEnabled(Button.bEnabled).ToolTipText(Button.ToolTip)
+			.OnClicked_Lambda([WeakThis = TWeakObjectPtr<UBattleHUDWidget>(this), Button]()
 			{
-				if (UBattleHUDWidget* Widget = WeakThis.Get())
-				{
-					if (bTargeted) Widget->BeginTargeting(Id);
-					else if (Widget->bTurnReady) Widget->OnBasicActionRequested.Broadcast(Type);
-				}
+				if (UBattleHUDWidget* Widget = WeakThis.Get()) Widget->PressMenuButton(Button);
 				return FReply::Handled();
 			})
 		];
@@ -189,12 +324,18 @@ FString UBattleHUDWidget::BuildPartInfo() const
 FString UBattleHUDWidget::BuildTargetInfo() const
 {
 	const FBattleHUDUnit& Enemy = DisplayedFrame.SelectedEnemy;
-	if (TargetingStage != ETargetingStage::PartSelect || !Enemy.UnitInstanceId.IsValid()) return FString();
+	if (TargetingStage != ETargetingStage::PartSelect || !Enemy.UnitInstanceId.IsValid()) return TEXT("—");
 	return FString::Printf(TEXT("%s  HP %d/%d"), *Enemy.Name.ToString(), Enemy.HP, Enemy.MaxHP);
 }
 
 void UBattleHUDWidget::SetHUDFrame(const FBattleHUDFrame& Frame)
 {
+	// 차례가 바뀌면 기본 메뉴로 돌아가고 이전 차례의 사유 문구를 지운다.
+	if (Frame.CurrentUnitInstanceId != DisplayedFrame.CurrentUnitInstanceId || Frame.RoundNumber != DisplayedFrame.RoundNumber)
+	{
+		bSkillMenu = false;
+		DisplayedFeedback = FText::GetEmpty();
+	}
 	if (Frame.CurrentUnitInstanceId != SelectedAttackActor || Frame.RoundNumber != SelectedAttackRound)
 	{
 		SelectedAttackId = NAME_None;
@@ -248,6 +389,7 @@ void UBattleHUDWidget::ShutdownWorldInput()
 	SelectedAttackRound = 0;
 	TargetingStage = ETargetingStage::ActionMenu;
 	bAutoTargeted = false;
+	bSkillMenu = false;
 }
 
 void UBattleHUDWidget::NativeDestruct()
@@ -290,13 +432,12 @@ int32 UBattleHUDWidget::NativePaint(const FPaintArgs& Args, const FGeometry& All
 		LayerId, InWidgetStyle, bParentEnabled);
 	APlayerController* Player = GetOwningPlayer();
 	if (!Player || DamageNumbers.IsEmpty() || !FSlateApplication::IsInitialized()) return TopLayer;
-	const FGeometry PlayerGeometry = UWidgetLayoutLibrary::GetPlayerScreenWidgetGeometry(Player);
 	const auto FontMeasure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
 	for (const FDamageNumber& Number : DamageNumbers)
 	{
 		FVector2D Position;
+		// 뷰포트를 채우는 이 위젯의 로컬 좌표 = DPI 배율을 뺀 뷰포트 위젯 좌표이므로 그대로 쓴다.
 		if (!UWidgetLayoutLibrary::ProjectWorldLocationToWidgetPosition(Player, Number.WorldLocation, Position, true)) continue;
-		Position = AllottedGeometry.AbsoluteToLocal(PlayerGeometry.LocalToAbsolute(Position));
 		const float Progress = FMath::Clamp(Number.Age / DamageLifetime, 0.0f, 1.0f);
 		const int32 FontSize = Number.bSmall
 			? FMath::Clamp(FMath::RoundToInt(DamageFontSize * SecondaryDamageScale), 1, DamageFontSize - 1) : DamageFontSize;
@@ -326,6 +467,10 @@ bool UBattleHUDWidget::IsPointerOverBattleWorld() const
 {
 	if (!CanUseWorldInput()) return false;
 	FSlateApplication& Slate = FSlateApplication::Get();
+	// 하단 HUD 막대 위는 월드 클릭으로 치지 않는다.
+	const FGeometry& Geometry = GetCachedGeometry();
+	if (Geometry.GetLocalSize().Y > 0.0
+		&& Geometry.AbsoluteToLocal(Slate.GetCursorPos()).Y >= Geometry.GetLocalSize().Y * (1.0 - GetBottomBarHeightFraction())) return false;
 	const FWidgetPath Path = Slate.LocateWindowUnderMouse(Slate.GetCursorPos(), Slate.GetInteractiveTopLevelWindows());
 	bool bViewport = false;
 	for (int32 Index = 0; Index < Path.Widgets.Num(); ++Index)
@@ -401,6 +546,7 @@ void UBattleHUDWidget::BeginTargeting(const FName SkillId)
 	{
 		if (!Enemy.bDead) Living.Add(Enemy.UnitInstanceId);
 	}
+	SetFeedback(FText::GetEmpty());
 	if (Living.Num() == 1) EnterPartSelect(Living[0], true);
 	else if (Living.Num() > 1) TargetingStage = ETargetingStage::EnemySelect;
 	RefreshControls();
@@ -416,7 +562,7 @@ bool UBattleHUDWidget::EnterPartSelect(const FGuid EnemyId, const bool bAuto)
 	if (!bEnemy || !InputTargeting || InputTargeting->SelectUnit(EnemyId) != EBattleTargetSelectionFailure::None) return false;
 	TargetingStage = ETargetingStage::PartSelect;
 	bAutoTargeted = bAuto;
-	if (InputPresentation) InputPresentation->FocusSelection(InputTargeting->GetSelection());
+	if (InputPresentation) InputPresentation->FocusEnemy(EnemyId);
 	RefreshControls();
 	return true;
 }
@@ -427,14 +573,14 @@ void UBattleHUDWidget::CancelTargeting()
 	if (!bTurnReady || TargetingStage == ETargetingStage::ActionMenu) return;
 	if (TargetingStage == ETargetingStage::PartSelect && !bAutoTargeted)
 	{
-		TargetingStage = ETargetingStage::EnemySelect; // 확대 구도 유지
+		TargetingStage = ETargetingStage::EnemySelect; // 적 포커스 유지
 	}
 	else
 	{
 		// 직전 공격·스킬 선택 표시는 유지한다.
 		TargetingStage = ETargetingStage::ActionMenu;
 		bAutoTargeted = false;
-		if (InputPresentation) InputPresentation->ReturnToTurnView();
+		if (InputPresentation) InputPresentation->ReleaseFocus();
 	}
 	RefreshControls();
 }
@@ -542,13 +688,14 @@ void UBattleHUDWidget::ConfirmAttack()
 	if (!bAccepted) return Fail(CannotExecute, TEXT("request not accepted by runtime"));
 	TargetingStage = ETargetingStage::ActionMenu;
 	bAutoTargeted = false;
+	bSkillMenu = false;
 	RefreshControls();
 }
 
 void UBattleHUDWidget::SetFeedback(const FText& Feedback)
 {
 	DisplayedFeedback = Feedback;
-	if (FeedbackText) FeedbackText->SetText(Feedback);
+	if (FeedbackLine) FeedbackLine->SetText(Feedback);
 }
 
 void UBattleHUDWidget::RefreshDisplay()
@@ -563,12 +710,6 @@ void UBattleHUDWidget::RefreshDisplay()
 		AppendUnit(Text, DisplayedFrame.SelectedEnemy, DisplayedFrame.SelectedPartId);
 	}
 	else Text += TEXT("선택 없음\n");
-	Text += TEXT("\n생존 행동 순서 (속도)\n");
-	for (const FBattleHUDOrderEntry& Entry : DisplayedFrame.Order)
-	{
-		Text += FString::Printf(TEXT("%s%s [%s] %.2f%s\n"), Entry.bCurrent ? TEXT("▶ ") : TEXT(""),
-			*Entry.Name.ToString(), *Entry.UnitInstanceId.ToString(), Entry.FinalSpeed, Entry.bCompleted ? TEXT(" (완료)") : TEXT(""));
-	}
 	Text += TEXT("\n행동 / 스킬\n");
 	for (const FBattleHUDAction& Action : DisplayedFrame.Actions)
 	{
@@ -594,13 +735,22 @@ void UBattleHUDWidget::RefreshDisplay()
 		PrimaryBar->SetPercent(0.0f);
 		PrimaryLabel->SetText(FText::FromString(Part ? TEXT("선택 부위: 파괴 불가") : TEXT("선택 부위 없음")));
 	}
-	FeedbackText->SetText(DisplayedFeedback);
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "BattleHUDLibrary.h"
 #include "Battle/Runtime/UnitDefinition.h"
+#include "Battle/Camera/BattleCameraActor.h"
+#include "Battle/Encounter/BattleEncounterDefinition.h"
+#include "Battle/Placement/BattleSlotAnchor.h"
+#include "Battle/Placement/BattleSlotLayoutDefinition.h"
+#include "Battle/Placement/BattleUnitLayoutDefinition.h"
+#include "Battle/View/UnitVisualDefinition.h"
+#include "Camera/CameraComponent.h"
+#include "Engine/Engine.h"
 #include "Equipment/PartyEquipmentState.h"
+#include "PaperFlipbook.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleHUDSelectionTest, "ProjectTAL.P23.AttackSelection",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -836,6 +986,385 @@ bool FBattleTargetingFlowTest::RunTest(const FString& Parameters)
 	HUD->SetHUDFrame(Frame);
 	TestTrue(TEXT("차례 변경 시 행동 메뉴·선택 해제"), HUD->TargetingStage == EStage::ActionMenu && HUD->SelectedAttackId.IsNone());
 	HUD->ShutdownWorldInput();
+
+	// TASK-85: presentation을 붙이면 대상 지정 단계가 적 포커스를 바꾼다.
+	{
+		const auto MakeViewUnit = [](const float Speed)
+		{
+			UUnitDefinition* Unit = NewObject<UUnitDefinition>();
+			Unit->DisplayName = FText::FromString(TEXT("P56 표시 유닛"));
+			Unit->MaxTotalHP = 10;
+			Unit->Speed = Speed;
+			Unit->InitialTargetPartId = TEXT("core");
+			FPartDefinition& Part = Unit->Parts.AddDefaulted_GetRef();
+			Part.PartId = TEXT("core");
+			Part.MaxHP = 10;
+			Part.bCorePart = true;
+			Part.VisualPartIds = {TEXT("core")};
+			Unit->DeathConditions.AddDefaulted_GetRef().Type = EDeathConditionType::TotalHPDepleted;
+			UPaperFlipbook* Flipbook = NewObject<UPaperFlipbook>();
+			{
+				FScopedFlipbookMutator Mutator(Flipbook);
+				Mutator.FramesPerSecond = 10.0f;
+				Mutator.KeyFrames.AddDefaulted_GetRef().FrameRun = 1;
+			}
+			UUnitVisualDefinition* Visual = NewObject<UUnitVisualDefinition>();
+			Visual->UnitDefinition = Unit;
+			FVisualPartDefinition& VisualPart = Visual->Parts.AddDefaulted_GetRef();
+			VisualPart.VisualPartId = TEXT("core");
+			VisualPart.GameplayPartId = TEXT("core");
+			VisualPart.bGameplayPartFocus = true;
+			VisualPart.NormalFlipbook = VisualPart.DisabledFlipbook = VisualPart.DamagedFlipbook = Flipbook;
+			VisualPart.ActionFlipbook = VisualPart.HitFlipbook = VisualPart.DeathFlipbook = Flipbook;
+			return Visual;
+		};
+		UUnitVisualDefinition* AllyVisual = MakeViewUnit(100.0f);
+		UUnitVisualDefinition* EnemyVisual = MakeViewUnit(0.0f);
+		FBattleParticipantInput ViewAlly;
+		ViewAlly.Definition = AllyVisual->UnitDefinition;
+		ViewAlly.PartyEquipmentState = Party;
+		ViewAlly.CharacterId = FGuid::NewGuid();
+		Party->RegisterCharacter(ViewAlly.CharacterId, ViewAlly.Definition);
+		FBattleParticipantInput ViewEnemy;
+		ViewEnemy.Definition = EnemyVisual->UnitDefinition;
+		UBattleRuntime* ViewRuntime = NewObject<UBattleRuntime>();
+		FGuid ViewActor;
+		int32 ViewRound = 0;
+		if (!TestTrue(TEXT("표시 1:2 전투와 아군 차례 시작"), ViewRuntime->StartBattle({ViewAlly}, {ViewEnemy, ViewEnemy}, 85)
+			&& ViewRuntime->BeginCurrentActivation(ViewActor, ViewRound) && ViewRuntime->GetAllies()[0].UnitInstanceId == ViewActor)) return false;
+		TArray<FGuid> ViewEnemies;
+		ViewRuntime->GetUnitInstanceIds(EBattleSide::Enemy, ViewEnemies);
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+		FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+		WorldContext.SetCurrentWorld(World);
+		World->InitializeActorsForPlay(FURL());
+		const auto AddAnchor = [World](const EBattleSide Side, const int32 Index, const FVector& Location)
+		{
+			ABattleSlotAnchor* Anchor = World->SpawnActor<ABattleSlotAnchor>();
+			Anchor->SlotId.Side = Side;
+			Anchor->SlotId.Index = Index;
+			Anchor->SetActorLocation(Location);
+		};
+		AddAnchor(EBattleSide::Ally, 0, FVector(-40.0, 190.0, 0.0));
+		AddAnchor(EBattleSide::Enemy, 0, FVector(-315.0, -190.0, 0.0));
+		AddAnchor(EBattleSide::Enemy, 1, FVector(15.0, -190.0, 0.0));
+		TArray<FBattleUnitViewSpawnRequest> Requests;
+		for (const FGuid& Id : {ViewActor, ViewEnemies[0], ViewEnemies[1]})
+		{
+			FBattleUnitViewSpawnRequest& Request = Requests.AddDefaulted_GetRef();
+			Request.UnitInstanceId = Id;
+			Request.VisualDefinition = Id == ViewActor ? AllyVisual : EnemyVisual;
+			Request.ViewActorClass = ABattleUnitViewActor::StaticClass();
+		}
+		UBattlePresentation* Presentation = NewObject<UBattlePresentation>();
+		FBattlePresentationInitResult InitResult;
+		ABattleCameraActor* Camera = World->SpawnActor<ABattleCameraActor>();
+		Camera->GetCameraComponent()->SetProjectionMode(ECameraProjectionMode::Perspective);
+		Camera->GetCameraComponent()->SetFieldOfView(50.0f);
+		// TASK-86: AttachCamera는 Encounter 하나만 받는다. 수동 지정 Encounter를 만들어 쓴다.
+		UBattleEncounterDefinition* ViewEncounter = NewObject<UBattleEncounterDefinition>();
+		ViewEncounter->StageMap = TSoftObjectPtr<UWorld>(FSoftObjectPath(TEXT("/Engine/Transient.TransientWorld")));
+		ViewEncounter->SlotLayout = NewObject<UBattleSlotLayoutDefinition>();
+		ViewEncounter->UnitLayout = NewObject<UBattleUnitLayoutDefinition>();
+		for (int32 EnemyIndex = 0; EnemyIndex < 2; ++EnemyIndex)
+		{
+			FBattleSlotPosition& Slot = ViewEncounter->SlotLayout->Slots.AddDefaulted_GetRef();
+			Slot.SlotId.Side = EBattleSide::Enemy;
+			Slot.SlotId.Index = EnemyIndex;
+			Slot.Position = FVector(EnemyIndex * 100.0, -200.0, 0.0);
+			FBattleUnitPlacement& Unit = ViewEncounter->UnitLayout->Units.AddDefaulted_GetRef();
+			Unit.SlotId = Slot.SlotId;
+			Unit.RelativeTransform = FTransform::Identity;
+		}
+		ViewEncounter->EnemyVisuals = {EnemyVisual, EnemyVisual};
+		ViewEncounter->OverallCamera.Location = FVector(-800.0, 600.0, 180.0);
+		ViewEncounter->OverallCamera.Rotation = FRotator(-8.0, -90.0, 0.0);
+		ViewEncounter->OverallCamera.Projection = ECameraProjectionMode::Perspective;
+		ViewEncounter->OverallCamera.FOV = 50.0f;
+		ViewEncounter->OverallCamera.OrthoWidth = 1200.0f;
+		for (int32 EnemyIndex = 0; EnemyIndex < 2; ++EnemyIndex)
+		{
+			FBattleCameraState Focus = ViewEncounter->OverallCamera;
+			Focus.Rotation.Yaw += (EnemyIndex + 1) * 10.0f;
+			ViewEncounter->FocusCameras.Add(Focus);
+		}
+		if (TestTrue(TEXT("표시 Presentation·카메라 준비"), Presentation->Initialize(World, ViewRuntime, Requests, InitResult)
+			&& Presentation->AttachCamera(Camera, ViewEncounter)))
+		{
+			UBattleTargetingController* ViewTargeting = NewObject<UBattleTargetingController>();
+			ViewTargeting->Initialize(ViewRuntime);
+			UBattleHUDWidget* ViewHUD = NewObject<UBattleHUDWidget>();
+			ViewHUD->InputRuntime = ViewRuntime;
+			ViewHUD->InputTargeting = ViewTargeting;
+			ViewHUD->InputPresentation = Presentation;
+			Presentation->SetDamageHUD(ViewHUD);
+			FBattleHUDFrame ViewFrame;
+			ViewFrame.CurrentUnitInstanceId = ViewActor;
+			ViewFrame.RoundNumber = ViewRound;
+			ViewFrame.Allies.AddDefaulted_GetRef().UnitInstanceId = ViewActor;
+			for (const FGuid& Id : ViewEnemies)
+			{
+				FBattleHUDUnit& EnemyView = ViewFrame.Enemies.AddDefaulted_GetRef();
+				EnemyView.UnitInstanceId = Id;
+				EnemyView.HP = EnemyView.MaxHP = 10;
+			}
+			ViewFrame.Actions.Add(Frame.Actions[0]);
+			ViewHUD->SetHUDFrame(ViewFrame);
+			TestTrue(TEXT("표시 아군 차례"), Presentation->BeginTurnView(ViewActor) && ViewHUD->bTurnReady);
+
+			// 적 2명: 적 선택 단계는 포커스 없음 → 적 클릭 시 포커스.
+			ViewHUD->BeginTargeting(Skill.SkillId);
+			TestTrue(TEXT("적 선택 단계는 포커스 없음"), ViewHUD->TargetingStage == EStage::EnemySelect && !Presentation->FocusedUnitId.IsValid());
+			FBattleTargetSelection ViewHit;
+			ViewHit.UnitInstanceId = ViewEnemies[1];
+			ViewHit.PartId = TEXT("core");
+			ViewHUD->HandleWorldSelection(ViewHit);
+			TestTrue(TEXT("적 클릭 → 부위 선택·그 적 포커스"), ViewHUD->TargetingStage == EStage::PartSelect
+				&& Presentation->FocusedUnitId == ViewEnemies[1]);
+			// 취소 1: 부위 선택 → 적 선택은 포커스 유지.
+			ViewHUD->CancelTargeting();
+			TestTrue(TEXT("부위 선택 취소 → 적 선택·포커스 유지"), ViewHUD->TargetingStage == EStage::EnemySelect
+				&& Presentation->FocusedUnitId == ViewEnemies[1]);
+			// 취소 2: 행동 메뉴로 가면 해제.
+			ViewHUD->CancelTargeting();
+			TestTrue(TEXT("적 선택 취소 → 행동 메뉴·포커스 해제"), ViewHUD->TargetingStage == EStage::ActionMenu
+				&& !Presentation->FocusedUnitId.IsValid());
+
+			// 적 1명: 공격·스킬을 누르는 즉시 포커스, 취소하면 해제.
+			TestTrue(TEXT("표시 적1 사망"), ViewRuntime->ChangeTotalHP(ViewEnemies[0], -10));
+			ViewFrame.Enemies[0].bDead = true;
+			ViewHUD->SetHUDFrame(ViewFrame);
+			ViewHUD->BeginTargeting(Skill.SkillId);
+			TestTrue(TEXT("적 1명이면 즉시 포커스"), ViewHUD->TargetingStage == EStage::PartSelect
+				&& Presentation->FocusedUnitId == ViewEnemies[1]);
+			ViewHUD->CancelTargeting();
+			TestTrue(TEXT("단일 적 취소 → 행동 메뉴·포커스 해제"), ViewHUD->TargetingStage == EStage::ActionMenu
+				&& !Presentation->FocusedUnitId.IsValid());
+			ViewHUD->ShutdownWorldInput();
+		}
+		Presentation->Shutdown();
+		GEngine->DestroyWorldContext(World);
+		World->DestroyWorld(false);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleHUDLayoutTest, "ProjectTAL.P85.HUDLayout",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FBattleHUDLayoutTest::RunTest(const FString& Parameters)
+{
+	using EStage = UBattleHUDWidget::ETargetingStage;
+	using EKind = UBattleHUDWidget::EMenuButton;
+	UUnitDefinition* Definition = NewObject<UUnitDefinition>();
+	Definition->DisplayName = FText::FromString(TEXT("P85 유닛"));
+	Definition->MaxTotalHP = 10;
+	Definition->Speed = 100.0f;
+	Definition->InitialTargetPartId = TEXT("core");
+	Definition->MaxActionPoints = 4;
+	Definition->InitialActionPoints = 2;
+	FPartDefinition& Part = Definition->Parts.AddDefaulted_GetRef();
+	Part.PartId = TEXT("core");
+	Part.MaxHP = 10;
+	Part.bCorePart = true;
+	Definition->DeathConditions.AddDefaulted_GetRef().Type = EDeathConditionType::TotalHPDepleted;
+	UUnitDefinition* EnemyDefinition = DuplicateObject(Definition, GetTransientPackage());
+	EnemyDefinition->Speed = 0.0f;
+	UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>();
+	FBattleParticipantInput Ally;
+	Ally.Definition = Definition;
+	Ally.PartyEquipmentState = Party;
+	Ally.CharacterId = FGuid::NewGuid();
+	Party->RegisterCharacter(Ally.CharacterId, Definition);
+	FBattleParticipantInput Enemy;
+	Enemy.Definition = EnemyDefinition;
+	UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+	FGuid ActorId;
+	int32 RoundNumber = 0;
+	if (!TestTrue(TEXT("1:2 전투와 아군 차례 시작"), Runtime->StartBattle({Ally}, {Enemy, Enemy}, 85)
+		&& Runtime->BeginCurrentActivation(ActorId, RoundNumber)
+		&& Runtime->GetAllies()[0].UnitInstanceId == ActorId)) return false;
+	TArray<FGuid> EnemyIds;
+	Runtime->GetUnitInstanceIds(EBattleSide::Enemy, EnemyIds);
+	UBattleTargetingController* Targeting = NewObject<UBattleTargetingController>();
+	Targeting->Initialize(Runtime);
+	UBattleHUDWidget* HUD = NewObject<UBattleHUDWidget>();
+	HUD->InputRuntime = Runtime;
+	HUD->InputTargeting = Targeting;
+	const int32 StartAP = Runtime->GetAllies()[0].CurrentActionPoints;
+	if (!TestTrue(TEXT("시작 AP ≥ 1 (비용 1 스킬 사용 가능)"), StartAP >= 1)) return false;
+
+	FBattleHUDFrame Frame;
+	Frame.CurrentUnitInstanceId = ActorId;
+	Frame.RoundNumber = RoundNumber;
+	FBattleHUDUnit& AllyView = Frame.Allies.AddDefaulted_GetRef();
+	AllyView.UnitInstanceId = ActorId;
+	AllyView.Name = FText::FromString(TEXT("P85 아군"));
+	AllyView.HP = 7;
+	AllyView.MaxHP = 10;
+	AllyView.bShowAP = true;
+	AllyView.AP = 3;
+	AllyView.MaxAP = 4;
+	for (const FGuid& Id : EnemyIds)
+	{
+		FBattleHUDUnit& EnemyView = Frame.Enemies.AddDefaulted_GetRef();
+		EnemyView.UnitInstanceId = Id;
+		EnemyView.Name = FText::FromString(TEXT("P85 적"));
+		EnemyView.HP = EnemyView.MaxHP = 10;
+	}
+	FBattleHUDOrderEntry& Order = Frame.Order.AddDefaulted_GetRef();
+	Order.UnitInstanceId = ActorId;
+	Order.Name = FText::FromString(TEXT("P85 순서표시"));
+	const auto AddAction = [&Frame](const EBattleActionType Type, const TCHAR* Id, const TCHAR* Name, const TCHAR* Description,
+		const int32 Cost, const bool bAvailable, const TCHAR* Reason) -> FBattleHUDAction&
+	{
+		FBattleHUDAction& Action = Frame.Actions.AddDefaulted_GetRef();
+		Action.Type = Type;
+		Action.SkillId = Id ? FName(Id) : NAME_None;
+		Action.Name = FText::FromString(Name);
+		Action.Description = FText::FromString(Description);
+		Action.APCost = Cost;
+		Action.bAvailable = bAvailable;
+		Action.Reason = FText::FromString(Reason);
+		return Action;
+	};
+	AddAction(EBattleActionType::BasicAttack, TEXT("p85_attack"), TEXT("기본 공격"), TEXT(""), 0, true, TEXT(""));
+	AddAction(EBattleActionType::Skill, TEXT("p85_skill"), TEXT("베기"), TEXT("부위 하나를 벤다."), 1, true, TEXT(""));
+	AddAction(EBattleActionType::Skill, TEXT("p85_costly"), TEXT("큰 베기"), TEXT("부위 하나를 크게 벤다."), StartAP + 1, false, TEXT("AP 부족"));
+	AddAction(EBattleActionType::Skill, TEXT("p85_nodesc"), TEXT("설명 없음"), TEXT(""), StartAP + 1, false, TEXT("AP 부족"));
+	AddAction(EBattleActionType::Guard, nullptr, TEXT("방어"), TEXT("방어 설명"), 1, true, TEXT(""));
+	AddAction(EBattleActionType::Wait, nullptr, TEXT("대기"), TEXT("대기 설명"), 0, true, TEXT(""));
+	AddAction(EBattleActionType::EndActivation, nullptr, TEXT("차례 종료"), TEXT("종료 설명"), 0, true, TEXT(""));
+	HUD->SetHUDFrame(Frame);
+
+	// 왼쪽: 현재 아군 이름·HP·AP / 오른쪽: 비선택 시 '—' / 행동 순서는 어디에도 없음
+	const FString AllyInfo = HUD->BuildAllyInfo();
+	TestTrue(TEXT("왼쪽 칸 아군 이름·HP·행동력"), AllyInfo.Contains(TEXT("P85 아군")) && AllyInfo.Contains(TEXT("HP 7/10"))
+		&& AllyInfo.Contains(TEXT("행동력 3/4")));
+	TestEqual(TEXT("오른쪽 칸 비선택 시 —"), HUD->BuildTargetInfo(), FString(TEXT("—")));
+	TArray<UBattleHUDWidget::FMenuButton> Buttons = HUD->BuildMenuButtons();
+	bool bOrderShown = AllyInfo.Contains(TEXT("순서표시")) || HUD->BuildGuide().Contains(TEXT("순서표시"));
+	for (const auto& Button : Buttons) bOrderShown |= Button.Label.Contains(TEXT("순서표시"));
+	TestFalse(TEXT("행동 순서 표시 없음"), bOrderShown);
+
+	// 가운데: 버튼 5개 순서와 연결
+	const TArray<FString> Labels = {TEXT("공격"), TEXT("스킬"), TEXT("방어"), TEXT("대기"), TEXT("차례 종료")};
+	if (!TestEqual(TEXT("기본 메뉴 버튼 5개"), Buttons.Num(), 5)) return false;
+	for (int32 Index = 0; Index < Labels.Num(); ++Index)
+	{
+		TestEqual(FString::Printf(TEXT("버튼 %d 이름"), Index), Buttons[Index].Label, Labels[Index]);
+		TestTrue(FString::Printf(TEXT("버튼 %d 활성"), Index), Buttons[Index].bEnabled);
+	}
+	TestTrue(TEXT("공격 = 첫 기본공격"), Buttons[0].Kind == EKind::Attack && Buttons[0].SkillId == TEXT("p85_attack"));
+	TestTrue(TEXT("방어·대기·차례 종료 연결"), Buttons[2].Type == EBattleActionType::Guard
+		&& Buttons[3].Type == EBattleActionType::Wait && Buttons[4].Type == EBattleActionType::EndActivation
+		&& Buttons[4].Kind == EKind::BasicAction);
+	TestEqual(TEXT("차례 종료 툴팁 = 설명"), Buttons[4].ToolTip.ToString(), FString(TEXT("종료 설명")));
+
+	// AP 갱신
+	Frame.Allies[0].AP = 2;
+	HUD->SetHUDFrame(Frame);
+	TestTrue(TEXT("AP 감소가 왼쪽 칸에 반영"), HUD->BuildAllyInfo().Contains(TEXT("행동력 2/4")));
+
+	// 사유 문구: 표시, 대상 지정 시작 시 비움
+	HUD->SetFeedback(FText::FromString(TEXT("AP 부족")));
+	TestEqual(TEXT("사유 문구 표시"), HUD->DisplayedFeedback.ToString(), FString(TEXT("AP 부족")));
+	HUD->PressMenuButton(Buttons[0]);
+	TestTrue(TEXT("공격 → 적 선택 단계"), HUD->TargetingStage == EStage::EnemySelect && HUD->SelectedAttackId == TEXT("p85_attack"));
+	TestTrue(TEXT("대상 지정 시작 시 사유 문구 비움"), HUD->DisplayedFeedback.IsEmpty());
+	HUD->CancelTargeting();
+	TestTrue(TEXT("기본 공격 취소 → 기본 메뉴"), HUD->TargetingStage == EStage::ActionMenu && !HUD->bSkillMenu);
+
+	// 스킬 목록: 회색·툴팁·뒤로
+	HUD->PressMenuButton(HUD->BuildMenuButtons()[1]);
+	TestTrue(TEXT("스킬 → 스킬 목록"), HUD->bSkillMenu);
+	Buttons = HUD->BuildMenuButtons();
+	if (!TestEqual(TEXT("스킬 3개 + 뒤로"), Buttons.Num(), 4)) return false;
+	TestTrue(TEXT("목록은 스킬만(기본공격·방어 제외)"), Buttons[0].SkillId == TEXT("p85_skill") && Buttons[1].SkillId == TEXT("p85_costly")
+		&& Buttons[2].SkillId == TEXT("p85_nodesc") && Buttons[3].Kind == EKind::Back);
+	TestTrue(TEXT("AP 충분 + 비용 1 스킬 활성"), Buttons[0].bEnabled);
+	TestEqual(TEXT("사용 가능 스킬 툴팁 = 설명"), Buttons[0].ToolTip.ToString(), FString(TEXT("부위 하나를 벤다.")));
+	TestFalse(TEXT("AP 부족 스킬 회색"), Buttons[1].bEnabled);
+	TestEqual(TEXT("불가 스킬 툴팁 = 설명 + 사유"), Buttons[1].ToolTip.ToString(), FString(TEXT("부위 하나를 크게 벤다.\nAP 부족")));
+	TestEqual(TEXT("설명이 비면 사유만"), Buttons[2].ToolTip.ToString(), FString(TEXT("AP 부족")));
+	HUD->PressMenuButton(Buttons[1]);
+	TestTrue(TEXT("회색 스킬은 대상 지정 안 함"), HUD->TargetingStage == EStage::ActionMenu && HUD->SelectedAttackId != TEXT("p85_costly"));
+	HUD->PressMenuButton(Buttons[0]);
+	TestTrue(TEXT("스킬 → 적 선택"), HUD->TargetingStage == EStage::EnemySelect && HUD->SelectedAttackId == TEXT("p85_skill"));
+	HUD->CancelTargeting();
+	TestTrue(TEXT("스킬 적 선택 취소 → 스킬 목록, 직전 스킬 표시"), HUD->TargetingStage == EStage::ActionMenu && HUD->bSkillMenu
+		&& HUD->BuildMenuButtons()[0].Label.Contains(TEXT("(선택됨)")));
+	HUD->PressMenuButton(HUD->BuildMenuButtons().Last());
+	TestTrue(TEXT("뒤로 → 기본 메뉴"), !HUD->bSkillMenu && HUD->BuildMenuButtons().Num() == 5);
+
+	// 차례가 바뀌면 기본 메뉴·사유 문구 초기화
+	HUD->PressMenuButton(HUD->BuildMenuButtons()[1]);
+	HUD->SetFeedback(FText::FromString(TEXT("실행할 수 없음")));
+	Frame.CurrentUnitInstanceId = FGuid::NewGuid();
+	HUD->SetHUDFrame(Frame);
+	TestTrue(TEXT("차례 변경 시 기본 메뉴·사유 문구 비움"), !HUD->bSkillMenu && HUD->DisplayedFeedback.IsEmpty());
+
+	// 사유 문구 A안: 성공은 빈 문구, 실패는 사유만. BP 순서(SetHUDFrame 다음 SetFeedback(성공))를 재현해도 노란 줄이 빈다.
+	FActionCommitResult ActionOk;
+	ActionOk.bActivationEnded = true;
+	FActionCommitResult ActionFail;
+	ActionFail.Failure = EBattleActionFailure::InsufficientActionPoints;
+	FSkillExecutionResult SkillOk;
+	SkillOk.bEffectsCalculated = true;
+	SkillOk.DirectResults.AddDefaulted();
+	FSkillExecutionResult SkillFail;
+	SkillFail.Failure = ESkillExecutionFailure::Protected;
+	TestTrue(TEXT("행동 성공 → 빈 문구"), UBattleHUDLibrary::BuildActionFeedback(ActionOk).IsEmpty());
+	TestEqual(TEXT("행동 실패 → 사유만"), UBattleHUDLibrary::BuildActionFeedback(ActionFail).ToString(), FString(TEXT("AP 부족")));
+	TestTrue(TEXT("스킬 성공 → 빈 문구"), UBattleHUDLibrary::BuildSkillFeedback(SkillOk).IsEmpty());
+	TestEqual(TEXT("스킬 실패 → 사유만"), UBattleHUDLibrary::BuildSkillFeedback(SkillFail).ToString(), FString(TEXT("보호됨")));
+	HUD->SetFeedback(FText::FromString(TEXT("AP 부족")));
+	Frame.CurrentUnitInstanceId = FGuid::NewGuid();
+	HUD->SetHUDFrame(Frame);
+	HUD->SetFeedback(UBattleHUDLibrary::BuildActionFeedback(ActionOk));
+	TestTrue(TEXT("BP 순서: 차례 넘긴 뒤 성공 문구를 써도 노란 줄이 빔"), HUD->DisplayedFeedback.IsEmpty());
+	TestEqual(TEXT("현재 아군이 아니면 왼쪽 칸 —"), HUD->BuildAllyInfo(), FString(TEXT("—")));
+	TestFalse(TEXT("아군 차례가 아니면 공격 비활성"), HUD->BuildMenuButtons()[0].bEnabled);
+	HUD->ShutdownWorldInput();
+
+	// 실제 크기(1280×720)로 배치: 하단 막대 칸은 디버그 요약을 켜든 끄든 아래쪽 25%에만 있다.
+	if (!FSlateApplication::IsInitialized() || !FSlateApplication::Get().GetRenderer())
+	{
+		AddError(TEXT("Slate 렌더러가 없어 배치 검사를 실행할 수 없음"));
+		return false;
+	}
+	const TFunction<bool(const TSharedRef<SWidget>&, const FGeometry&, const SWidget*, FGeometry&)> FindGeometry =
+		[&FindGeometry](const TSharedRef<SWidget>& Widget, const FGeometry& Geometry, const SWidget* Target, FGeometry& Out)
+	{
+		if (&Widget.Get() == Target)
+		{
+			Out = Geometry;
+			return true;
+		}
+		FArrangedChildren Children(EVisibility::All);
+		Widget->ArrangeChildren(Geometry, Children);
+		for (int32 Index = 0; Index < Children.Num(); ++Index)
+		{
+			if (FindGeometry(Children[Index].Widget, Children[Index].Geometry, Target, Out)) return true;
+		}
+		return false;
+	};
+	const FVector2D Screen(1280.0, 720.0);
+	for (const bool bDebug : {false, true})
+	{
+		UBattleHUDWidget* LayoutHUD = NewObject<UBattleHUDWidget>();
+		LayoutHUD->bShowDebugSummary = bDebug;
+		const TSharedRef<SWidget> Root = LayoutHUD->BuildLayout(SNew(SBox).HeightOverride(2000.0f));
+		Root->SlatePrepass(1.0f);
+		FGeometry Bar;
+		const TCHAR* Label = bDebug ? TEXT("디버그 요약 켬") : TEXT("디버그 요약 끔");
+		if (!TestTrue(FString::Printf(TEXT("%s: 하단 막대 배치됨"), Label),
+			FindGeometry(Root, FGeometry::MakeRoot(Screen, FSlateLayoutTransform()), LayoutHUD->BottomBar.Get(), Bar))) continue;
+		const float Fraction = UBattleHUDWidget::GetBottomBarHeightFraction();
+		TestEqual(FString::Printf(TEXT("%s: 막대 높이 25%%"), Label), float(Bar.GetAbsoluteSize().Y), float(Screen.Y) * Fraction, 1.0f);
+		TestEqual(FString::Printf(TEXT("%s: 막대 위쪽 = 화면 75%% 지점"), Label), float(Bar.GetAbsolutePosition().Y), float(Screen.Y) * (1.0f - Fraction), 1.0f);
+		TestEqual(FString::Printf(TEXT("%s: 막대 폭 = 화면 폭"), Label), float(Bar.GetAbsoluteSize().X), float(Screen.X), 1.0f);
+	}
 	return true;
 }
 #endif

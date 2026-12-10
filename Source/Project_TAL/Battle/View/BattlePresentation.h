@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Battle/Camera/BattleCameraPreset.h"
 #include "Battle/Runtime/BattleRuntimeTypes.h"
 #include "Battle/Runtime/BattleSessionTypes.h"
 #include "Battle/Targeting/BattleTargetingController.h"
@@ -13,7 +14,6 @@ class ABattleCameraActor;
 class UBattleRuntime;
 class UBattleHUDWidget;
 class UBattleEncounterDefinition;
-class UBattleCameraPreset;
 
 UCLASS(BlueprintType)
 class PROJECT_TAL_API UBattlePresentation : public UObject
@@ -44,25 +44,28 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Battle Presentation")
 	bool GetPartFocusTransform(const FGuid& UnitInstanceId, FName PartId, FTransform& OutWorldTransform) const;
 
+	// Encounter 자산의 OverallCamera를 즉시 적용하고, FocusCameras 배열을 포커스 전환에 쓰려고 캐시한다. Encounter가 없으면 실패한다.
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
-	bool AttachCamera(ABattleCameraActor* InCamera, float AspectRatio, float HUDHeightFraction);
-	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
-	bool AttachCameraPreset(ABattleCameraActor* InCamera, UBattleCameraPreset* Preset, float AspectRatio, float HUDHeightFraction);
-
-	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
-	void FocusSelection(const FBattleTargetSelection& Selection);
+	bool AttachCamera(ABattleCameraActor* InCamera, UBattleEncounterDefinition* InEncounter);
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	void HighlightSelection(const FBattleTargetSelection& Selection);
 
-	// 아군 차례 시작 뒤 호출한다. 카메라를 그 아군의 백뷰로 옮기고, 도착하면 HUD 입력을 연다.
-	// 행동 재생 중이면 재생이 끝난 뒤 이동한다. 아군 Actor는 움직이지 않는다.
+	// 아군 차례 시작 뒤 호출한다. 카메라는 움직이지 않는다. 머리 위 표식을 그 아군으로 옮기고,
+	// 행동 재생이 남아 있지 않으면 포커스를 풀고 HUD 입력을 연다(남아 있으면 재생이 끝날 때 연다).
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	bool BeginTurnView(FGuid AllyUnitInstanceId);
 
-	// 대상 포커스를 풀고 현재 차례 구도로 돌아간다.
+	// 카메라를 그 적의 포커스 구도(Encounter.FocusCameras[Enemy.SlotIndex])로 보간 전환한다.
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
-	void ReturnToTurnView() { RestoreCamera(); }
+	bool FocusEnemy(FGuid EnemyId);
+
+	// 적 포커스를 풀고 전체 구도로 돌아간다.
+	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
+	void ReleaseFocus();
+
+	UFUNCTION(BlueprintPure, Category = "Battle Presentation")
+	FGuid GetFocusedUnitId() const { return FocusedUnitId; }
 
 	// OnlyUnitId가 유효하면 그 적만 검사한다(다른 적에 가려져도 선택 적의 부위를 고를 수 있게).
 	bool TraceEnemyPart(const FVector& Start, const FVector& End, FBattleTargetSelection& OutSelection,
@@ -89,23 +92,23 @@ private:
 	bool bBattleEnded = false;
 	bool bShuttingDown = false;
 	TWeakObjectPtr<ABattleCameraActor> Camera;
-	TWeakObjectPtr<ABattleUnitViewActor> PendingActionView;
-	FDelegateHandle ActionFinishedHandle;
 	FGuid FocusedUnitId;
+	FGuid TurnAllyId;
 	FBattleTargetSelection HighlightedSelection;
+	// 행동 재생(공격자 Action + 같은 행동의 피격 Hit) 대기 목록. 비면 포커스를 풀고 HUD 입력을 연다.
+	TArray<TPair<TWeakObjectPtr<ABattleUnitViewActor>, FDelegateHandle>> PendingPlaybacks;
+	bool bActionPlaying = false;
+	bool bAddingPlayback = false;
+	// 새 행동·종료 때 올린다. 이전 행동의 늦은 재생 종료 알림을 버린다.
 	uint64 FocusRevision = 0;
-	FDelegateHandle CameraMoveHandle;
-	bool bTurnViewPending = false;
-	uint64 TurnRevision = 0;
-	FBox TurnBounds = FBox(ForceInit);
-	FVector TurnAllyFocus = FVector::ZeroVector;
-	// 전투 방향(아군 대열 중심 → 적 대열 중심, 수평). 첫 차례에 한 번 정해 전투 내내 고정한다.
-	FVector BattleForward = FVector::ZeroVector;
-	void ClearActionCameraBinding();
-	void RestoreCamera();
-	void BindCamera(ABattleCameraActor* InCamera);
-	void HandleCameraMoveFinished();
-	void FinishTurnView();
+	// Encounter에서 받아온 포커스 구도 캐시. 적 슬롯 번호별 Camera State(배열 길이 = EnemyVisuals.Num()).
+	TArray<FBattleCameraState> FocusCameras;
+	FBattleCameraState OverallCamera;
+	bool bCameraStatesValid = false;
+	void ClearPendingPlaybacks();
+	void TrackPlayback(ABattleUnitViewActor* View);
+	void RemovePendingView(const ABattleUnitViewActor* View);
+	void FinishPlaybacksIfDone();
 
 	void BindRuntime();
 	void UnbindRuntime();
@@ -123,6 +126,6 @@ private:
 
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FBattlePresentationTest;
-	friend class FBattleTurnBackViewTest;
+	friend class FBattleTargetingFlowTest;
 #endif
 };

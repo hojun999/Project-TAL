@@ -2,6 +2,9 @@
 
 #include "PaperFlipbook.h"
 #include "PaperFlipbookComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "UObject/ConstructorHelpers.h"
 #include "Materials/MaterialInterface.h"
 #include "Battle/Runtime/UnitDefinition.h"
 #include "UnitVisualDefinition.h"
@@ -10,6 +13,9 @@ namespace
 {
 	// RenderLayer 1 차이당 스프라이트 면의 수직(로컬 Y) 방향 간격(cm). 직교 카메라 깊이 정밀도에 충분하고 화면 위치 차이는 거의 없다.
 	constexpr double RenderLayerDepthGap = 1.0;
+	// 머리 위 표식(임시값): 지름 = 그림 가로 폭 × 이 값, 높이 = 그림 위 끝 + 이 값(cm). 엔진 평면 메시는 한 변 100cm다.
+	constexpr double TurnMarkerWidthScale = 0.5;
+	constexpr double TurnMarkerGap = 20.0;
 }
 
 ABattleUnitViewActor::ABattleUnitViewActor()
@@ -17,6 +23,46 @@ ABattleUnitViewActor::ABattleUnitViewActor()
 	PrimaryActorTick.bCanEverTick = false;
 	ViewRoot = CreateDefaultSubobject<USceneComponent>(TEXT("ViewRoot"));
 	SetRootComponent(ViewRoot);
+	TurnMarker = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("TurnMarker"));
+	TurnMarker->SetupAttachment(ViewRoot);
+	TurnMarker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	TurnMarker->SetCastShadow(false);
+	TurnMarker->SetHiddenInGame(true);
+	TurnMarker->SetVisibility(false);
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> PlaneMesh(TEXT("/Engine/BasicShapes/Plane.Plane"));
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> RingMaterial(TEXT("/Game/TAL/Battle/Materials/M_TAL_TurnRing.M_TAL_TurnRing"));
+	if (PlaneMesh.Succeeded()) TurnMarker->SetStaticMesh(PlaneMesh.Object);
+	if (RingMaterial.Succeeded()) TurnMarker->SetMaterial(0, RingMaterial.Object);
+}
+
+void ABattleUnitViewActor::SetTurnMarker(const bool bVisible)
+{
+	TurnMarker->SetHiddenInGame(!bVisible);
+	TurnMarker->SetVisibility(bVisible);
+}
+
+bool ABattleUnitViewActor::IsTurnMarkerVisible() const
+{
+	return TurnMarker->IsVisible() && !TurnMarker->bHiddenInGame;
+}
+
+FBox ABattleUnitViewActor::GetTurnMarkerBounds() const
+{
+	return TurnMarker->GetStaticMesh() ? TurnMarker->Bounds.GetBox() : FBox(ForceInit);
+}
+
+void ABattleUnitViewActor::SetUseBackView(const bool bInUseBackView)
+{
+	if (bUseBackView == bInUseBackView) return;
+	bUseBackView = bInUseBackView;
+	// 재생 중이 아닌 파츠만 정면/백뷰 Flipbook을 바꾼다. 재생 중인 파츠는 끝난 뒤 RestoreVisualPart가 반영한다.
+	if (!Definition) return;
+	for (const FVisualPartDefinition& Part : Definition->Parts)
+	{
+		FVisualPartRuntime& Runtime = RuntimeParts.FindChecked(Part.VisualPartId);
+		if (Runtime.bHidden || ActiveParticipants.Contains(Part.VisualPartId)) continue;
+		Runtime.Component->SetFlipbook(GetStateFlipbook(Part, Runtime.LastState));
+	}
 }
 
 void ABattleUnitViewActor::ClearView()
@@ -83,7 +129,7 @@ bool ABattleUnitViewActor::InitializeView(const FGuid InUnitInstanceId, UUnitVis
 		Runtime.Component->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 		Runtime.Component->SetCollisionResponseToAllChannels(ECR_Ignore);
 		Runtime.Component->SetLooping(true);
-		Runtime.Component->SetFlipbook(Part.NormalFlipbook);
+		Runtime.Component->SetFlipbook(GetStateFlipbook(Part, EPartState::Normal));
 		Runtime.Component->OnFinishedPlaying.AddDynamic(this, &ABattleUnitViewActor::HandleFlipbookFinished);
 		Runtime.Component->RegisterComponent();
 		if (!Runtime.Component->IsRegistered())
@@ -94,6 +140,14 @@ bool ABattleUnitViewActor::InitializeView(const FGuid InUnitInstanceId, UUnitVis
 		Runtime.Component->PlayFromStart();
 	}
 	ApplyPartTransforms();
+	// 머리 위 표식: 그림 위 끝보다 조금 위에 눕힌 작은 고리(후광). 유닛 축척과 무관하게 월드 크기로 맞춘다.
+	FBox SpriteBounds(ForceInit);
+	for (const TPair<FName, FVisualPartRuntime>& Entry : RuntimeParts) SpriteBounds += Entry.Value.Component->Bounds.GetBox();
+	const double Diameter = SpriteBounds.IsValid ? FMath::Max(SpriteBounds.GetSize().X, SpriteBounds.GetSize().Y) * TurnMarkerWidthScale : 0.0;
+	const FVector Center = SpriteBounds.IsValid ? SpriteBounds.GetCenter() : GetActorLocation();
+	const double MarkerZ = (SpriteBounds.IsValid ? SpriteBounds.Max.Z : GetActorLocation().Z) + TurnMarkerGap;
+	TurnMarker->SetWorldLocationAndRotation(FVector(Center.X, Center.Y, MarkerZ), FRotator::ZeroRotator);
+	TurnMarker->SetWorldScale3D(FVector(FMath::Max(Diameter, 1.0) / 100.0, FMath::Max(Diameter, 1.0) / 100.0, 1.0));
 	bInitialized = true;
 	return true;
 }
@@ -161,11 +215,13 @@ FTransform ABattleUnitViewActor::RemovePreviewRenderOffset(const FName VisualPar
 
 UPaperFlipbook* ABattleUnitViewActor::GetStateFlipbook(const FVisualPartDefinition& Part, const EPartState State) const
 {
+	// 아군 백뷰 일지라도 Back*Flipbook이 비어 있으면(이번 업무 기준) 기존 정면 Flipbook을 그대로 쓴다.
+	const auto Pick = [this](UPaperFlipbook* Back, UPaperFlipbook* Front) { return bUseBackView && Back ? Back : Front; };
 	switch (State)
 	{
-	case EPartState::Normal: return Part.NormalFlipbook;
-	case EPartState::Disabled: return Part.DisabledFlipbook;
-	case EPartState::Damaged: return Part.DamagedFlipbook;
+	case EPartState::Normal: return Pick(Part.BackNormalFlipbook, Part.NormalFlipbook);
+	case EPartState::Disabled: return Pick(Part.BackDisabledFlipbook, Part.DisabledFlipbook);
+	case EPartState::Damaged: return Pick(Part.BackDamagedFlipbook, Part.DamagedFlipbook);
 	default: return nullptr;
 	}
 }
@@ -323,8 +379,11 @@ bool ABattleUnitViewActor::RequestPlayback(const EPlayback Playback, const FName
 	{
 		const FVisualPartDefinition& Part = *Definition->FindVisualPart(VisualPartId);
 		FVisualPartRuntime& Runtime = RuntimeParts.FindChecked(VisualPartId);
-		UPaperFlipbook* Flipbook = Playback == EPlayback::Action ? Part.ActionFlipbook
-			: Playback == EPlayback::Hit ? Part.HitFlipbook : Part.DeathFlipbook;
+		// 백뷰 아군은 Back* 재생 Flipbook이 있으면 그걸 쓴다. 비면 정면 Flipbook으로 돌아간다.
+		const auto Pick = [this](UPaperFlipbook* Back, UPaperFlipbook* Front) { return bUseBackView && Back ? Back : Front; };
+		UPaperFlipbook* Flipbook = Playback == EPlayback::Action ? Pick(Part.BackActionFlipbook, Part.ActionFlipbook)
+			: Playback == EPlayback::Hit ? Pick(Part.BackHitFlipbook, Part.HitFlipbook)
+			: Pick(Part.BackDeathFlipbook, Part.DeathFlipbook);
 		Runtime.Component->SetLooping(false);
 		Runtime.Component->SetFlipbook(Flipbook);
 		Runtime.Component->PlayFromStart();

@@ -33,8 +33,9 @@ P는 우선순위(Priority)다. 숫자가 작을수록 핵심이다.
 - ProjectTAL.P55.PartSelectionData
 - ProjectTAL.P55.PartRenderOrder
 - ProjectTAL.P56.TargetingFlow
-- ProjectTAL.P56.TurnBackView
 - ProjectTAL.P56.PointerPartTrace
+- ProjectTAL.P85.HUDLayout
+- ProjectTAL.P85.ManualCameraShots
 
 ### All
 - `ProjectTAL` 으로 시작하는 모든 테스트

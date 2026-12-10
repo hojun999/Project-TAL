@@ -9,6 +9,7 @@
 #include "Battle/UI/BattleHUDWidget.h"
 #include "BattleUnitViewActor.h"
 #include "Engine/Engine.h"
+#include "Misc/ScopeExit.h"
 #include "EngineUtils.h"
 #include "Project_TAL.h"
 #include "UnitVisualDefinition.h"
@@ -213,6 +214,8 @@ bool UBattlePresentation::InitializeInternal(UObject* WorldContextObject, UBattl
 				return FailPresentation(OutResult, EBattlePresentationFailure::InitializeViewFailed,
 					TEXT("view initialization failed"), (*Request)->VisualDefinition);
 			}
+			// 아군은 백뷰(뒷모습)로 표시. Back*Flipbook이 비어 있으면 정면 Flipbook을 그대로 쓴다(이번 업무 기준).
+			View->SetUseBackView(Unit.SlotId.Side == EBattleSide::Ally);
 			for (const FPartRuntime& Part : Unit.Parts)
 			{
 				const bool bApplied = Part.State == EPartState::Severed
@@ -305,148 +308,114 @@ bool UBattlePresentation::GetPartFocusTransform(const FGuid& UnitInstanceId, con
 	return bReady && IsValid(View) && View->GetGameplayPartFocusTransform(PartId, OutWorldTransform);
 }
 
-bool UBattlePresentation::AttachCamera(ABattleCameraActor* InCamera, float AspectRatio, float HUDHeightFraction)
+bool UBattlePresentation::AttachCamera(ABattleCameraActor* InCamera, UBattleEncounterDefinition* InEncounter)
 {
-	if (!bReady || !IsValid(InCamera)) return false;
-	FBox Bounds(ForceInit);
-	for (const auto& Entry : Registry)
+	if (!bReady || !IsValid(InCamera) || !Runtime || !InEncounter) return false;
+	FString Error;
+	if (!InEncounter->ValidateDefinition(Error))
 	{
-		if (ABattleUnitViewActor* View = Entry.Value.Get()) Bounds += VisibleBounds(View);
+		UE_LOG(LogProject_TAL, Error, TEXT("AttachCamera 거부: Encounter 검증 실패: %s"), *Error);
+		return false;
 	}
-	if (!InCamera->InitializeFraming(Bounds, AspectRatio, HUDHeightFraction)) return false;
-	RestoreCamera();
-	BindCamera(InCamera);
-	return true;
-}
-
-bool UBattlePresentation::AttachCameraPreset(ABattleCameraActor* InCamera, UBattleCameraPreset* Preset,
-	float AspectRatio, float HUDHeightFraction)
-{
-	if (!bReady || !IsValid(InCamera) || !Preset) return false;
-	FBox Bounds(ForceInit);
-	for (const auto& Entry : Registry)
-		if (ABattleUnitViewActor* View = Entry.Value.Get()) Bounds += VisibleBounds(View);
-	if (!InCamera->InitializeSavedCamera(Preset->Camera, Bounds, AspectRatio, HUDHeightFraction)) return false;
-	RestoreCamera();
-	BindCamera(InCamera);
-	return true;
-}
-
-void UBattlePresentation::BindCamera(ABattleCameraActor* InCamera)
-{
-	if (ABattleCameraActor* Previous = Camera.Get()) Previous->OnMoveFinished.Remove(CameraMoveHandle);
-	CameraMoveHandle.Reset();
+	OverallCamera = InEncounter->OverallCamera;
+	FocusCameras = InEncounter->FocusCameras;
+	bCameraStatesValid = true;
+	if (!InCamera->ApplyOverall(OverallCamera, 0.0f))
+	{
+		UE_LOG(LogProject_TAL, Error, TEXT("AttachCamera 거부: OverallCamera 적용 실패"));
+		bCameraStatesValid = false;
+		FocusCameras.Reset();
+		return false;
+	}
 	Camera = InCamera;
-	if (InCamera) CameraMoveHandle = InCamera->OnMoveFinished.AddUObject(this, &UBattlePresentation::HandleCameraMoveFinished);
+	FocusedUnitId.Invalidate();
+	return true;
 }
 
 bool UBattlePresentation::BeginTurnView(const FGuid AllyUnitInstanceId)
 {
 	const FBattleUnitRuntime* Ally = Runtime ? Runtime->FindUnitRuntime(AllyUnitInstanceId) : nullptr;
-	ABattleUnitViewActor* AllyView = GetUnitView(AllyUnitInstanceId);
 	if (!bReady || bBattleEnded || bShuttingDown || !Ally || Ally->IsDead() || Ally->SlotId.Side != EBattleSide::Ally
-		|| !IsValid(AllyView)) return false;
-	FTransform AllyFocus;
-	if (!GetUnitFocusTransform(AllyUnitInstanceId, AllyFocus)) return false;
-	if (BattleForward.IsNearlyZero())
+		|| !IsValid(GetUnitView(AllyUnitInstanceId))) return false;
+	TurnAllyId = AllyUnitInstanceId;
+	for (const auto& Entry : Registry)
 	{
-		const auto LivingCenter = [this](const TArray<FBattleUnitRuntime>& Units, FVector& OutCenter)
-		{
-			OutCenter = FVector::ZeroVector;
-			int32 Count = 0;
-			for (const FBattleUnitRuntime& Unit : Units)
-			{
-				FTransform Focus;
-				if (Unit.IsDead() || !GetUnitFocusTransform(Unit.UnitInstanceId, Focus)) continue;
-				OutCenter += Focus.GetLocation();
-				++Count;
-			}
-			if (Count > 0) OutCenter /= Count;
-			return Count > 0;
-		};
-		FVector AllyCenter, EnemyCenter;
-		if (!LivingCenter(Runtime->GetAllies(), AllyCenter) || !LivingCenter(Runtime->GetEnemies(), EnemyCenter)) return false;
-		const FVector Forward = (EnemyCenter - AllyCenter).GetSafeNormal2D();
-		if (Forward.IsNearlyZero()) return false;
-		BattleForward = Forward;
+		if (ABattleUnitViewActor* View = Entry.Value.Get()) View->SetTurnMarker(Entry.Key == AllyUnitInstanceId);
 	}
-	// 직교 카메라 폭 계산용: 현재 아군과 생존 적이 함께 들어오는 범위.
-	FBox Bounds = VisibleBounds(AllyView);
-	bool bHasEnemy = false;
-	for (const FBattleUnitRuntime& Enemy : Runtime->GetEnemies())
-	{
-		ABattleUnitViewActor* View = GetUnitView(Enemy.UnitInstanceId);
-		if (Enemy.IsDead() || !IsValid(View)) continue;
-		Bounds += VisibleBounds(View);
-		bHasEnemy = true;
-	}
-	if (!bHasEnemy || !Bounds.IsValid) return false;
-	TurnBounds = Bounds;
-	TurnAllyFocus = AllyFocus.GetLocation();
-	bTurnViewPending = true;
-	if (UBattleHUDWidget* HUD = DamageHUD.Get()) HUD->SetTurnReady(false);
-	if (!Camera.IsValid())
-	{
-		FinishTurnView();
-		return true;
-	}
-	// 적 행동 재생 중이면 기존 대상 포커스를 유지하고, 재생 종료 시 RestoreCamera가 이 구도로 옮긴다.
-	if (!PendingActionView.IsValid()) RestoreCamera();
+	// 적 행동 재생 중이면 재생 종료 때 FinishPlaybacksIfDone이 포커스를 풀고 입력을 연다.
+	const bool bWaiting = !PendingPlaybacks.IsEmpty();
+	if (!bWaiting) ReleaseFocus();
+	if (UBattleHUDWidget* HUD = DamageHUD.Get()) HUD->SetTurnReady(!bWaiting);
 	return true;
 }
 
-void UBattlePresentation::HandleCameraMoveFinished()
+bool UBattlePresentation::FocusEnemy(const FGuid EnemyId)
 {
-	if (bTurnViewPending && TurnRevision == FocusRevision && !PendingActionView.IsValid()) FinishTurnView();
+	const FBattleUnitRuntime* Enemy = Runtime ? Runtime->FindUnitRuntime(EnemyId) : nullptr;
+	ABattleUnitViewActor* View = GetUnitView(EnemyId);
+	ABattleCameraActor* Active = Camera.Get();
+	if (!bReady || bBattleEnded || bShuttingDown || !Active || !Enemy || Enemy->IsDead()
+		|| Enemy->SlotId.Side != EBattleSide::Enemy || !IsValid(View) || !bCameraStatesValid) return false;
+	if (!FocusCameras.IsValidIndex(Enemy->SlotId.Index))
+	{
+		UE_LOG(LogProject_TAL, Error, TEXT("FocusEnemy 거부: 적 슬롯 %d의 포커스 구도가 없습니다."), Enemy->SlotId.Index);
+		return false;
+	}
+	if (!Active->ApplyFocus(FocusCameras[Enemy->SlotId.Index], Active->FocusSeconds)) return false;
+	FocusedUnitId = EnemyId;
+	return true;
 }
 
-void UBattlePresentation::FinishTurnView()
+void UBattlePresentation::ReleaseFocus()
 {
-	bTurnViewPending = false;
-	if (UBattleHUDWidget* HUD = DamageHUD.Get()) HUD->SetTurnReady(true);
-}
-
-void UBattlePresentation::ClearActionCameraBinding()
-{
-	if (ABattleUnitViewActor* View = PendingActionView.Get()) View->OnPlaybackFinished.Remove(ActionFinishedHandle);
-	PendingActionView.Reset();
-	ActionFinishedHandle.Reset();
-}
-
-void UBattlePresentation::RestoreCamera()
-{
-	++FocusRevision;
-	ClearActionCameraBinding();
 	FocusedUnitId.Invalidate();
-	if (!Camera.IsValid())
-	{
-		if (bTurnViewPending) FinishTurnView();
-		return;
-	}
-	if (!bTurnViewPending)
-	{
-		Camera->ReturnToDefault();
-		return;
-	}
-	TurnRevision = FocusRevision;
-	Camera->SetTurnView(TurnAllyFocus, BattleForward, TurnBounds, Camera->TurnSeconds);
+	ABattleCameraActor* Active = Camera.Get();
+	if (!Active) return;
+	if (bCameraStatesValid) Active->ApplyOverall(OverallCamera, Active->ReturnSeconds);
+	else Active->ReturnToDefault();
 }
 
-void UBattlePresentation::FocusSelection(const FBattleTargetSelection& Selection)
+void UBattlePresentation::ClearPendingPlaybacks()
 {
 	++FocusRevision;
-	ClearActionCameraBinding();
-	FocusedUnitId = Selection.UnitInstanceId;
-	FTransform UnitFocus, PartFocus;
-	ABattleUnitViewActor* View = GetUnitView(Selection.UnitInstanceId);
-	if (!Camera.IsValid()) return;
-	if (bBattleEnded || !IsValid(View) || !GetUnitFocusTransform(Selection.UnitInstanceId, UnitFocus))
+	for (const TPair<TWeakObjectPtr<ABattleUnitViewActor>, FDelegateHandle>& Entry : PendingPlaybacks)
 	{
-		RestoreCamera();
-		return;
+		if (ABattleUnitViewActor* View = Entry.Key.Get()) View->OnPlaybackFinished.Remove(Entry.Value);
 	}
-	if (!GetPartFocusTransform(Selection.UnitInstanceId, Selection.PartId, PartFocus)) PartFocus = UnitFocus;
-	Camera->Focus(UnitFocus.GetLocation(), PartFocus.GetLocation(), VisibleBounds(View));
+	PendingPlaybacks.Reset();
+	bActionPlaying = false;
+}
+
+void UBattlePresentation::TrackPlayback(ABattleUnitViewActor* View)
+{
+	const uint64 Revision = FocusRevision;
+	const TWeakObjectPtr<ABattleUnitViewActor> WeakView = View;
+	const FDelegateHandle Handle = View->OnPlaybackFinished.AddWeakLambda(this, [this, Revision, WeakView](bool)
+	{
+		if (Revision != FocusRevision) return;
+		RemovePendingView(WeakView.Get());
+	});
+	PendingPlaybacks.Emplace(View, Handle);
+}
+
+void UBattlePresentation::RemovePendingView(const ABattleUnitViewActor* View)
+{
+	const int32 Removed = PendingPlaybacks.RemoveAll([View](const TPair<TWeakObjectPtr<ABattleUnitViewActor>, FDelegateHandle>& Entry)
+	{
+		if (Entry.Key.Get() != View && Entry.Key.IsValid()) return false;
+		if (ABattleUnitViewActor* Owner = Entry.Key.Get()) Owner->OnPlaybackFinished.Remove(Entry.Value);
+		return true;
+	});
+	if (Removed > 0) FinishPlaybacksIfDone();
+}
+
+void UBattlePresentation::FinishPlaybacksIfDone()
+{
+	if (bAddingPlayback || !bActionPlaying || !PendingPlaybacks.IsEmpty()) return;
+	bActionPlaying = false;
+	// 행동 시작 직전에 ReleaseFocus()가 이미 전체 구도로 돌려 놨으므로, 끝난 뒤에는 그대로 둔다.
+	FocusedUnitId.Invalidate();
+	if (UBattleHUDWidget* HUD = DamageHUD.Get()) HUD->SetTurnReady(true);
 }
 
 bool UBattlePresentation::TraceEnemyPart(const FVector& Start, const FVector& End,
@@ -492,22 +461,16 @@ void UBattlePresentation::HighlightSelection(const FBattleTargetSelection& Selec
 void UBattlePresentation::HandleActionPrepared(const FGuid UnitInstanceId, const FGuid TargetUnitInstanceId,
 	const FName TargetPartId)
 {
-	FBattleTargetSelection Selection;
-	Selection.UnitInstanceId = TargetUnitInstanceId;
-	Selection.PartId = TargetPartId;
-	FocusSelection(Selection);
+	// 아군·적 모두 행동 재생을 시작하기 직전에 포커스를 풀어 전체 구도에서 재생한다. 끝날 때까지 HUD 입력을 막는다.
+	ClearPendingPlaybacks();
+	ReleaseFocus();
+	if (UBattleHUDWidget* HUD = DamageHUD.Get()) HUD->SetTurnReady(false);
+	bActionPlaying = true;
 	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
-	if (!IsValid(View) || !View->PlayAction())
-	{
-		RestoreCamera();
-		return;
-	}
-	const uint64 Revision = FocusRevision;
-	PendingActionView = View;
-	ActionFinishedHandle = View->OnPlaybackFinished.AddWeakLambda(this, [this, Revision](bool)
-	{
-		if (Revision == FocusRevision) RestoreCamera();
-	});
+	bAddingPlayback = true;
+	if (IsValid(View) && View->PlayAction()) TrackPlayback(View);
+	bAddingPlayback = false;
+	FinishPlaybacksIfDone();
 }
 
 void UBattlePresentation::SetDamageHUD(UBattleHUDWidget* InHUD)
@@ -534,10 +497,14 @@ void UBattlePresentation::HandleDamageReported(const FGuid UnitInstanceId, const
 
 void UBattlePresentation::HandleUnitHit(const FGuid UnitInstanceId, const FName PartId)
 {
-	if (ABattleUnitViewActor* View = GetUnitView(UnitInstanceId))
-	{
-		View->PlayHit(PartId);
-	}
+	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
+	if (!View) return;
+	// 같은 View의 이전 재생이 이 Hit로 교체되며 대기 목록이 잠깐 비어도 끝난 것으로 치지 않는다.
+	bAddingPlayback = true;
+	const bool bPlayed = View->PlayHit(PartId);
+	if (bPlayed && bActionPlaying) TrackPlayback(View);
+	bAddingPlayback = false;
+	FinishPlaybacksIfDone();
 }
 
 void UBattlePresentation::HandlePartStateChanged(const FGuid UnitInstanceId, const FName PartId,
@@ -560,7 +527,14 @@ void UBattlePresentation::HandleUnitDied(const FGuid UnitInstanceId)
 		return;
 	}
 	PendingDeaths.Add(UnitInstanceId, FDelegateHandle());
-	const bool bAccepted = View->PlayDeath();
+	// 사망 재생이 같은 View의 피격 재생을 교체하며 대기 목록이 잠깐 비어도 끝난 것으로 치지 않고, 사망 재생이 끝날 때까지 기다린다.
+	bool bAccepted;
+	{
+		TGuardValue<bool> Adding(bAddingPlayback, true);
+		bAccepted = View->PlayDeath();
+		if (bAccepted && bActionPlaying && IsValid(View)) TrackPlayback(View);
+	}
+	ON_SCOPE_EXIT { FinishPlaybacksIfDone(); };
 	const TWeakObjectPtr<ABattleUnitViewActor>* CurrentView = Registry.Find(UnitInstanceId);
 	if (bShuttingDown || !CurrentView || CurrentView->Get() != View || !IsValid(View))
 	{
@@ -586,7 +560,8 @@ void UBattlePresentation::HandleUnitDied(const FGuid UnitInstanceId)
 void UBattlePresentation::HandleBattleEnded(const EBattleResult Result)
 {
 	HighlightSelection(FBattleTargetSelection());
-	RestoreCamera();
+	ClearPendingPlaybacks();
+	ReleaseFocus();
 	bBattleEnded = true;
 	if (PendingDeaths.IsEmpty())
 	{
@@ -611,7 +586,8 @@ void UBattlePresentation::CleanupView(const FGuid UnitInstanceId)
 {
 	if (HighlightedSelection.UnitInstanceId == UnitInstanceId) HighlightSelection(FBattleTargetSelection());
 	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
-	if (FocusedUnitId == UnitInstanceId || (View && PendingActionView.Get() == View)) RestoreCamera();
+	if (FocusedUnitId == UnitInstanceId) ReleaseFocus();
+	if (View) RemovePendingView(View);
 	if (FDelegateHandle* Handle = PendingDeaths.Find(UnitInstanceId); View && Handle && Handle->IsValid())
 	{
 		View->OnPlaybackFinished.Remove(*Handle);
@@ -637,7 +613,8 @@ void UBattlePresentation::HandleViewDestroyed(AActor* DestroyedActor)
 	ABattleUnitViewActor* View = Cast<ABattleUnitViewActor>(DestroyedActor);
 	const FGuid UnitInstanceId = View ? View->GetUnitInstanceId() : FGuid();
 	if (HighlightedSelection.UnitInstanceId == UnitInstanceId) HighlightedSelection = FBattleTargetSelection();
-	if (FocusedUnitId == UnitInstanceId || (View && PendingActionView.Get() == View)) RestoreCamera();
+	if (FocusedUnitId == UnitInstanceId) ReleaseFocus();
+	if (View) RemovePendingView(View);
 	const TWeakObjectPtr<ABattleUnitViewActor>* Registered = Registry.Find(UnitInstanceId);
 	if (Registered && Registered->Get() == View)
 	{
@@ -658,9 +635,10 @@ void UBattlePresentation::Shutdown()
 	}
 	bShuttingDown = true;
 	HighlightSelection(FBattleTargetSelection());
-	bTurnViewPending = false;
-	RestoreCamera();
-	BindCamera(nullptr);
+	ClearPendingPlaybacks();
+	ReleaseFocus();
+	Camera.Reset();
+	TurnAllyId.Invalidate();
 	bReady = false;
 	UnbindRuntime();
 	DamageHUD.Reset();
@@ -687,7 +665,11 @@ void UBattlePresentation::Shutdown()
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Battle/Encounter/BattleEncounterDefinition.h"
+#include "Battle/Placement/BattleSlotLayoutDefinition.h"
+#include "Battle/Placement/BattleUnitLayoutDefinition.h"
 #include "Battle/Skills/SkillDefinition.h"
+#include "Camera/CameraComponent.h"
 #include "Equipment/PartyEquipmentState.h"
 #include "Misc/AutomationTest.h"
 #include "PaperFlipbook.h"
@@ -761,6 +743,43 @@ namespace
 		Anchor->SlotId.Index = Index;
 		Anchor->SetActorLocation(FVector(Index * 100.0, Side == EBattleSide::Ally ? 0.0 : 500.0, 0.0));
 		return Anchor;
+	}
+
+	// 수동 카메라 기준 Encounter(StageMap 참조만 있고 적 수에 맞는 FocusCameras를 가진다). AttachCamera의 ValidateDefinition만 통과하면 된다.
+	UBattleEncounterDefinition* BuildCameraOnlyEncounter(const int32 EnemyCount, const TArray<UUnitVisualDefinition*>& EnemyVisuals)
+	{
+		UBattleEncounterDefinition* Encounter = NewObject<UBattleEncounterDefinition>();
+		Encounter->StageMap = TSoftObjectPtr<UWorld>(FSoftObjectPath(TEXT("/Engine/Transient.TransientWorld")));
+		Encounter->SlotLayout = NewObject<UBattleSlotLayoutDefinition>();
+		Encounter->UnitLayout = NewObject<UBattleUnitLayoutDefinition>();
+		for (int32 Index = 0; Index < EnemyCount; ++Index)
+		{
+			FBattleSlotPosition& Slot = Encounter->SlotLayout->Slots.AddDefaulted_GetRef();
+			Slot.SlotId.Side = EBattleSide::Enemy;
+			Slot.SlotId.Index = Index;
+			Slot.Position = FVector(Index * 100.0, -200.0, 0.0);
+			FBattleUnitPlacement& Unit = Encounter->UnitLayout->Units.AddDefaulted_GetRef();
+			Unit.SlotId = Slot.SlotId;
+			Unit.RelativeTransform = FTransform::Identity;
+		}
+		for (UUnitVisualDefinition* Visual : EnemyVisuals) Encounter->EnemyVisuals.Add(Visual);
+		FBattleCameraState Overall;
+		Overall.Location = FVector(-800.0, 600.0, 180.0);
+		Overall.Rotation = FRotator(-8.0, -90.0, 0.0);
+		Overall.Projection = ECameraProjectionMode::Perspective;
+		Overall.FOV = 50.0f;
+		Overall.OrthoWidth = 1200.0f;
+		Encounter->OverallCamera = Overall;
+		for (int32 Index = 0; Index < EnemyCount; ++Index)
+		{
+			FBattleCameraState Focus = Overall;
+			// 포커스별로 눈에 띄는 차이를 둬 전환을 검증한다. yaw/pitch/위치 세 축이 모두 바뀌어야 전환 자체는 확인할 수 있다.
+			Focus.Rotation.Yaw += static_cast<float>((Index + 1) * 10);
+			Focus.Rotation.Pitch -= static_cast<float>((Index + 1) * 2);
+			Focus.Location.X += static_cast<float>((Index + 1) * 50);
+			Encounter->FocusCameras.Add(Focus);
+		}
+		return Encounter;
 	}
 }
 
@@ -937,6 +956,119 @@ bool FBattlePresentationTest::RunTest(const FString& Parameters)
 	Presentation->Shutdown();
 	GEngine->DestroyWorldContext(World);
 	World->DestroyWorld(false);
+
+	// TASK-86 수동 카메라: 공격 시작 직전(HandleActionPrepared)에 무조건 ReleaseFocus 하고 전체 구도에서 재생한다.
+	// 공격·피격 재생이 모두 끝날 때까지 HUD 입력을 막고, 끝난 뒤에도 전체 구도를 유지한다.
+	{
+		UBattleRuntime* ViewRuntime = NewObject<UBattleRuntime>();
+		if (!TestTrue(TEXT("수동 카메라 2:2 Runtime 시작"), ViewRuntime->StartBattle({AllyOne, AllyTwo}, {EnemyOne, EnemyTwo}, 85))) return false;
+		TArray<FGuid> Allies, Enemies;
+		ViewRuntime->GetUnitInstanceIds(EBattleSide::Ally, Allies);
+		ViewRuntime->GetUnitInstanceIds(EBattleSide::Enemy, Enemies);
+		UWorld* ViewWorld = UWorld::CreateWorld(EWorldType::Game, false);
+		FWorldContext& ViewContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+		ViewContext.SetCurrentWorld(ViewWorld);
+		ViewWorld->InitializeActorsForPlay(FURL());
+		for (const EBattleSide Side : {EBattleSide::Ally, EBattleSide::Enemy})
+		{
+			AddPresentationAnchor(ViewWorld, Side, 0);
+			AddPresentationAnchor(ViewWorld, Side, 1);
+		}
+		UBattlePresentation* View = NewObject<UBattlePresentation>();
+		FBattlePresentationInitResult ViewResult;
+		ABattleCameraActor* ViewCamera = ViewWorld->SpawnActor<ABattleCameraActor>();
+		ViewCamera->GetCameraComponent()->SetProjectionMode(ECameraProjectionMode::Perspective);
+		ViewCamera->GetCameraComponent()->SetFieldOfView(50.0f);
+		UBattleEncounterDefinition* ViewEncounter = BuildCameraOnlyEncounter(2, {TotalDeathVisual, TotalDeathVisual});
+		const bool bViewReady = View->Initialize(ViewWorld, ViewRuntime, {MakeSpawnRequest(Allies[0], AllyVisual),
+			MakeSpawnRequest(Allies[1], AllyVisual), MakeSpawnRequest(Enemies[0], TotalDeathVisual), MakeSpawnRequest(Enemies[1], TotalDeathVisual)},
+			ViewResult) && View->AttachCamera(ViewCamera, ViewEncounter);
+		if (TestTrue(TEXT("수동 카메라 Presentation·Encounter 준비"), bViewReady))
+		{
+			UBattleHUDWidget* ViewHUD = NewObject<UBattleHUDWidget>();
+			View->SetDamageHUD(ViewHUD);
+			TMap<FGuid, FTransform> Transforms;
+			TMap<FGuid, FBattleSlotId> Slots;
+			for (const FGuid& Id : {Allies[0], Allies[1], Enemies[0], Enemies[1]})
+			{
+				Transforms.Add(Id, View->GetUnitView(Id)->GetActorTransform());
+				ViewRuntime->GetSlotId(Id, Slots.Add(Id));
+			}
+			const FVector OverallLocation = ViewEncounter->OverallCamera.Location;
+			const FRotator OverallRotation = ViewEncounter->OverallCamera.Rotation;
+			TestTrue(TEXT("AttachCamera가 전체 구도 즉시 적용"),
+				ViewCamera->GetActorLocation().Equals(OverallLocation, 0.01) && ViewCamera->GetActorRotation().Equals(OverallRotation, 0.001f));
+			TestTrue(TEXT("아군 차례 시작"), View->BeginTurnView(Allies[0]) && ViewHUD->bTurnReady);
+
+			// 포커스: FocusCameras[0]로 이동.
+			TestTrue(TEXT("적 포커스"), View->FocusEnemy(Enemies[0]));
+			ViewCamera->Tick(1.0f);
+			TestTrue(TEXT("포커스 위치는 FocusCameras[0]"),
+				ViewCamera->GetActorLocation().Equals(ViewEncounter->FocusCameras[0].Location, 0.01)
+				&& ViewCamera->GetActorRotation().Equals(ViewEncounter->FocusCameras[0].Rotation, 0.001f));
+
+			// 아군 행동: HandleActionPrepared 즉시 포커스 해제 → 전체 구도로 복귀 중.
+			View->HandleActionPrepared(Allies[0], Enemies[0], TEXT("core"));
+			View->HandleUnitHit(Enemies[0], TEXT("core"));
+			TestFalse(TEXT("아군 행동 시작 즉시 포커스 해제"), View->FocusedUnitId.IsValid());
+			ViewCamera->Tick(1.0f);
+			TestTrue(TEXT("재생 중 카메라는 전체 구도"),
+				ViewCamera->GetActorLocation().Equals(OverallLocation, 0.01) && ViewCamera->GetActorRotation().Equals(OverallRotation, 0.001f));
+			TestTrue(TEXT("아군 행동 재생 중 입력 대기·대기 2개(공격·피격)"), !ViewHUD->bTurnReady && View->PendingPlaybacks.Num() == 2);
+			View->GetUnitView(Allies[0])->OnPlaybackFinished.Broadcast(true);
+			TestTrue(TEXT("공격만 끝나면 입력 대기 유지"), !ViewHUD->bTurnReady);
+			View->GetUnitView(Enemies[0])->OnPlaybackFinished.Broadcast(true);
+			TestTrue(TEXT("모두 끝나면 입력 열림·전체 유지"), !View->FocusedUnitId.IsValid() && ViewHUD->bTurnReady);
+			ViewCamera->Tick(1.0f);
+			TestTrue(TEXT("재생 끝난 뒤 전체 구도 유지"),
+				ViewCamera->GetActorLocation().Equals(OverallLocation, 0.01) && ViewCamera->GetActorRotation().Equals(OverallRotation, 0.001f));
+
+			// 적 행동: 포커스 없음, 다음 차례를 시작해도 재생이 끝날 때까지 입력 대기.
+			View->HandleActionPrepared(Enemies[1], Allies[1], TEXT("core"));
+			View->HandleUnitHit(Allies[1], TEXT("core"));
+			ViewCamera->Tick(1.0f);
+			TestTrue(TEXT("적 행동도 포커스 없음·전체 구도"), !View->FocusedUnitId.IsValid()
+				&& ViewCamera->GetActorRotation().Equals(OverallRotation, 0.01f) && ViewCamera->GetActorLocation().Equals(OverallLocation, 0.01));
+			TestFalse(TEXT("적 행동 재생 중 입력 대기"), ViewHUD->bTurnReady);
+			TestTrue(TEXT("재생 중 다음 아군 차례 시작"), View->BeginTurnView(Allies[0]));
+			TestFalse(TEXT("재생 중에는 차례가 바뀌어도 입력 대기"), ViewHUD->bTurnReady);
+			View->GetUnitView(Enemies[1])->OnPlaybackFinished.Broadcast(true);
+			TestFalse(TEXT("피격 재생이 남으면 입력 대기"), ViewHUD->bTurnReady);
+			View->GetUnitView(Allies[1])->OnPlaybackFinished.Broadcast(true);
+			TestTrue(TEXT("적 행동 재생이 모두 끝나면 입력 열림"), ViewHUD->bTurnReady);
+			View->GetUnitView(Enemies[1])->OnPlaybackFinished.Broadcast(true);
+			TestTrue(TEXT("늦은 알림은 무시"), ViewHUD->bTurnReady && View->PendingPlaybacks.IsEmpty());
+			TestTrue(TEXT("전 과정 카메라 위치 불변"), ViewCamera->GetActorLocation().Equals(OverallLocation, 0.01));
+			for (const TPair<FGuid, FTransform>& Pair : Transforms)
+			{
+				FBattleSlotId Slot;
+				TestTrue(TEXT("유닛 Transform 불변"), View->GetUnitView(Pair.Key)->GetActorTransform().Equals(Pair.Value));
+				TestTrue(TEXT("유닛 SlotId 불변"), ViewRuntime->GetSlotId(Pair.Key, Slot) && Slot == Slots[Pair.Key]);
+			}
+
+			// 사망 재생이 피격 재생을 교체해도 사망 재생이 끝날 때까지 입력 대기(포커스는 이미 HandleActionPrepared에서 해제됨).
+			View->GetUnitView(Allies[0])->FinishPlayback(true);
+			View->GetUnitView(Enemies[0])->FinishPlayback(true);
+			View->HandleActionPrepared(Allies[0], Enemies[0], TEXT("core"));
+			View->HandleUnitHit(Enemies[0], TEXT("core"));
+			View->GetUnitView(Allies[0])->FinishPlayback(true);
+			TestTrue(TEXT("사망 경우: 피격 재생 대기"), !ViewHUD->bTurnReady && View->PendingPlaybacks.Num() == 1);
+			View->HandleUnitDied(Enemies[0]);
+			TestTrue(TEXT("사망 재생이 피격을 교체해도 입력 대기 유지"), !ViewHUD->bTurnReady && View->PendingPlaybacks.Num() == 1);
+			View->GetUnitView(Enemies[0])->FinishPlayback(true);
+			TestTrue(TEXT("사망 재생이 끝나면 입력 열림"), !View->FocusedUnitId.IsValid() && ViewHUD->bTurnReady
+				&& View->PendingPlaybacks.IsEmpty());
+
+			// 포커스 수 불일치 Encounter는 ValidateDefinition 실패로 AttachCamera 거부.
+			UBattleEncounterDefinition* BadEncounter = BuildCameraOnlyEncounter(2, {TotalDeathVisual, TotalDeathVisual});
+			BadEncounter->FocusCameras.Pop();
+			AddExpectedError(TEXT("FocusCameras"), EAutomationExpectedErrorFlags::Contains, 1);
+			TestFalse(TEXT("포커스 수 불일치는 AttachCamera 거부"), View->AttachCamera(ViewCamera, BadEncounter));
+		}
+		View->Shutdown();
+		GEngine->DestroyWorldContext(ViewWorld);
+		ViewWorld->DestroyWorld(false);
+	}
 	return true;
 }
 
