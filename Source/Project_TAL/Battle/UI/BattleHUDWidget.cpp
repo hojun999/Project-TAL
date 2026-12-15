@@ -28,6 +28,8 @@
 #include "GameFramework/PlayerController.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Layout/WidgetPath.h"
+#include "HAL/IConsoleManager.h"
+#include "UObject/UObjectIterator.h"
 
 namespace
 {
@@ -99,6 +101,12 @@ TSharedRef<SWidget> UBattleHUDWidget::BuildLayout(const TSharedRef<SWidget>& Deb
 	SAssignNew(GuideText, STextBlock).Font(LineFont).AutoWrapText(true);
 	SAssignNew(FeedbackLine, STextBlock).Font(LineFont).ColorAndOpacity(FLinearColor(1.0f, 0.75f, 0.3f)).AutoWrapText(true);
 	SAssignNew(ButtonRow, SWrapBox).UseAllottedSize(true);
+	SAssignNew(AnnounceText, STextBlock)
+		.Font(FCoreStyle::GetDefaultFontStyle("Bold", 22))
+		.ColorAndOpacity(FSlateColor(FLinearColor::White))
+		.ShadowOffset(FVector2D(1.0, 1.0))
+		.ShadowColorAndOpacity(FLinearColor::Black)
+		.Visibility(EVisibility::Collapsed);
 	RefreshDisplay();
 	const float BarHeight = GetBottomBarHeightFraction();
 	// 위 칸은 항상 빈 자리로 둔다. 접으면(Collapsed) 하단 막대가 화면 전체를 차지한다.
@@ -106,7 +114,15 @@ TSharedRef<SWidget> UBattleHUDWidget::BuildLayout(const TSharedRef<SWidget>& Deb
 		+ SOverlay::Slot()
 		[
 			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().FillHeight(1.0f - BarHeight)[SNew(SSpacer).Visibility(EVisibility::HitTestInvisible)]
+			+ SVerticalBox::Slot().FillHeight(1.0f - BarHeight)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().FillHeight(1.0f)[SNew(SSpacer).Visibility(EVisibility::HitTestInvisible)]
+				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0.0f, 0.0f, 0.0f, 8.0f)
+				[
+					AnnounceText.ToSharedRef()
+				]
+			]
 			+ SVerticalBox::Slot().FillHeight(BarHeight)
 			[
 				SAssignNew(BottomBar, SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
@@ -158,6 +174,30 @@ void UBattleHUDWidget::ReleaseSlateResources(bool bReleaseChildren)
 	AllyInfoText.Reset();
 	PartInfoText.Reset();
 	TargetInfoText.Reset();
+	AnnounceText.Reset();
+}
+
+void UBattleHUDWidget::ShowAnnounce(FText Message, float Seconds)
+{
+	// Slate 위젯이 아직 없어도 수명은 설정한다. 수명이 양수면 Tick 시작·Clear에서 실제 표시를 정리한다.
+	const float UseSeconds = (Seconds < 0.0f) ? AnnounceSeconds : Seconds;
+	AnnounceLifetime = FMath::Max(0.01f, UseSeconds);
+	if (AnnounceText.IsValid())
+	{
+		AnnounceText->SetText(Message);
+		// 표시하되 입력은 가리지 않는다.
+		AnnounceText->SetVisibility(EVisibility::HitTestInvisible);
+	}
+}
+
+void UBattleHUDWidget::ClearAnnounce()
+{
+	AnnounceLifetime = 0.0f;
+	if (AnnounceText.IsValid())
+	{
+		AnnounceText->SetText(FText::GetEmpty());
+		AnnounceText->SetVisibility(EVisibility::Collapsed);
+	}
 }
 
 bool UBattleHUDWidget::IsBlockedByActor(const FBattleHUDAction& Action) const
@@ -396,6 +436,7 @@ void UBattleHUDWidget::NativeDestruct()
 {
 	ShutdownWorldInput();
 	DamageNumbers.Reset();
+	AnnounceLifetime = 0.0f;
 	Super::NativeDestruct();
 }
 
@@ -494,6 +535,11 @@ void UBattleHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
 	Super::NativeTick(MyGeometry, InDeltaTime);
 	for (FDamageNumber& Number : DamageNumbers) Number.Age += InDeltaTime;
 	DamageNumbers.RemoveAll([this](const FDamageNumber& Number) { return Number.Age >= DamageLifetime; });
+	if (AnnounceLifetime > 0.0f)
+	{
+		AnnounceLifetime -= InDeltaTime;
+		if (AnnounceLifetime <= 0.0f) ClearAnnounce();
+	}
 	// 마우스 호버에는 반응하지 않고, 부위 선택 단계의 현재 선택만 강조한다.
 	if (InputPresentation && InputTargeting)
 	{
@@ -1367,4 +1413,62 @@ bool FBattleHUDLayoutTest::RunTest(const FString& Parameters)
 	}
 	return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleAnnounceLifetimeTest, "ProjectTAL.P83.BattleAnnounce.Lifetime",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FBattleAnnounceLifetimeTest::RunTest(const FString& Parameters)
+{
+	UBattleHUDWidget* HUD = NewObject<UBattleHUDWidget>();
+	// Rebuild 없이 수명 상태만 검증한다(Slate 포인터는 선택적).
+	TestEqual(TEXT("초기 수명 0"), HUD->GetAnnounceLifetime(), 0.0f);
+
+	HUD->ShowAnnounce(FText::FromString(TEXT("TEST1")), 1.0f);
+	TestEqual(TEXT("ShowAnnounce로 수명 설정"), HUD->GetAnnounceLifetime(), 1.0f);
+
+	// 두 번째 호출이 수명을 덮어쓴다.
+	HUD->ShowAnnounce(FText::FromString(TEXT("TEST2")), 3.0f);
+	TestEqual(TEXT("두 번째 호출이 수명을 덮어씀"), HUD->GetAnnounceLifetime(), 3.0f);
+
+	// Seconds<0이면 AnnounceSeconds를 쓴다.
+	HUD->AnnounceSeconds = 2.5f;
+	HUD->ShowAnnounce(FText::FromString(TEXT("TEST3")), -1.0f);
+	TestEqual(TEXT("음수 Seconds는 기본값(AnnounceSeconds) 사용"), HUD->GetAnnounceLifetime(), 2.5f);
+
+	// 수명 하한(0.01) 적용.
+	HUD->ShowAnnounce(FText::FromString(TEXT("TEST4")), 0.0f);
+	TestEqual(TEXT("0초 호출은 0.01초로 보정"), HUD->GetAnnounceLifetime(), 0.01f);
+
+	HUD->ClearAnnounce();
+	TestEqual(TEXT("ClearAnnounce로 수명 0"), HUD->GetAnnounceLifetime(), 0.0f);
+	return true;
+}
+#endif
+
+#if WITH_EDITOR || !UE_BUILD_SHIPPING
+// 월드의 뷰포트에 올라간 모든 BattleHUDWidget에 어나운스를 보낸다. 디버그 전용 콘솔 명령.
+// 사용법: TAL.BattleAnnounce "message" [seconds]
+static FAutoConsoleCommandWithWorldAndArgs GTalBattleAnnounceCommand(
+	TEXT("TAL.BattleAnnounce"),
+	TEXT("Shows a battle announce text on all active BattleHUDWidgets. Usage: TAL.BattleAnnounce \"message\" [seconds]"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(
+		[](const TArray<FString>& Args, UWorld* World)
+		{
+			if (!World || Args.Num() == 0) return;
+			const FString Message = Args[0];
+			float Seconds = -1.0f;
+			if (Args.Num() >= 2) LexFromString(Seconds, *Args[1]);
+			int32 Hits = 0;
+			for (TObjectIterator<UBattleHUDWidget> It; It; ++It)
+			{
+				UBattleHUDWidget* Widget = *It;
+				if (!IsValid(Widget) || Widget->GetWorld() != World || !Widget->IsInViewport()) continue;
+				Widget->ShowAnnounce(FText::FromString(Message), Seconds);
+				++Hits;
+			}
+			UE_LOG(LogProject_TAL, Log, TEXT("TAL.BattleAnnounce: %d widget(s) 적용 '%s' (seconds=%.3f)"),
+				Hits, *Message, Seconds);
+		}
+	)
+);
 #endif

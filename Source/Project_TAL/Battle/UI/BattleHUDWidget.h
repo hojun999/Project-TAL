@@ -47,6 +47,17 @@ public:
 	void AddDamageNumber(FGuid UnitInstanceId, FName PartId, const FVector& WorldLocation, int32 Amount, bool bSmall);
 	void AddFloatingText(FGuid UnitInstanceId, FName PartId, const FVector& WorldLocation, const FString& Text, bool bSmall);
 
+	// 하단 HUD 위 중앙에 어나운스 문구를 띄운다. Seconds가 음수면 AnnounceSeconds를 쓴다. 호출마다 수명이 초기화된다.
+	UFUNCTION(BlueprintCallable, Category = "Battle HUD|Announce")
+	void ShowAnnounce(FText Message, float Seconds = -1.0f);
+
+	// ShowAnnounce 호출에서 Seconds<0일 때 쓸 기본 수명(초).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Battle HUD|Announce", meta = (ClampMin = "0.1"))
+	float AnnounceSeconds = 2.0f;
+
+	// 테스트용 조회. 남은 수명(초). 0이면 접힘.
+	float GetAnnounceLifetime() const { return AnnounceLifetime; }
+
 	UPROPERTY(BlueprintAssignable) FOnHUDUnitSelected OnUnitSelected;
 	UPROPERTY(BlueprintAssignable) FOnHUDPartSelected OnPartSelected;
 	UPROPERTY(BlueprintAssignable) FOnHUDBasicAttackRequested OnBasicAttackRequested;
@@ -96,6 +107,10 @@ private:
 	TSharedPtr<STextBlock> AllyInfoText;
 	TSharedPtr<STextBlock> PartInfoText;
 	TSharedPtr<STextBlock> TargetInfoText;
+	TSharedPtr<STextBlock> AnnounceText;
+	// 현재 어나운스 문구의 남은 수명(초). 0이면 접힘.
+	float AnnounceLifetime = 0.0f;
+	void ClearAnnounce();
 	void RefreshControls();
 	// 하단 가운데 버튼 한 개. Slate 없이 테스트할 수 있게 내용과 동작을 데이터로 둔다.
 	enum class EMenuButton : uint8 { Attack, SkillMenu, BasicAction, Skill, Back };
@@ -153,5 +168,6 @@ private:
 	friend class FBattleTargetingFlowTest;
 	friend class FBattlePresentationTest;
 	friend class FBattleHUDLayoutTest;
+	friend class FBattleAnnounceLifetimeTest;
 #endif
 };
