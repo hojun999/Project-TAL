@@ -18,10 +18,22 @@ struct FPlannedDirectTarget
 	TArray<FSecondaryDamageAllocation> DispersionAllocations;
 };
 
+// 행동 시작 때 고정하는 가지 판정. 배율은 백분율(100 = 보정 없음).
+struct FGajiActionPlan
+{
+	bool bFocusBloom = false;
+	bool bSwitchAction = false;
+	EGajiBloomKind BloomKind = EGajiBloomKind::None;
+	int32 AccuracyBonus = 0;
+	int32 AccumulationPercent = 100;
+	int32 DispersionPercent = 100;
+};
+
 // 동기 호출에만 존재한다. 실제 전투 상태나 난수 원본을 소유하지 않는다.
 struct FSkillExecutionContext
 {
 	FBattleActionRequest ActionRequest;
+	FGajiActionPlan Gaji;
 	TArray<FName> TargetPartIds;
 	TArray<FPlannedDirectTarget> DirectTargets;
 	FBodyStateModifierResult BodyStateResult;
@@ -96,6 +108,12 @@ namespace
 			&& !Unit.EquipmentSnapshot.WeaponInstanceId.IsValid() ? EAttackType::Blunt : Skill.AttackType;
 	}
 
+	// 행동 순서·회피에 쓰는 기본 속도. 정의 원본에 전환 잎 보정을 더한다.
+	float GetBattleSpeed(const FBattleUnitRuntime& Unit)
+	{
+		return Unit.Definition->Speed + Unit.GajiEffects.SwitchSpeedBonus;
+	}
+
 	struct FHitCheckInput
 	{
 		double Accuracy = 0.0;
@@ -119,6 +137,86 @@ namespace
 			+ Input.PartStateModifier + Input.ConditionalAccuracyBonus - EvasionValue;
 		// 68.5가 부동소수 오차로 68.4가 되지 않게 0.1%p 단위로 버리기 전에 작은 값을 더한다.
 		return FMath::FloorToDouble(FMath::Clamp(RawChance, 5.0, 95.0) * 10.0 + 1e-4) / 10.0;
+	}
+
+	// 음수가 아닌 값의 정수 나눗셈이므로 결과는 버림이다. 호출자가 int32 범위를 검사한다.
+	int64 ApplyBloomPercent(const int32 Value, const int32 Percent)
+	{
+		return static_cast<int64>(Value) * Percent / 100;
+	}
+
+	bool IsValidGajiEffects(const FGajiCombatEffects& Effects)
+	{
+		const bool bFocus = Effects.FocusDefenseBonus > 0 || Effects.FocusAccuracyBonus > 0 || Effects.FocusBloomPercent > 0;
+		const bool bSwitch = Effects.SwitchSpeedBonus > 0 || Effects.SwitchAccuracyBonus > 0 || Effects.SwitchBloomPercent > 0;
+		return Effects.FocusDefenseBonus >= 0 && Effects.SwitchSpeedBonus >= 0
+			&& Effects.FocusAccuracyBonus >= 0 && Effects.FocusBloomPercent >= 0
+			&& Effects.FocusBloomTriggerCount >= 0 && Effects.SwitchAccuracyBonus >= 0 && Effects.SwitchBloomPercent >= 0
+			&& (Effects.FocusBloomPercent == 0 || Effects.FocusBloomPercent >= 100)
+			&& (Effects.SwitchBloomPercent == 0 || Effects.SwitchBloomPercent >= 100)
+			&& (Effects.FocusBloomPercent == 0 || Effects.FocusBloomTriggerCount >= 1)
+			&& !(bFocus && bSwitch);
+	}
+
+	// 행동 시작 규칙. 상태를 바꾸지 않는다.
+	FGajiActionPlan PlanGajiAction(const FGajiCombatEffects& Effects, const FGajiCombatState& State,
+		const FGuid& TargetUnitId, const FName TargetPartId, const EPartState TargetPartState)
+	{
+		FGajiActionPlan Plan;
+		const bool bSameFocus = State.FocusUnitId.IsValid() && State.FocusUnitId == TargetUnitId
+			&& State.FocusPartId == TargetPartId;
+		const int32 Stack = bSameFocus ? State.FocusStack : 0;
+		Plan.bFocusBloom = Effects.FocusBloomPercent > 0 && Stack == Effects.FocusBloomTriggerCount - 1;
+		Plan.bSwitchAction = !State.LastUnitId.IsValid() || State.LastUnitId != TargetUnitId
+			|| State.LastPartId != TargetPartId;
+		Plan.AccuracyBonus = (bSameFocus && State.bFocusFruitReady ? Effects.FocusAccuracyBonus : 0)
+			+ (Plan.bSwitchAction ? Effects.SwitchAccuracyBonus : 0);
+		if (Plan.bFocusBloom)
+		{
+			const bool bDamaged = TargetPartState == EPartState::Damaged;
+			Plan.BloomKind = bDamaged ? EGajiBloomKind::FocusDispersion : EGajiBloomKind::FocusAccumulation;
+			(bDamaged ? Plan.DispersionPercent : Plan.AccumulationPercent) = Effects.FocusBloomPercent;
+		}
+		else if (Plan.bSwitchAction && Effects.SwitchBloomPercent > 0)
+		{
+			Plan.BloomKind = EGajiBloomKind::Switch;
+			Plan.AccumulationPercent = Effects.SwitchBloomPercent;
+		}
+		return Plan;
+	}
+
+	// 행동 종료 규칙. 주 부위 직접 명중이 있을 때만 이번 꽃 종류를 돌려준다.
+	EGajiBloomKind FinishGajiAction(FGajiCombatState& State, const FGajiCombatEffects& Effects,
+		const FGajiActionPlan& Plan, const FGuid& TargetUnitId, const FName TargetPartId, const bool bPrimaryHit)
+	{
+		if (State.FocusUnitId != TargetUnitId || State.FocusPartId != TargetPartId)
+		{
+			State.FocusUnitId = TargetUnitId;
+			State.FocusPartId = TargetPartId;
+			State.FocusStack = 0;
+			State.bFocusFruitReady = false;
+		}
+		State.LastUnitId = TargetUnitId;
+		State.LastPartId = TargetPartId;
+		if (!bPrimaryHit)
+		{
+			return EGajiBloomKind::None;
+		}
+		State.bFocusFruitReady = true;
+		if (Plan.bFocusBloom)
+		{
+			State.FocusStack = 0;
+			++State.FocusBloomActivations;
+		}
+		else if (Effects.FocusBloomPercent > 0)
+		{
+			++State.FocusStack;
+		}
+		if (Plan.BloomKind == EGajiBloomKind::Switch)
+		{
+			++State.SwitchBloomActivations;
+		}
+		return Plan.BloomKind;
 	}
 
 	FHitCheckResult ResolveDirectHit(const FHitCheckInput& Input, const FGuid& TargetUnitInstanceId,
@@ -453,6 +551,7 @@ bool UBattleRuntime::StartBattle(const TArray<FBattleParticipantInput>& AllyPart
 		FEquipmentSnapshot Snapshot;
 		FString SnapshotError;
 		if (!Participant.Definition || Participant.PartyEquipmentState != PartyEquipmentState || !Participant.CharacterId.IsValid()
+			|| !IsValidGajiEffects(Participant.GajiEffects)
 			|| (Participant.StageState.UnitInstanceId.IsValid()
 				&& Participant.StageState.UnitInstanceId != Participant.CharacterId)
 			|| !PartyEquipmentState->GetCharacterState(Participant.CharacterId, CharacterState)
@@ -468,15 +567,19 @@ bool UBattleRuntime::StartBattle(const TArray<FBattleParticipantInput>& AllyPart
 			Reset();
 			return false;
 		}
+		FindMutableUnitRuntime(Participant.CharacterId)->GajiEffects = Participant.GajiEffects;
 	}
 
 	for (const FBattleParticipantInput& Participant : EnemyParticipants)
 	{
-		if (!CreateEnemyRuntime(Participant.Definition, Participant.StageState, FEquipmentSnapshot()).IsValid())
+		const FGuid UnitInstanceId = IsValidGajiEffects(Participant.GajiEffects)
+			? CreateEnemyRuntime(Participant.Definition, Participant.StageState, FEquipmentSnapshot()) : FGuid();
+		if (!UnitInstanceId.IsValid())
 		{
 			Reset();
 			return false;
 		}
+		FindMutableUnitRuntime(UnitInstanceId)->GajiEffects = Participant.GajiEffects;
 	}
 
 	Phase = EBattlePhase::InProgress;
@@ -506,7 +609,7 @@ bool UBattleRuntime::StartNextRound()
 			FRoundOrderEntry& Entry = Entries.AddDefaulted_GetRef();
 			Entry.UnitInstanceId = Unit.UnitInstanceId;
 			Entry.SlotId = Unit.SlotId;
-			Entry.BaseSpeed = Unit.Definition->Speed;
+			Entry.BaseSpeed = GetBattleSpeed(Unit);
 			Entry.RandomRoll = RandomStream.RandRange(1, 8);
 			Entry.FinalSpeed = Entry.BaseSpeed + Entry.RandomRoll;
 		}
@@ -948,6 +1051,7 @@ bool UBattleRuntime::ChangeTotalHP(const FGuid& UnitInstanceId, const int32 Delt
 	RemoveDeadUnitsFromRound();
 	if (!bWasDead && Unit->IsDead())
 	{
+		ClearLostGajiFocus();
 		OnUnitDied.Broadcast(UnitInstanceId);
 	}
 	return true;
@@ -986,6 +1090,7 @@ bool UBattleRuntime::ChangePartHP(const FGuid& UnitInstanceId, const FName PartI
 	RemoveDeadUnitsFromRound();
 	if (!bWasDead && Unit->IsDead())
 	{
+		ClearLostGajiFocus();
 		OnUnitDied.Broadcast(UnitInstanceId);
 	}
 	return true;
@@ -1326,11 +1431,36 @@ bool UBattleRuntime::SetPartState(const FGuid& UnitInstanceId, const FName PartI
 	{
 		Unit->bIsGuarding = false;
 	}
+	if (State == EPartState::Severed)
+	{
+		ClearLostGajiFocus();
+	}
 	if (PreviousState != State)
 	{
 		OnPartStateChanged.Broadcast(UnitInstanceId, PartId, State);
 	}
 	return true;
+}
+
+void UBattleRuntime::ClearLostGajiFocus()
+{
+	for (TArray<FBattleUnitRuntime>* Units : {&Allies, &Enemies})
+	{
+		for (FBattleUnitRuntime& Unit : *Units)
+		{
+			FGajiCombatState& State = Unit.GajiState;
+			const FBattleUnitRuntime* Target = State.FocusUnitId.IsValid() ? FindUnitRuntime(State.FocusUnitId) : nullptr;
+			const FPartRuntime* Part = Target ? Target->FindPart(State.FocusPartId) : nullptr;
+			// 미리 계산 Runtime에는 대상 유닛만 있으므로 못 찾은 대상은 소멸로 보지 않는다.
+			if (Target && (Target->IsDead() || (Part && Part->State == EPartState::Severed)))
+			{
+				State.FocusUnitId.Invalidate();
+				State.FocusPartId = NAME_None;
+				State.FocusStack = 0;
+				State.bFocusFruitReady = false;
+			}
+		}
+	}
 }
 
 bool UBattleRuntime::GetGuardReduction(const FGuid& UnitInstanceId, float& OutReduction) const
@@ -1486,6 +1616,11 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 	OutContext.RandomAfterExecution = RandomStream;
 	const FBattleUnitRuntime* Actor = FindUnitRuntime(Request.UnitInstanceId);
 	const FBattleUnitRuntime* Target = Preview->FindUnitRuntime(Request.TargetUnitInstanceId);
+	OutContext.Gaji = PlanGajiAction(Actor->GajiEffects, Actor->GajiState, Request.TargetUnitInstanceId,
+		Request.TargetPartId, Target->FindPart(Request.TargetPartId)->State);
+	// 꽃 누적 배율은 타격 파괴 누적에만 적용한다.
+	const int32 AccumulationPercent = OutContext.AttackType == EAttackType::Blunt
+		? OutContext.Gaji.AccumulationPercent : 100;
 	for (int32 HitIndex = 0; HitIndex < OutContext.BodyStateResult.HitCount; ++HitIndex)
 	{
 		for (const FName PartId : OutContext.TargetPartIds)
@@ -1495,6 +1630,7 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 			TargetResult.HitIndex = HitIndex;
 			TargetResult.TargetUnitInstanceId = Request.TargetUnitInstanceId;
 			TargetResult.TargetPartId = PartId;
+			const bool bPrimary = PartId == Request.TargetPartId;
 			const FPartRuntime* Part = Target->FindPart(PartId);
 			if (Target->IsDead())
 			{
@@ -1532,7 +1668,8 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 			Input.BodyStateModifier = OutContext.bUnarmed ? 1.0
 				: OutContext.BodyStateResult.DamageMultiplier;
 			Input.EffectiveDefense = OutContext.bUnarmed ? 0.0
-				: Defense + Target->EquipmentSnapshot.ArmorDefenseModifiers.FindRef(PartId);
+				: Defense + Target->EquipmentSnapshot.ArmorDefenseModifiers.FindRef(PartId)
+					+ Target->GajiEffects.FocusDefenseBonus;
 			Input.AttackTypeMultiplier = OutContext.bUnarmed ? 1.0 : TypeMultiplier;
 			Input.GuardReduction = OutContext.bUnarmed ? 0.0 : GuardReduction;
 			Input.TargetUnitInstanceId = Request.TargetUnitInstanceId;
@@ -1552,7 +1689,8 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 			Planned.bAccumulatesDamageType = TypeDefinition->bCanDestroy;
 			if (Planned.bAccumulatesDamageType)
 			{
-				const int64 AfterDamage = static_cast<int64>(*Accumulation) + Damage.FinalDamage;
+				const int64 AfterDamage = static_cast<int64>(*Accumulation)
+					+ ApplyBloomPercent(Damage.FinalDamage, bPrimary ? AccumulationPercent : 100);
 				if (AfterDamage > MAX_int32)
 				{
 					return ESkillExecutionFailure::InvalidRequest;
@@ -1570,9 +1708,10 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 				: OutContext.BodyStateResult.AccuracyModifier;
 			HitInput.Evasion = Target->Definition->EvasionRate;
 			// 라운드 순서 Roll이 아닌 기본 속도를 쓴다.
-			HitInput.TargetSpeed = Target->Definition->Speed;
+			HitInput.TargetSpeed = GetBattleSpeed(*Target);
 			HitInput.PartEvasionModifier = Definition->PartEvasionModifier;
-			HitInput.ConditionalAccuracyBonus = Request.ConditionalAccuracyBonus;
+			HitInput.ConditionalAccuracyBonus = Request.ConditionalAccuracyBonus
+				+ (bPrimary ? OutContext.Gaji.AccuracyBonus : 0);
 			HitInput.bAlwaysHits = OutContext.bAlwaysHits;
 			TargetResult.HitCheckResult = ResolveDirectHit(HitInput, Request.TargetUnitInstanceId, PartId,
 				OutContext.RandomAfterExecution);
@@ -1584,6 +1723,7 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 				continue;
 			}
 			const EPartState StateBeforeHit = Part->State;
+			TargetResult.bGajiBloomApplied = bPrimary && OutContext.Gaji.BloomKind != EGajiBloomKind::None;
 			TargetResult.DirectDamageResult = Damage;
 			Preview->ApplyDirectDamage(Damage, Planned.bAccumulatesDamageType,
 				Planned.TypeAccumulationAfterDamage, TargetResult.PartStateTransitionResult);
@@ -1649,9 +1789,22 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 				TArray<FSecondaryDamageAllocation>& Allocations = bDispersion
 					? Planned.DispersionAllocations : Planned.SecondaryAllocations;
 				TArray<FSecondaryDamageResult> SecondaryResults;
-				if (!FBattleDamageCalculator::CalculateSecondaryDamage(SecondaryInput, Allocations)
-					|| !Preview->ApplySecondaryDamage(Request.TargetUnitInstanceId,
-						Allocations, SecondaryResults))
+				if (!FBattleDamageCalculator::CalculateSecondaryDamage(SecondaryInput, Allocations))
+				{
+					return ESkillExecutionFailure::InvalidRequest;
+				}
+				// 집중 꽃 분산: 나눈 몫마다 배율 → 버림. 받는 HP 상한은 ApplySecondaryDamage가 건다.
+				for (FSecondaryDamageAllocation& Allocation : Allocations)
+				{
+					const int64 Amplified = ApplyBloomPercent(Allocation.AllocatedDamage,
+						bDispersion && bPrimary ? OutContext.Gaji.DispersionPercent : 100);
+					if (Amplified > MAX_int32)
+					{
+						return ESkillExecutionFailure::InvalidRequest;
+					}
+					Allocation.AllocatedDamage = static_cast<int32>(Amplified);
+				}
+				if (!Preview->ApplySecondaryDamage(Request.TargetUnitInstanceId, Allocations, SecondaryResults))
 				{
 					return ESkillExecutionFailure::InvalidRequest;
 				}
@@ -1738,6 +1891,11 @@ bool UBattleRuntime::ExecuteSkillInternal(const FSkillExecutionRequest& Request,
 		FSkillDirectTargetResult& TargetResult = OutResult.DirectResults.Add_GetRef(Planned.Result);
 		if (TargetResult.Outcome == ESkillTargetOutcome::Hit)
 		{
+			// 이 타격으로 적이 죽어 Presentation 연결이 끊기기 전에 알린다.
+			if (TargetResult.bGajiBloomApplied)
+			{
+				OnGajiBloomHit.Broadcast(TargetResult.TargetUnitInstanceId, TargetResult.TargetPartId, Context.Gaji.BloomKind);
+			}
 			ApplyDirectDamage(TargetResult.DirectDamageResult, Planned.bAccumulatesDamageType,
 				Planned.TypeAccumulationAfterDamage, TargetResult.PartStateTransitionResult);
 			ApplyStatusEffects(Request.TargetUnitInstanceId, TargetResult.StatusEffectResults);
@@ -1754,6 +1912,15 @@ bool UBattleRuntime::ExecuteSkillInternal(const FSkillExecutionRequest& Request,
 		OutResult.Stages.Append(TargetResult.Stages);
 	}
 	RandomStream = Context.RandomAfterExecution;
+	const bool bPrimaryHit = OutResult.DirectResults.ContainsByPredicate([&Request](const FSkillDirectTargetResult& Direct)
+	{
+		return Direct.TargetPartId == Request.TargetPartId && Direct.Outcome == ESkillTargetOutcome::Hit;
+	});
+	FBattleUnitRuntime* GajiActor = FindMutableUnitRuntime(Request.UnitInstanceId);
+	OutResult.GajiBloom = FinishGajiAction(GajiActor->GajiState, GajiActor->GajiEffects, Context.Gaji,
+		Request.TargetUnitInstanceId, Request.TargetPartId, bPrimaryHit);
+	// 이번 공격이 집중 부위를 절단했거나 대상을 죽였으면 갱신한 집중 상태를 다시 비운다.
+	ClearLostGajiFocus();
 	if (Context.TargetMode == ESkillTargetMode::Single || Context.TargetMode == ESkillTargetMode::Connected)
 	{
 		const FSkillDirectTargetResult& Origin = OutResult.DirectResults[0];
@@ -2016,7 +2183,9 @@ bool UBattleRuntime::BuildStageUnitState(const FGuid& UnitInstanceId, FStageUnit
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Algo/Count.h"
 #include "Misc/AutomationTest.h"
+#include "Equipment/EquipmentDefinition.h"
 #include <limits>
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleSessionFlowTest, "ProjectTAL.P02.BattleSessionFlow",
@@ -2979,6 +3148,1256 @@ bool FSpeedHitChanceTest::RunTest(const FString& Parameters)
 			}
 		}
 	}
+	return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGajiActionRulesTest, "ProjectTAL.P51.GajiActionRules",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FGajiActionRulesTest::RunTest(const FString& Parameters)
+{
+	// 정밀도: 정수 백분율 곱한 뒤 버림
+	TestEqual(TEXT("P51 18×140% = 25"), ApplyBloomPercent(18, 140), int64(25));
+	TestEqual(TEXT("P51 5×140% = 7"), ApplyBloomPercent(5, 140), int64(7));
+	TestEqual(TEXT("P51 18×200% = 36"), ApplyBloomPercent(18, 200), int64(36));
+	TestEqual(TEXT("P51 15×200% = 30"), ApplyBloomPercent(15, 200), int64(30));
+	TestEqual(TEXT("P51 18×100% = 18"), ApplyBloomPercent(18, 100), int64(18));
+
+	FGajiCombatEffects Focus;
+	Focus.FocusAccuracyBonus = 5;
+	Focus.FocusBloomPercent = 200;
+	Focus.FocusBloomTriggerCount = 3;
+	FGajiCombatEffects Switch;
+	Switch.SwitchAccuracyBonus = 5;
+	Switch.SwitchBloomPercent = 140;
+	const FGuid EnemyA = FGuid::NewGuid();
+	const FGuid EnemyB = FGuid::NewGuid();
+	const FName PartA(TEXT("PartA"));
+	const FName PartB(TEXT("PartB"));
+	const FName PartC(TEXT("PartC"));
+
+	struct FActResult
+	{
+		FGajiActionPlan Plan;
+		EGajiBloomKind Kind = EGajiBloomKind::None;
+	};
+	// 행동 하나: 시작 규칙 → 종료 규칙
+	const auto Act = [](FGajiCombatState& State, const FGajiCombatEffects& Effects, const FGuid& Unit,
+		const FName Part, const bool bHit, const EPartState PartState = EPartState::Normal)
+	{
+		FActResult Result;
+		Result.Plan = PlanGajiAction(Effects, State, Unit, Part, PartState);
+		Result.Kind = FinishGajiAction(State, Effects, Result.Plan, Unit, Part, bHit);
+		return Result;
+	};
+
+	// TC-04: 스택 1에서 전부 빗나가면 유지. 발동 행동이 빗나가면 스택 2가 남아 다시 발동 행동이 된다.
+	{
+		FGajiCombatState State;
+		FActResult R = Act(State, Focus, EnemyA, PartA, true);
+		TestEqual(TEXT("P51 TC04 첫 행동 열매 보정 0"), R.Plan.AccuracyBonus, 0);
+		TestEqual(TEXT("P51 TC04 첫 명중 뒤 스택 1"), State.FocusStack, 1);
+		TestTrue(TEXT("P51 TC04 첫 명중 뒤 열매 조건"), State.bFocusFruitReady);
+		R = Act(State, Focus, EnemyA, PartA, false);
+		TestEqual(TEXT("P51 TC04 열매 보정 +5"), R.Plan.AccuracyBonus, 5);
+		TestEqual(TEXT("P51 TC04 전부 빗나감 스택 1 유지"), State.FocusStack, 1);
+		TestTrue(TEXT("P51 TC04 전부 빗나감 열매 조건 유지"), State.bFocusFruitReady);
+		TestEqual(TEXT("P51 TC04 빗나감 꽃 없음"), R.Kind, EGajiBloomKind::None);
+		Act(State, Focus, EnemyA, PartA, true);
+		TestEqual(TEXT("P51 TC04 두 번째 명중 스택 2"), State.FocusStack, 2);
+		R = Act(State, Focus, EnemyA, PartA, false);
+		TestTrue(TEXT("P51 TC04 스택 2는 발동 행동"), R.Plan.bFocusBloom);
+		TestEqual(TEXT("P51 TC04 발동 행동 누적 200%"), R.Plan.AccumulationPercent, 200);
+		TestEqual(TEXT("P51 TC04 발동 빗나감 꽃 없음"), R.Kind, EGajiBloomKind::None);
+		TestEqual(TEXT("P51 TC04 발동 빗나감 스택 2 유지"), State.FocusStack, 2);
+		TestEqual(TEXT("P51 TC04 발동 빗나감 집계 없음"), State.FocusBloomActivations, 0);
+		R = Act(State, Focus, EnemyA, PartA, true, EPartState::Damaged);
+		TestTrue(TEXT("P51 손상 부위 재발동"), R.Plan.bFocusBloom);
+		TestEqual(TEXT("P51 손상 부위 발동은 분산"), R.Kind, EGajiBloomKind::FocusDispersion);
+		TestEqual(TEXT("P51 손상 부위 분산 200%"), R.Plan.DispersionPercent, 200);
+		TestEqual(TEXT("P51 손상 부위 누적 100%"), R.Plan.AccumulationPercent, 100);
+		TestEqual(TEXT("P51 발동 명중 뒤 스택 0"), State.FocusStack, 0);
+		TestEqual(TEXT("P51 발동 집계 1"), State.FocusBloomActivations, 1);
+		R = Act(State, Focus, EnemyA, PartA, true);
+		TestFalse(TEXT("P51 재축적 첫 행동은 발동 아님"), R.Plan.bFocusBloom);
+		TestEqual(TEXT("P51 재축적 스택 1"), State.FocusStack, 1);
+	}
+
+	// 무력화 부위 발동은 누적 보상
+	{
+		FGajiCombatState State;
+		Act(State, Focus, EnemyA, PartA, true);
+		Act(State, Focus, EnemyA, PartA, true);
+		const FActResult R = Act(State, Focus, EnemyA, PartA, true, EPartState::Disabled);
+		TestEqual(TEXT("P51 무력화 부위 발동은 누적"), R.Kind, EGajiBloomKind::FocusAccumulation);
+		TestEqual(TEXT("P51 무력화 부위 분산 100%"), R.Plan.DispersionPercent, 100);
+	}
+
+	// TC-06: 스택 2에서 다른 부위 → 스택 0 후 새 부위 1. 다른 적 같은 부위도 다른 표적.
+	{
+		FGajiCombatState State;
+		Act(State, Focus, EnemyA, PartA, true);
+		Act(State, Focus, EnemyA, PartA, true);
+		FActResult R = Act(State, Focus, EnemyA, PartB, true);
+		TestFalse(TEXT("P51 TC06 다른 부위는 발동 아님"), R.Plan.bFocusBloom);
+		TestEqual(TEXT("P51 TC06 다른 부위 열매 보정 0"), R.Plan.AccuracyBonus, 0);
+		TestEqual(TEXT("P51 TC06 새 부위 스택 1"), State.FocusStack, 1);
+		TestEqual(TEXT("P51 TC06 집중 부위 B"), State.FocusPartId, PartB);
+		R = Act(State, Focus, EnemyB, PartB, true);
+		TestEqual(TEXT("P51 TC06 다른 적 같은 부위 열매 보정 0"), R.Plan.AccuracyBonus, 0);
+		TestEqual(TEXT("P51 TC06 다른 적 스택 1"), State.FocusStack, 1);
+		TestEqual(TEXT("P51 TC06 집중 대상 적 B"), State.FocusUnitId, EnemyB);
+	}
+
+	// 꽃 없이 열매만: 스택은 0 유지, 열매 보정만 적용
+	{
+		FGajiCombatEffects FruitOnly;
+		FruitOnly.FocusAccuracyBonus = 5;
+		FGajiCombatState State;
+		Act(State, FruitOnly, EnemyA, PartA, true);
+		const FActResult R = Act(State, FruitOnly, EnemyA, PartA, true);
+		Act(State, FruitOnly, EnemyA, PartA, true);
+		TestEqual(TEXT("P51 열매만 보정 +5"), R.Plan.AccuracyBonus, 5);
+		TestEqual(TEXT("P51 열매만 꽃 없음"), R.Kind, EGajiBloomKind::None);
+		TestEqual(TEXT("P51 열매만 스택 0"), State.FocusStack, 0);
+		TestEqual(TEXT("P51 열매만 발동 집계 0"), State.FocusBloomActivations, 0);
+	}
+
+	// TC-12: A→B→A 세 번 모두 전환
+	{
+		FGajiCombatState State;
+		for (const FName Part : {PartA, PartB, PartA})
+		{
+			const FActResult R = Act(State, Switch, EnemyA, Part, true);
+			TestTrue(TEXT("P51 TC12 전환 행동"), R.Plan.bSwitchAction);
+			TestEqual(TEXT("P51 TC12 명중 +5"), R.Plan.AccuracyBonus, 5);
+			TestEqual(TEXT("P51 TC12 누적 140%"), R.Plan.AccumulationPercent, 140);
+			TestEqual(TEXT("P51 TC12 전환 꽃"), R.Kind, EGajiBloomKind::Switch);
+		}
+		TestEqual(TEXT("P51 TC12 전환 집계 3"), State.SwitchBloomActivations, 3);
+	}
+
+	// TC-13: 적1 머리 → 적2 머리
+	{
+		FGajiCombatState State;
+		Act(State, Switch, EnemyA, PartA, true);
+		const FActResult R = Act(State, Switch, EnemyB, PartA, true);
+		TestTrue(TEXT("P51 TC13 다른 적 같은 부위는 전환"), R.Plan.bSwitchAction);
+		TestEqual(TEXT("P51 TC13 누적 140%"), R.Plan.AccumulationPercent, 140);
+	}
+
+	// TC-14: B 전부 빗나감 → B는 미적용 / B 빗나감 → C → B는 둘 다 적용
+	{
+		FGajiCombatState State;
+		Act(State, Switch, EnemyA, PartA, true);
+		FActResult R = Act(State, Switch, EnemyA, PartB, false);
+		TestTrue(TEXT("P51 TC14 B 첫 공격은 전환"), R.Plan.bSwitchAction);
+		TestEqual(TEXT("P51 TC14 B 빗나감 꽃 없음"), R.Kind, EGajiBloomKind::None);
+		TestEqual(TEXT("P51 TC14 빗나간 전환은 집계 안 함"), State.SwitchBloomActivations, 1);
+		TestEqual(TEXT("P51 TC14 빗나가도 직전 표적 B"), State.LastPartId, PartB);
+		R = Act(State, Switch, EnemyA, PartB, true);
+		TestFalse(TEXT("P51 TC14 B→B 전환 아님"), R.Plan.bSwitchAction);
+		TestEqual(TEXT("P51 TC14 B→B 명중 보정 0"), R.Plan.AccuracyBonus, 0);
+		TestEqual(TEXT("P51 TC14 B→B 누적 100%"), R.Plan.AccumulationPercent, 100);
+		TestEqual(TEXT("P51 TC14 B→B 꽃 없음"), R.Kind, EGajiBloomKind::None);
+	}
+	{
+		FGajiCombatState State;
+		Act(State, Switch, EnemyA, PartA, true);
+		Act(State, Switch, EnemyA, PartB, false);
+		const FActResult C = Act(State, Switch, EnemyA, PartC, true);
+		const FActResult B = Act(State, Switch, EnemyA, PartB, true);
+		TestEqual(TEXT("P51 TC14 C 적용"), C.Kind, EGajiBloomKind::Switch);
+		TestEqual(TEXT("P51 TC14 C 다음 B 적용"), B.Kind, EGajiBloomKind::Switch);
+		TestEqual(TEXT("P51 TC14 C 다음 B 명중 +5"), B.Plan.AccuracyBonus, 5);
+		TestEqual(TEXT("P51 TC14 집계 A·C·B 3"), State.SwitchBloomActivations, 3);
+	}
+
+	// TC-16: 집중 상태가 비어도 직전 표적은 남고, 다른 부위 공격은 전환(+5·140%)
+	{
+		FGajiCombatState State;
+		Act(State, Switch, EnemyA, PartA, true);
+		State.FocusUnitId.Invalidate();
+		State.FocusPartId = NAME_None;
+		TestEqual(TEXT("P51 TC16 직전 표적 A 유지"), State.LastPartId, PartA);
+		const FActResult R = Act(State, Switch, EnemyA, PartB, true);
+		TestEqual(TEXT("P51 TC16 다음 공격 명중 +5"), R.Plan.AccuracyBonus, 5);
+		TestEqual(TEXT("P51 TC16 다음 공격 누적 140%"), R.Plan.AccumulationPercent, 140);
+	}
+
+	// 전환 열매만: 명중 +5, 누적·집계 없음
+	{
+		FGajiCombatEffects FruitOnly;
+		FruitOnly.SwitchAccuracyBonus = 5;
+		FGajiCombatState State;
+		const FActResult R = Act(State, FruitOnly, EnemyA, PartA, true);
+		TestEqual(TEXT("P51 전환 열매만 +5"), R.Plan.AccuracyBonus, 5);
+		TestEqual(TEXT("P51 전환 열매만 누적 100%"), R.Plan.AccumulationPercent, 100);
+		TestEqual(TEXT("P51 전환 열매만 꽃 없음"), R.Kind, EGajiBloomKind::None);
+		TestEqual(TEXT("P51 전환 열매만 집계 0"), State.SwitchBloomActivations, 0);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGajiBloomExecutionTest, "ProjectTAL.P51.GajiBloomExecution",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FGajiBloomExecutionTest::RunTest(const FString& Parameters)
+{
+	// 공격자는 적(무기 조건 없음) 명중 82. 대상은 아군 회피 8·속도 11 → 기본 적중률 68.5.
+	// 기본 대상은 방어 10이라 피해 20 → 직접 18. 부위 HP 10000, 타격 저항 72, 참격 저항 20.
+	const FName RootId(TEXT("Root"));
+	const FName ChildId(TEXT("Child"));
+	const FName Child2Id(TEXT("Child2"));
+	const FName HandIds[3] = {TEXT("HandA"), TEXT("HandB"), TEXT("HandC")};
+	const auto MakePart = [](const FName PartId, const TArray<FName>& ConnectedPartIds)
+	{
+		FPartDefinition Part;
+		Part.PartId = PartId;
+		Part.DisplayName = FText::FromName(PartId);
+		Part.MaxHP = 10000;
+		Part.ConnectedPartIds = ConnectedPartIds;
+		Part.AttackTypes.FindChecked(EAttackType::Blunt).bCanDestroy = true;
+		Part.AttackTypes.FindChecked(EAttackType::Blunt).DestructionResistance = 72;
+		Part.AttackTypes.FindChecked(EAttackType::Slash).bCanDestroy = true;
+		Part.AttackTypes.FindChecked(EAttackType::Slash).DestructionResistance = 20;
+		return Part;
+	};
+	UUnitDefinition* Attacker = NewObject<UUnitDefinition>();
+	Attacker->MaxTotalHP = 100000;
+	Attacker->Speed = 100.0f;
+	Attacker->Accuracy = 82.0f;
+	Attacker->bUsesActionPoints = true;
+	Attacker->MaxActionPoints = 50;
+	Attacker->InitialActionPoints = 50;
+	for (const FName HandId : HandIds)
+	{
+		Attacker->Parts.Add(MakePart(HandId, {}));
+	}
+	Attacker->InitialTargetPartId = HandIds[0];
+	Attacker->Guard.PartId = HandIds[0];
+	Attacker->Guard.BaseDamageReduction = 0.5f;
+	const auto MakeTarget = [&](const float Defense, const TArray<FName>& ChildIds)
+	{
+		UUnitDefinition* Unit = NewObject<UUnitDefinition>();
+		Unit->MaxTotalHP = 100000;
+		Unit->Speed = 11.0f;
+		Unit->EvasionRate = 8.0f;
+		Unit->Defense = Defense;
+		Unit->bUsesActionPoints = true;
+		Unit->MaxActionPoints = 10;
+		Unit->InitialActionPoints = 10;
+		Unit->Parts.Add(MakePart(RootId, ChildIds));
+		for (const FName ChildPartId : ChildIds)
+		{
+			Unit->Parts.Add(MakePart(ChildPartId, {RootId}));
+		}
+		Unit->InitialTargetPartId = RootId;
+		return Unit;
+	};
+	UUnitDefinition* Target = MakeTarget(10.0f, {ChildId});
+	UUnitDefinition* Target20 = MakeTarget(0.0f, {ChildId});
+	UUnitDefinition* TargetTwo = MakeTarget(0.0f, {ChildId, Child2Id});
+
+	const auto MakeSkill = [&](const TCHAR* SkillId, const EAttackType AttackType, const bool bAlwaysHits,
+		const int32 HitCount, const ESkillTargetMode TargetMode)
+	{
+		USkillDefinition* Skill = NewObject<USkillDefinition>();
+		Skill->SkillId = SkillId;
+		Skill->DisplayName = FText::FromString(SkillId);
+		Skill->AttackType = AttackType;
+		Skill->BaseDamage = 20.0f;
+		Skill->ActionPointCost = 1;
+		Skill->bAlwaysHits = bAlwaysHits;
+		Skill->TargetMode = TargetMode;
+		for (int32 Index = 0; Index < HitCount; ++Index)
+		{
+			Skill->UsageParts.PartIds.Add(HandIds[Index]);
+		}
+		Skill->UsageParts.bUseRemainingPartCountAsHitCount = HitCount > 1;
+		return Skill;
+	};
+	USkillDefinition* BluntHit = MakeSkill(TEXT("P51BluntHit"), EAttackType::Blunt, true, 1, ESkillTargetMode::Single);
+	USkillDefinition* BluntRoll = MakeSkill(TEXT("P51BluntRoll"), EAttackType::Blunt, false, 1, ESkillTargetMode::Single);
+	USkillDefinition* Blunt3 = MakeSkill(TEXT("P51Blunt3"), EAttackType::Blunt, true, 3, ESkillTargetMode::Single);
+	USkillDefinition* SlashHit = MakeSkill(TEXT("P51SlashHit"), EAttackType::Slash, true, 1, ESkillTargetMode::Single);
+	USkillDefinition* AllHit = MakeSkill(TEXT("P51AllHit"), EAttackType::Blunt, true, 1, ESkillTargetMode::All);
+	USkillDefinition* AllRoll = MakeSkill(TEXT("P51AllRoll"), EAttackType::Blunt, false, 1, ESkillTargetMode::All);
+
+	FGajiCombatEffects Focus;
+	Focus.FocusAccuracyBonus = 5;
+	Focus.FocusBloomPercent = 200;
+	Focus.FocusBloomTriggerCount = 3;
+	FGajiCombatEffects Switch;
+	Switch.SwitchAccuracyBonus = 5;
+	Switch.SwitchBloomPercent = 140;
+
+	struct FP51Battle
+	{
+		UBattleRuntime* Runtime = nullptr;
+		FGuid AttackerId;
+		FGuid TargetId;
+		int32 Round = 0;
+	};
+	const auto StartBattle = [&](const TCHAR* Label, const FGajiCombatEffects& Effects,
+		UUnitDefinition* TargetDefinition, const int32 Seed)
+	{
+		FP51Battle Battle;
+		UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+		UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>(Runtime);
+		FBattleParticipantInput TargetInput;
+		TargetInput.Definition = TargetDefinition;
+		TargetInput.PartyEquipmentState = Party;
+		TargetInput.CharacterId = FGuid::NewGuid();
+		FBattleParticipantInput AttackerInput;
+		AttackerInput.Definition = Attacker;
+		AttackerInput.GajiEffects = Effects;
+		FGuid ActiveId;
+		if (!Party->RegisterCharacter(TargetInput.CharacterId, TargetDefinition)
+			|| !Runtime->StartBattle({TargetInput}, {AttackerInput}, Seed)
+			|| !Runtime->BeginCurrentActivation(ActiveId, Battle.Round))
+		{
+			AddError(FString::Printf(TEXT("P51 %s: 전투 시작 실패"), Label));
+			return Battle;
+		}
+		Battle.AttackerId = Runtime->GetEnemies()[0].UnitInstanceId;
+		Battle.TargetId = Runtime->GetAllies()[0].UnitInstanceId;
+		if (TestEqual(FString::Printf(TEXT("P51 %s: 공격자가 먼저 행동"), Label), ActiveId, Battle.AttackerId))
+		{
+			Battle.Runtime = Runtime;
+		}
+		return Battle;
+	};
+	const auto Execute = [&](const FP51Battle& Battle, USkillDefinition* Skill, const FName PartId,
+		FSkillExecutionResult& OutResult, const FString& Label)
+	{
+		FSkillExecutionRequest Request;
+		Request.Skill = Skill;
+		Request.UnitInstanceId = Battle.AttackerId;
+		Request.ExpectedRoundNumber = Battle.Round;
+		Request.TargetUnitInstanceId = Battle.TargetId;
+		Request.TargetPartId = PartId;
+		// TASK-53: 모든 실행에서 꽃 명중 알림 = 보정 타격 표시(bGajiBloomApplied) 수·종류·주 부위를 확인한다.
+		TArray<TTuple<FGuid, FName, EGajiBloomKind>> BloomHits;
+		const FDelegateHandle BloomHandle = Battle.Runtime->OnGajiBloomHit.AddLambda(
+			[&BloomHits](const FGuid UnitId, const FName HitPartId, const EGajiBloomKind Kind)
+			{
+				BloomHits.Emplace(UnitId, HitPartId, Kind);
+			});
+		const bool bExecuted = TestTrue(FString::Printf(TEXT("P51 %s 실행"), *Label), Battle.Runtime->ExecuteSkill(Request, OutResult));
+		Battle.Runtime->OnGajiBloomHit.Remove(BloomHandle);
+		const int32 AppliedCount = Algo::CountIf(OutResult.DirectResults, [](const FSkillDirectTargetResult& Direct)
+		{
+			return Direct.bGajiBloomApplied;
+		});
+		TestEqual(FString::Printf(TEXT("P53 %s 꽃 알림 수 = 보정 타격 수"), *Label), BloomHits.Num(), AppliedCount);
+		for (const TTuple<FGuid, FName, EGajiBloomKind>& Hit : BloomHits)
+		{
+			TestTrue(FString::Printf(TEXT("P53 %s 꽃 알림 대상·주 부위·종류"), *Label), Hit.Get<0>() == Battle.TargetId
+				&& Hit.Get<1>() == PartId && Hit.Get<2>() == OutResult.GajiBloom);
+		}
+		return bExecuted;
+	};
+	const auto GetState = [](const FP51Battle& Battle)
+	{
+		FBattleUnitRuntime Unit;
+		Battle.Runtime->GetUnitRuntime(Battle.AttackerId, Unit);
+		return Unit.GajiState;
+	};
+	const auto GetPart = [](const FP51Battle& Battle, const FName PartId)
+	{
+		FPartRuntime Part;
+		Battle.Runtime->GetPartRuntime(Battle.TargetId, PartId, Part);
+		return Part;
+	};
+	const auto Accumulation = [](const FPartRuntime& Part, const EAttackType Type)
+	{
+		return Part.TypeAccumulations.FindRef(Type);
+	};
+	const auto FindDirect = [](const FSkillExecutionResult& Result, const FName PartId) -> const FSkillDirectTargetResult*
+	{
+		return Result.DirectResults.FindByPredicate([PartId](const FSkillDirectTargetResult& Direct)
+		{
+			return Direct.TargetPartId == PartId;
+		});
+	};
+	const auto FindSecondary = [](const FSkillExecutionResult& Result, const FName PartId) -> const FSecondaryDamageResult*
+	{
+		return Result.SecondaryResults.FindByPredicate([PartId](const FSecondaryDamageResult& Secondary)
+		{
+			return Secondary.ReceiverPartId == PartId;
+		});
+	};
+	// 공격자 비공격 행동 → 대상 차례 종료 → 다음 라운드 공격자 차례
+	const auto PassTurn = [&](FP51Battle& Battle, const EBattleActionType Type, const TCHAR* Label)
+	{
+		FBattleActionRequest Request;
+		Request.UnitInstanceId = Battle.AttackerId;
+		Request.ExpectedRoundNumber = Battle.Round;
+		Request.Type = Type;
+		FActionCommitResult Commit;
+		FGuid ActiveId;
+		int32 TargetRound = 0;
+		if (!TestTrue(FString::Printf(TEXT("P51 %s 비공격 행동"), Label), Battle.Runtime->ExecuteBasicAction(Request, Commit))
+			|| !TestTrue(FString::Printf(TEXT("P51 %s 대상 차례 시작"), Label), Battle.Runtime->BeginCurrentActivation(ActiveId, TargetRound))
+			|| !TestEqual(FString::Printf(TEXT("P51 %s 대상 차례"), Label), ActiveId, Battle.TargetId))
+		{
+			return false;
+		}
+		FBattleActionRequest End;
+		End.UnitInstanceId = Battle.TargetId;
+		End.ExpectedRoundNumber = TargetRound;
+		End.Type = EBattleActionType::EndActivation;
+		return TestTrue(FString::Printf(TEXT("P51 %s 대상 차례 종료"), Label), Battle.Runtime->ExecuteBasicAction(End, Commit))
+			&& TestTrue(FString::Printf(TEXT("P51 %s 다음 라운드 시작"), Label), Battle.Runtime->BeginCurrentActivation(ActiveId, Battle.Round))
+			&& TestEqual(FString::Printf(TEXT("P51 %s 공격자 차례"), Label), ActiveId, Battle.AttackerId);
+	};
+	const auto FindSeed = [](TFunctionRef<bool(FRandomStream&)> Predicate)
+	{
+		for (int32 Seed = 0; Seed < 100000; ++Seed)
+		{
+			FRandomStream Stream(Seed);
+			if (Predicate(Stream))
+			{
+				return Seed;
+			}
+		}
+		return int32(INDEX_NONE);
+	};
+
+	// TC-01·02·17: 집중 꽃, 손상 전 부위 4행동. 누적 18·36·72(발동 +36)·90, 직접 피해는 항상 18.
+	{
+		const FP51Battle Battle = StartBattle(TEXT("TC01"), Focus, Target, 51);
+		const int32 ExpectedStack[4] = {1, 2, 0, 1};
+		const int32 ExpectedAccumulation[4] = {18, 36, 72, 90};
+		const EGajiBloomKind ExpectedKind[4] = {EGajiBloomKind::None, EGajiBloomKind::None,
+			EGajiBloomKind::FocusAccumulation, EGajiBloomKind::None};
+		const EPartState ExpectedState[4] = {EPartState::Normal, EPartState::Normal, EPartState::Normal, EPartState::Damaged};
+		for (int32 Index = 0; Battle.Runtime && Index < 4; ++Index)
+		{
+			FSkillExecutionResult Result;
+			if (!Execute(Battle, BluntHit, RootId, Result, FString::Printf(TEXT("TC01 %d번째"), Index + 1)))
+			{
+				break;
+			}
+			const FPartRuntime Root = GetPart(Battle, RootId);
+			TestEqual(FString::Printf(TEXT("P51 TC01 %d번째 스택"), Index + 1), GetState(Battle).FocusStack, ExpectedStack[Index]);
+			TestEqual(FString::Printf(TEXT("P51 TC01 %d번째 타격 누적"), Index + 1),
+				Accumulation(Root, EAttackType::Blunt), ExpectedAccumulation[Index]);
+			TestEqual(FString::Printf(TEXT("P51 TC01 %d번째 꽃"), Index + 1), Result.GajiBloom, ExpectedKind[Index]);
+			TestEqual(FString::Printf(TEXT("P51 TC02 %d번째 부위 상태"), Index + 1), Root.State, ExpectedState[Index]);
+			TestEqual(FString::Printf(TEXT("P51 TC17 %d번째 직접 피해 18"), Index + 1), Result.DirectDamageResult.FinalDamage, 18);
+			TestEqual(FString::Printf(TEXT("P51 TC17 %d번째 부위 HP"), Index + 1), Root.CurrentHP, 10000 - 18 * (Index + 1));
+		}
+		if (Battle.Runtime)
+		{
+			TestEqual(TEXT("P51 TC01 집중 발동 집계 1"), GetState(Battle).FocusBloomActivations, 1);
+		}
+	}
+
+	// TC-03: 3타 1행동은 스택 +1
+	{
+		const FP51Battle Battle = StartBattle(TEXT("TC03"), Focus, Target, 51);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, Blunt3, RootId, Result, TEXT("TC03"))
+			&& TestEqual(TEXT("P51 TC03 직접 타격 3개"), Result.DirectResults.Num(), 3))
+		{
+			TestEqual(TEXT("P51 TC03 스택 1"), GetState(Battle).FocusStack, 1);
+			TestEqual(TEXT("P51 TC03 누적 54"), Accumulation(GetPart(Battle, RootId), EAttackType::Blunt), 54);
+		}
+	}
+
+	// TC-19·08: 스택 2에서 3타 발동. 2타째에 손상(108 > 72)돼도 보상은 누적으로 고정, 3타째 분산은 기본 13.
+	{
+		const FP51Battle Battle = StartBattle(TEXT("TC19"), Focus, Target, 51);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, BluntHit, RootId, Result, TEXT("TC19 준비1"))
+			&& Execute(Battle, BluntHit, RootId, Result, TEXT("TC19 준비2"))
+			&& Execute(Battle, Blunt3, RootId, Result, TEXT("TC19 발동"))
+			&& TestEqual(TEXT("P51 TC19 직접 타격 3개"), Result.DirectResults.Num(), 3))
+		{
+			int32 HitCount = 0;
+			int32 BloomAppliedCount = 0;
+			for (const FSkillDirectTargetResult& Direct : Result.DirectResults)
+			{
+				HitCount += Direct.Outcome == ESkillTargetOutcome::Hit ? 1 : 0;
+				BloomAppliedCount += Direct.bGajiBloomApplied ? 1 : 0;
+				TestEqual(TEXT("P51 TC17 발동 행동 직접 피해 18"), Direct.DirectDamageResult.FinalDamage, 18);
+			}
+			const FGajiCombatState State = GetState(Battle);
+			TestEqual(TEXT("P51 TC19 명중 3"), HitCount, 3);
+			TestEqual(TEXT("P51 TC19 보정 타격 표시 = 명중 수 3"), BloomAppliedCount, 3);
+			TestEqual(TEXT("P51 TC19 발동 행동 표시 1개 (누적)"), Result.GajiBloom, EGajiBloomKind::FocusAccumulation);
+			TestEqual(TEXT("P51 TC19 발동 집계 1"), State.FocusBloomActivations, 1);
+			TestEqual(TEXT("P51 TC19 발동 뒤 스택 0"), State.FocusStack, 0);
+			const FPartRuntime Root = GetPart(Battle, RootId);
+			TestEqual(TEXT("P51 TC08 누적 36 + 36×3 = 144"), Accumulation(Root, EAttackType::Blunt), 144);
+			TestEqual(TEXT("P51 TC08 행동 중 손상"), Root.State, EPartState::Damaged);
+			if (TestEqual(TEXT("P51 TC08 분산 1건 (3타째)"), Result.SecondaryResults.Num(), 1))
+			{
+				TestEqual(TEXT("P51 TC08 분산 종류"), Result.SecondaryResults[0].DamageType, ESecondaryDamageType::DamagedDispersion);
+				TestEqual(TEXT("P51 TC08 분산 증폭 없음 13"), Result.SecondaryResults[0].AllocatedDamage, 13);
+				TestEqual(TEXT("P51 TC08 분산 적용 13"), Result.SecondaryResults[0].AppliedDamage, 13);
+			}
+		}
+	}
+
+	// TC-53-04: 스택 2에서 비필중 3타로 발동, 3타 중 2타 명중 → 꽃 알림 2회, 발동 집계 1, 스택 0.
+	{
+		USkillDefinition* Blunt3Roll = MakeSkill(TEXT("P53Blunt3Roll"), EAttackType::Blunt, false, 3, ESkillTargetMode::Single);
+		bool bFound = false;
+		for (int32 Seed = 1; Seed < 200 && !bFound; ++Seed)
+		{
+			const FP51Battle Battle = StartBattle(TEXT("TC53-04"), Focus, Target, Seed);
+			FSkillExecutionResult Result;
+			if (!Battle.Runtime || !Execute(Battle, BluntHit, RootId, Result, TEXT("TC53-04 준비1"))
+				|| !Execute(Battle, BluntHit, RootId, Result, TEXT("TC53-04 준비2")))
+			{
+				break;
+			}
+			int32 BloomHitCount = 0;
+			const FDelegateHandle Counter = Battle.Runtime->OnGajiBloomHit.AddLambda([&BloomHitCount](FGuid, FName, EGajiBloomKind)
+			{
+				++BloomHitCount;
+			});
+			const bool bExecuted = Execute(Battle, Blunt3Roll, RootId, Result, FString::Printf(TEXT("TC53-04 Seed %d 발동"), Seed));
+			Battle.Runtime->OnGajiBloomHit.Remove(Counter);
+			if (!bExecuted) break;
+			const int32 HitCount = Algo::CountIf(Result.DirectResults, [](const FSkillDirectTargetResult& Direct)
+			{
+				return Direct.Outcome == ESkillTargetOutcome::Hit;
+			});
+			if (Result.DirectResults.Num() != 3 || HitCount != 2) continue;
+			bFound = true;
+			const FGajiCombatState State = GetState(Battle);
+			TestEqual(TEXT("P53 TC04 3타 중 2타 명중 → 꽃 알림 2"), BloomHitCount, 2);
+			TestEqual(TEXT("P53 TC04 발동 행동 표시 (누적)"), Result.GajiBloom, EGajiBloomKind::FocusAccumulation);
+			TestEqual(TEXT("P53 TC04 발동 집계 1"), State.FocusBloomActivations, 1);
+			TestEqual(TEXT("P53 TC04 발동 뒤 스택 0"), State.FocusStack, 0);
+		}
+		TestTrue(TEXT("P53 TC04 3타 중 2타 명중 Seed 찾기"), bFound);
+	}
+
+	// TC-09: 이미 손상된 부위 발동. 직접 20 → 분산 15 → ×2 = 30 → 받는 HP 20 상한. 누적 증폭 없음.
+	{
+		const FP51Battle Battle = StartBattle(TEXT("TC09"), Focus, Target20, 51);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, BluntHit, RootId, Result, TEXT("TC09 준비1"))
+			&& Execute(Battle, BluntHit, RootId, Result, TEXT("TC09 준비2"))
+			&& TestTrue(TEXT("P51 TC09 부위 손상 준비"), Battle.Runtime->SetPartState(Battle.TargetId, RootId, EPartState::Damaged))
+			&& TestTrue(TEXT("P51 TC09 받는 HP 20 준비"), Battle.Runtime->ChangePartHP(Battle.TargetId, ChildId, -9980))
+			&& Execute(Battle, BluntHit, RootId, Result, TEXT("TC09 발동")))
+		{
+			TestEqual(TEXT("P51 TC09 발동은 분산"), Result.GajiBloom, EGajiBloomKind::FocusDispersion);
+			TestEqual(TEXT("P51 TC09 직접 피해 20"), Result.DirectDamageResult.FinalDamage, 20);
+			TestEqual(TEXT("P51 TC09 누적 증폭 없음 40 + 20"), Accumulation(GetPart(Battle, RootId), EAttackType::Blunt), 60);
+			if (TestEqual(TEXT("P51 TC09 분산 1건"), Result.SecondaryResults.Num(), 1))
+			{
+				TestEqual(TEXT("P51 TC09 분산 몫 15×2 = 30"), Result.SecondaryResults[0].AllocatedDamage, 30);
+				TestEqual(TEXT("P51 TC09 받는 HP 상한 20"), Result.SecondaryResults[0].AppliedDamage, 20);
+			}
+			TestEqual(TEXT("P51 TC09 받는 부위 HP 0"), GetPart(Battle, ChildId).CurrentHP, 0);
+		}
+	}
+
+	// 분산 순서: 받는 부위 2개, Pool 15 → 8·7 → 발동 16·14 (×2 뒤 나누기라면 15·15)
+	{
+		const FP51Battle Battle = StartBattle(TEXT("분산 순서"), Focus, TargetTwo, 51);
+		if (Battle.Runtime && TestTrue(TEXT("P51 분산 순서 손상 준비"),
+			Battle.Runtime->SetPartState(Battle.TargetId, RootId, EPartState::Damaged)))
+		{
+			const int32 ExpectedChild[3] = {8, 8, 16};
+			const int32 ExpectedChild2[3] = {7, 7, 14};
+			for (int32 Index = 0; Index < 3; ++Index)
+			{
+				FSkillExecutionResult Result;
+				if (!Execute(Battle, BluntHit, RootId, Result, FString::Printf(TEXT("분산 순서 %d번째"), Index + 1)))
+				{
+					break;
+				}
+				const FSecondaryDamageResult* Child = FindSecondary(Result, ChildId);
+				const FSecondaryDamageResult* Child2 = FindSecondary(Result, Child2Id);
+				if (TestNotNull(TEXT("P51 분산 순서 Child 몫"), Child) && TestNotNull(TEXT("P51 분산 순서 Child2 몫"), Child2))
+				{
+					TestEqual(FString::Printf(TEXT("P51 분산 순서 %d번째 Child"), Index + 1), Child->AppliedDamage, ExpectedChild[Index]);
+					TestEqual(FString::Printf(TEXT("P51 분산 순서 %d번째 Child2"), Index + 1), Child2->AppliedDamage, ExpectedChild2[Index]);
+				}
+			}
+			TestEqual(TEXT("P51 분산 순서 누적 증폭 없음 60"), Accumulation(GetPart(Battle, RootId), EAttackType::Blunt), 60);
+		}
+	}
+
+	// TC-05: 스택 2 → 방어 → 다음 라운드 같은 부위 명중은 발동
+	{
+		FP51Battle Battle = StartBattle(TEXT("TC05"), Focus, Target, 51);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, BluntHit, RootId, Result, TEXT("TC05 준비1"))
+			&& Execute(Battle, BluntHit, RootId, Result, TEXT("TC05 준비2"))
+			&& PassTurn(Battle, EBattleActionType::Guard, TEXT("TC05 방어")))
+		{
+			const FGajiCombatState State = GetState(Battle);
+			TestEqual(TEXT("P51 TC05 방어·차례 경계 뒤 스택 2 유지"), State.FocusStack, 2);
+			TestTrue(TEXT("P51 TC05 방어·차례 경계 뒤 열매 조건 유지"), State.bFocusFruitReady);
+			if (Execute(Battle, BluntHit, RootId, Result, TEXT("TC05 발동")))
+			{
+				TestEqual(TEXT("P51 TC05 발동"), Result.GajiBloom, EGajiBloomKind::FocusAccumulation);
+				TestEqual(TEXT("P51 TC05 누적 36 + 36"), Accumulation(GetPart(Battle, RootId), EAttackType::Blunt), 72);
+			}
+		}
+	}
+
+	// TC-15: 전환 A → 대기·차례 경계 → A는 미적용 → B는 적용
+	{
+		FP51Battle Battle = StartBattle(TEXT("TC15"), Switch, Target, 51);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, BluntHit, RootId, Result, TEXT("TC15 A"))
+			&& PassTurn(Battle, EBattleActionType::Wait, TEXT("TC15 대기")))
+		{
+			TestEqual(TEXT("P51 TC15 대기 뒤 직전 표적 A 유지"), GetState(Battle).LastPartId, RootId);
+			if (Execute(Battle, BluntHit, RootId, Result, TEXT("TC15 다시 A")))
+			{
+				TestEqual(TEXT("P51 TC15 A→A 꽃 없음"), Result.GajiBloom, EGajiBloomKind::None);
+				TestEqual(TEXT("P51 TC15 A 누적 25 + 18"), Accumulation(GetPart(Battle, RootId), EAttackType::Blunt), 43);
+			}
+			if (Execute(Battle, BluntHit, ChildId, Result, TEXT("TC15 B")))
+			{
+				TestEqual(TEXT("P51 TC15 A→B 전환 꽃"), Result.GajiBloom, EGajiBloomKind::Switch);
+				TestEqual(TEXT("P51 TC15 B 누적 25"), Accumulation(GetPart(Battle, ChildId), EAttackType::Blunt), 25);
+				TestEqual(TEXT("P51 TC15 전환 집계 2"), GetState(Battle).SwitchBloomActivations, 2);
+			}
+		}
+	}
+
+	// TC-07: 이번 공격으로 집중 부위 절단 → 스택 0·대상 없음·열매 해제, 전환 기억 유지
+	{
+		const FP51Battle Battle = StartBattle(TEXT("TC07 절단"), Focus, Target, 51);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, SlashHit, RootId, Result, TEXT("TC07 절단 준비"))
+			&& TestEqual(TEXT("P51 TC07 절단 전 스택 1"), GetState(Battle).FocusStack, 1)
+			&& Execute(Battle, SlashHit, RootId, Result, TEXT("TC07 절단")))
+		{
+			const FGajiCombatState State = GetState(Battle);
+			TestEqual(TEXT("P51 TC07 절단됨 (참격 36 > 20)"), GetPart(Battle, RootId).State, EPartState::Severed);
+			TestFalse(TEXT("P51 TC07 절단 뒤 집중 대상 없음"), State.FocusUnitId.IsValid());
+			TestEqual(TEXT("P51 TC07 절단 뒤 집중 부위 없음"), State.FocusPartId, FName(NAME_None));
+			TestEqual(TEXT("P51 TC07 절단 뒤 스택 0"), State.FocusStack, 0);
+			TestFalse(TEXT("P51 TC07 절단 뒤 열매 해제"), State.bFocusFruitReady);
+			TestEqual(TEXT("P51 TC07 절단 뒤 직전 표적 적 유지"), State.LastUnitId, Battle.TargetId);
+			TestEqual(TEXT("P51 TC07 절단 뒤 직전 표적 부위 유지"), State.LastPartId, RootId);
+		}
+	}
+	{
+		const FP51Battle Battle = StartBattle(TEXT("TC07 사망"), Focus, Target, 51);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, BluntHit, RootId, Result, TEXT("TC07 사망 준비"))
+			&& TestTrue(TEXT("P51 TC07 사망 처리"), Battle.Runtime->ChangeTotalHP(Battle.TargetId, -100000)))
+		{
+			const FGajiCombatState State = GetState(Battle);
+			TestTrue(TEXT("P51 TC07 대상 사망"), Battle.Runtime->IsUnitDead(Battle.TargetId));
+			TestFalse(TEXT("P51 TC07 사망 뒤 집중 대상 없음"), State.FocusUnitId.IsValid());
+			TestEqual(TEXT("P51 TC07 사망 뒤 스택 0"), State.FocusStack, 0);
+			TestFalse(TEXT("P51 TC07 사망 뒤 열매 해제"), State.bFocusFruitReady);
+			TestEqual(TEXT("P51 TC07 사망 뒤 직전 표적 유지"), State.LastPartId, RootId);
+		}
+	}
+
+	// TC-16: 전환 A 공격 → A 절단 → 다음 공격(B)은 ×1.4
+	{
+		const FP51Battle Battle = StartBattle(TEXT("TC16"), Switch, Target, 51);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, BluntHit, RootId, Result, TEXT("TC16 A"))
+			&& TestTrue(TEXT("P51 TC16 A 절단"), Battle.Runtime->SetPartState(Battle.TargetId, RootId, EPartState::Severed))
+			&& Execute(Battle, BluntHit, ChildId, Result, TEXT("TC16 다음 공격")))
+		{
+			TestEqual(TEXT("P51 TC16 절단 뒤 전환 꽃"), Result.GajiBloom, EGajiBloomKind::Switch);
+			TestEqual(TEXT("P51 TC16 절단 뒤 누적 25"), Accumulation(GetPart(Battle, ChildId), EAttackType::Blunt), 25);
+		}
+	}
+
+	// TC-10: 집중 열매. 첫 행동 68.5(+0) → 필중 명중 → 다음 행동 73.5(+5). 비필중·고정 Seed.
+	{
+		const FP51Battle Battle = StartBattle(TEXT("TC10"), Focus, Target, 51);
+		FSkillExecutionResult First;
+		FSkillExecutionResult Hit;
+		FSkillExecutionResult Next;
+		if (Battle.Runtime && Execute(Battle, BluntRoll, RootId, First, TEXT("TC10 첫 행동"))
+			&& Execute(Battle, BluntHit, RootId, Hit, TEXT("TC10 필중 명중"))
+			&& Execute(Battle, BluntRoll, RootId, Next, TEXT("TC10 다음 행동")))
+		{
+			TestEqual(TEXT("P51 TC10 첫 행동 적중률 68.5"), First.HitCheckResult.HitChance, 68.5f);
+			TestEqual(TEXT("P51 TC10 첫 행동 적중 여부는 Roll ≤ 685"), First.HitCheckResult.bHit, First.HitCheckResult.Roll <= 685);
+			TestEqual(TEXT("P51 TC10 다음 행동 적중률 73.5"), Next.HitCheckResult.HitChance, 73.5f);
+			TestEqual(TEXT("P51 TC10 다음 행동 적중 여부는 Roll ≤ 735"), Next.HitCheckResult.bHit, Next.HitCheckResult.Roll <= 735);
+		}
+	}
+
+	// TC-11: 전환 꽃, 전투 첫 공격. 적중률 73.5(비필중) / 누적 18×1.4 = 25(필중)
+	{
+		const FP51Battle Battle = StartBattle(TEXT("TC11 적중률"), Switch, Target, 51);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, BluntRoll, RootId, Result, TEXT("TC11 적중률")))
+		{
+			TestEqual(TEXT("P51 TC11 첫 공격 적중률 73.5"), Result.HitCheckResult.HitChance, 73.5f);
+			TestEqual(TEXT("P51 TC11 적중 여부는 Roll ≤ 735"), Result.HitCheckResult.bHit, Result.HitCheckResult.Roll <= 735);
+		}
+	}
+	{
+		const FP51Battle Battle = StartBattle(TEXT("TC11 누적"), Switch, Target, 51);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, BluntHit, RootId, Result, TEXT("TC11 누적")))
+		{
+			TestEqual(TEXT("P51 TC11 누적 25"), Accumulation(GetPart(Battle, RootId), EAttackType::Blunt), 25);
+			TestEqual(TEXT("P51 TC11 직접 피해 18 유지"), Result.DirectDamageResult.FinalDamage, 18);
+			TestEqual(TEXT("P51 TC11 부위 HP 감소 18"), GetPart(Battle, RootId).CurrentHP, 10000 - 18);
+			TestEqual(TEXT("P51 TC11 전환 꽃"), Result.GajiBloom, EGajiBloomKind::Switch);
+			TestTrue(TEXT("P51 TC11 보정 타격 표시"), Result.DirectResults[0].bGajiBloomApplied);
+			TestEqual(TEXT("P51 TC11 전환 집계 1"), GetState(Battle).SwitchBloomActivations, 1);
+		}
+	}
+
+	// 참격 행동은 꽃 누적 배율 없음(타격 한정). 발동 표시·집계는 한다.
+	{
+		const FP51Battle Battle = StartBattle(TEXT("참격"), Switch, Target, 51);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, SlashHit, RootId, Result, TEXT("참격")))
+		{
+			TestEqual(TEXT("P51 참격 누적 18 (×1.4 없음)"), Accumulation(GetPart(Battle, RootId), EAttackType::Slash), 18);
+			TestEqual(TEXT("P51 참격 행동도 전환 꽃 표시"), Result.GajiBloom, EGajiBloomKind::Switch);
+			TestTrue(TEXT("P51 참격 보정 타격 표시"), Result.DirectResults[0].bGajiBloomApplied);
+			TestEqual(TEXT("P51 참격 전환 집계 1"), GetState(Battle).SwitchBloomActivations, 1);
+		}
+	}
+
+	// TC-18: 전체 공격, 주 부위 Root만 보정. 적중률 73.5 / 68.5(비필중), 누적 25 / 18(필중)
+	{
+		const FP51Battle Battle = StartBattle(TEXT("TC18 적중률"), Switch, Target, 51);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, AllRoll, RootId, Result, TEXT("TC18 적중률")))
+		{
+			const FSkillDirectTargetResult* Root = FindDirect(Result, RootId);
+			const FSkillDirectTargetResult* Child = FindDirect(Result, ChildId);
+			if (TestNotNull(TEXT("P51 TC18 주 부위 타격"), Root) && TestNotNull(TEXT("P51 TC18 비주 부위 타격"), Child))
+			{
+				TestEqual(TEXT("P51 TC18 주 부위 적중률 73.5"), Root->HitCheckResult.HitChance, 73.5f);
+				TestEqual(TEXT("P51 TC18 비주 부위 적중률 68.5"), Child->HitCheckResult.HitChance, 68.5f);
+			}
+		}
+	}
+	{
+		const FP51Battle Battle = StartBattle(TEXT("TC18 누적"), Switch, Target, 51);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, AllHit, RootId, Result, TEXT("TC18 누적")))
+		{
+			const FSkillDirectTargetResult* Root = FindDirect(Result, RootId);
+			const FSkillDirectTargetResult* Child = FindDirect(Result, ChildId);
+			if (TestNotNull(TEXT("P51 TC18 주 부위 타격"), Root) && TestNotNull(TEXT("P51 TC18 비주 부위 타격"), Child))
+			{
+				TestTrue(TEXT("P51 TC18 주 부위 보정 표시"), Root->bGajiBloomApplied);
+				TestFalse(TEXT("P51 TC18 비주 부위 보정 표시 없음"), Child->bGajiBloomApplied);
+			}
+			TestEqual(TEXT("P51 TC18 주 부위 누적 25"), Accumulation(GetPart(Battle, RootId), EAttackType::Blunt), 25);
+			TestEqual(TEXT("P51 TC18 비주 부위 누적 18"), Accumulation(GetPart(Battle, ChildId), EAttackType::Blunt), 18);
+		}
+	}
+
+	// TC-04 실행: 집중 스택 1에서 같은 부위 비필중 공격이 빗나감 → 스택·열매 유지
+	{
+		// 라운드 순서 Roll 2회 → 필중 명중 Roll → 골절 Roll → 이번 명중 Roll(> 735)
+		const int32 Seed = FindSeed([](FRandomStream& Stream)
+		{
+			Stream.RandRange(1, 8);
+			Stream.RandRange(1, 8);
+			Stream.RandRange(1, 1000);
+			Stream.FRand();
+			return Stream.RandRange(1, 1000) > 735;
+		});
+		const FP51Battle Battle = TestNotEqual(TEXT("P51 TC04 빗나감 Seed 찾기"), Seed, int32(INDEX_NONE))
+			? StartBattle(TEXT("TC04 빗나감"), Focus, Target, Seed) : FP51Battle();
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, BluntHit, RootId, Result, TEXT("TC04 준비"))
+			&& Execute(Battle, BluntRoll, RootId, Result, TEXT("TC04 빗나감")))
+		{
+			const FGajiCombatState State = GetState(Battle);
+			TestEqual(TEXT("P51 TC04 빗나감 결과"), Result.DirectResults[0].Outcome, ESkillTargetOutcome::Miss);
+			TestEqual(TEXT("P51 TC04 열매 적용 적중률 73.5"), Result.HitCheckResult.HitChance, 73.5f);
+			TestEqual(TEXT("P51 TC04 빗나감 꽃 없음"), Result.GajiBloom, EGajiBloomKind::None);
+			TestEqual(TEXT("P51 TC04 빗나감 스택 1 유지"), State.FocusStack, 1);
+			TestTrue(TEXT("P51 TC04 빗나감 열매 조건 유지"), State.bFocusFruitReady);
+		}
+	}
+
+	// TC-14 실행: 전환 첫 공격 B가 빗나감 → 집계 없음 → 다시 B는 전환 아님
+	{
+		const int32 Seed = FindSeed([](FRandomStream& Stream)
+		{
+			Stream.RandRange(1, 8);
+			Stream.RandRange(1, 8);
+			return Stream.RandRange(1, 1000) > 735;
+		});
+		const FP51Battle Battle = TestNotEqual(TEXT("P51 TC14 빗나감 Seed 찾기"), Seed, int32(INDEX_NONE))
+			? StartBattle(TEXT("TC14 빗나감"), Switch, Target, Seed) : FP51Battle();
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, BluntRoll, RootId, Result, TEXT("TC14 빗나감")))
+		{
+			TestEqual(TEXT("P51 TC14 빗나감 결과"), Result.DirectResults[0].Outcome, ESkillTargetOutcome::Miss);
+			TestEqual(TEXT("P51 TC14 빗나감 꽃 없음"), Result.GajiBloom, EGajiBloomKind::None);
+			TestFalse(TEXT("P51 TC14 빗나감 보정 타격 표시 없음"), Result.DirectResults[0].bGajiBloomApplied);
+			TestEqual(TEXT("P51 TC14 빗나감 집계 0"), GetState(Battle).SwitchBloomActivations, 0);
+			TestEqual(TEXT("P51 TC14 빗나가도 직전 표적 B"), GetState(Battle).LastPartId, RootId);
+			if (Execute(Battle, BluntHit, RootId, Result, TEXT("TC14 다시 B")))
+			{
+				TestEqual(TEXT("P51 TC14 B→B 꽃 없음"), Result.GajiBloom, EGajiBloomKind::None);
+				TestEqual(TEXT("P51 TC14 B→B 누적 18"), Accumulation(GetPart(Battle, RootId), EAttackType::Blunt), 18);
+			}
+		}
+	}
+
+	// TC-20: 새 전투 시작은 초기 상태, 입력 효과는 그대로 복사
+	{
+		const FP51Battle Battle = StartBattle(TEXT("TC20"), Focus, Target, 51);
+		if (Battle.Runtime)
+		{
+			FBattleUnitRuntime Unit;
+			Battle.Runtime->GetUnitRuntime(Battle.AttackerId, Unit);
+			const FGajiCombatState& State = Unit.GajiState;
+			TestFalse(TEXT("P51 TC20 집중 대상 없음"), State.FocusUnitId.IsValid());
+			TestEqual(TEXT("P51 TC20 집중 부위 없음"), State.FocusPartId, FName(NAME_None));
+			TestEqual(TEXT("P51 TC20 스택 0"), State.FocusStack, 0);
+			TestFalse(TEXT("P51 TC20 열매 조건 없음"), State.bFocusFruitReady);
+			TestFalse(TEXT("P51 TC20 직전 표적 없음"), State.LastUnitId.IsValid());
+			TestEqual(TEXT("P51 TC20 직전 부위 없음"), State.LastPartId, FName(NAME_None));
+			TestEqual(TEXT("P51 TC20 집중 집계 0"), State.FocusBloomActivations, 0);
+			TestEqual(TEXT("P51 TC20 전환 집계 0"), State.SwitchBloomActivations, 0);
+			TestEqual(TEXT("P51 입력 복사 열매 5"), Unit.GajiEffects.FocusAccuracyBonus, 5);
+			TestEqual(TEXT("P51 입력 복사 꽃 200"), Unit.GajiEffects.FocusBloomPercent, 200);
+			TestEqual(TEXT("P51 입력 복사 발동 3"), Unit.GajiEffects.FocusBloomTriggerCount, 3);
+			FBattleUnitRuntime TargetUnit;
+			Battle.Runtime->GetUnitRuntime(Battle.TargetId, TargetUnit);
+			TestEqual(TEXT("P51 다른 유닛 효과 없음"), TargetUnit.GajiEffects.FocusBloomPercent, 0);
+		}
+	}
+
+	// StartBattle 입력 거절: 음수, 배율 1~99, 꽃 켜짐+발동 0, 집중·전환 동시
+	{
+		TArray<FGajiCombatEffects> BadEffects;
+		BadEffects.AddDefaulted_GetRef().FocusAccuracyBonus = -1;
+		BadEffects.AddDefaulted_GetRef().SwitchBloomPercent = -140;
+		FGajiCombatEffects& LowPercent = BadEffects.Add_GetRef(Focus);
+		LowPercent.FocusBloomPercent = 50;
+		FGajiCombatEffects& NoTrigger = BadEffects.Add_GetRef(Focus);
+		NoTrigger.FocusBloomTriggerCount = 0;
+		FGajiCombatEffects& Both = BadEffects.Add_GetRef(Focus);
+		Both.SwitchAccuracyBonus = 5;
+		for (int32 Index = 0; Index < BadEffects.Num() * 2; ++Index)
+		{
+			const bool bAllySide = Index >= BadEffects.Num();
+			UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+			UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>(Runtime);
+			FBattleParticipantInput AllyInput;
+			AllyInput.Definition = Target;
+			AllyInput.PartyEquipmentState = Party;
+			AllyInput.CharacterId = FGuid::NewGuid();
+			FBattleParticipantInput EnemyInput;
+			EnemyInput.Definition = Attacker;
+			(bAllySide ? AllyInput : EnemyInput).GajiEffects = BadEffects[Index % BadEffects.Num()];
+			if (TestTrue(TEXT("P51 거절 준비 등록"), Party->RegisterCharacter(AllyInput.CharacterId, Target)))
+			{
+				TestFalse(FString::Printf(TEXT("P51 잘못된 가지 입력 %d (%s) 거절"), Index % BadEffects.Num(),
+					bAllySide ? TEXT("아군") : TEXT("적")), Runtime->StartBattle({AllyInput}, {EnemyInput}, 51));
+				TestEqual(TEXT("P51 거절 뒤 전투 시작 전"), Runtime->GetBattlePhase(), EBattlePhase::NotStarted);
+			}
+		}
+	}
+
+	// 효과 없음 회귀: P50 값 그대로(적중률 68.5, 첫 Roll은 기대 난수열 첫 값, 누적 18, 표시 없음)
+	{
+		const FP51Battle Battle = StartBattle(TEXT("효과 없음"), FGajiCombatEffects(), Target, 51);
+		FSkillExecutionResult Roll;
+		FSkillExecutionResult Hit;
+		if (Battle.Runtime && Execute(Battle, BluntRoll, RootId, Roll, TEXT("효과 없음 비필중"))
+			&& Execute(Battle, BluntHit, ChildId, Hit, TEXT("효과 없음 필중")))
+		{
+			FRandomStream Expected(51);
+			Expected.RandRange(1, 8);
+			Expected.RandRange(1, 8);
+			TestEqual(TEXT("P51 효과 없음 적중률 68.5"), Roll.HitCheckResult.HitChance, 68.5f);
+			TestEqual(TEXT("P51 효과 없음 Roll은 기대 난수열 첫 값"), Roll.HitCheckResult.Roll, Expected.RandRange(1, 1000));
+			TestEqual(TEXT("P51 효과 없음 누적 18"), Accumulation(GetPart(Battle, ChildId), EAttackType::Blunt), 18);
+			TestEqual(TEXT("P51 효과 없음 꽃 없음"), Hit.GajiBloom, EGajiBloomKind::None);
+			TestFalse(TEXT("P51 효과 없음 보정 타격 표시 없음"), Hit.DirectResults[0].bGajiBloomApplied);
+			TestEqual(TEXT("P51 효과 없음 스택 0"), GetState(Battle).FocusStack, 0);
+		}
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGajiWearerApplyTest, "ProjectTAL.P67.GajiWearerApply",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FGajiWearerApplyTest::RunTest(const FString& Parameters)
+{
+	// P51 틀: 공격자 명중 82·속도 100. 대상은 방어 10·회피 8·속도 11 → 피해 20은 직접 18, 적중률 68.5.
+	const FName RootId(TEXT("Root"));
+	const FName ChildId(TEXT("Child"));
+	const FName HandId(TEXT("HandA"));
+	const auto MakeUnit = [](const float Speed, const float Defense, const TArray<FName>& PartIds)
+	{
+		UUnitDefinition* Unit = NewObject<UUnitDefinition>();
+		Unit->MaxTotalHP = 100000;
+		Unit->Speed = Speed;
+		Unit->Accuracy = 82.0f;
+		Unit->EvasionRate = 8.0f;
+		Unit->Defense = Defense;
+		Unit->bUsesActionPoints = true;
+		Unit->MaxActionPoints = 50;
+		Unit->InitialActionPoints = 50;
+		for (const FName PartId : PartIds)
+		{
+			FPartDefinition Part;
+			Part.PartId = PartId;
+			Part.DisplayName = FText::FromName(PartId);
+			Part.MaxHP = 10000;
+			for (const FName OtherId : PartIds)
+			{
+				if (OtherId != PartId && (PartId == PartIds[0] || OtherId == PartIds[0]))
+				{
+					Part.ConnectedPartIds.Add(OtherId);
+				}
+			}
+			Part.AttackTypes.FindChecked(EAttackType::Blunt).bCanDestroy = true;
+			Part.AttackTypes.FindChecked(EAttackType::Blunt).DestructionResistance = 72;
+			Unit->Parts.Add(Part);
+		}
+		Unit->InitialTargetPartId = PartIds[0];
+		return Unit;
+	};
+	UUnitDefinition* Attacker = MakeUnit(100.0f, 0.0f, {HandId});
+	UUnitDefinition* Target = MakeUnit(11.0f, 10.0f, {RootId, ChildId});
+	const auto MakeSkill = [&](const TCHAR* SkillId, const bool bAlwaysHits)
+	{
+		USkillDefinition* Skill = NewObject<USkillDefinition>();
+		Skill->SkillId = SkillId;
+		Skill->DisplayName = FText::FromString(SkillId);
+		Skill->AttackType = EAttackType::Blunt;
+		Skill->BaseDamage = 20.0f;
+		Skill->ActionPointCost = 1;
+		Skill->bAlwaysHits = bAlwaysHits;
+		Skill->UsageParts.PartIds = {HandId};
+		return Skill;
+	};
+	USkillDefinition* BluntHit = MakeSkill(TEXT("P67BluntHit"), true);
+	USkillDefinition* BluntRoll = MakeSkill(TEXT("P67BluntRoll"), false);
+
+	const auto EffectsText = [](const FGajiCombatEffects& Effects)
+	{
+		return FString::Printf(TEXT("방어%d 속도%d 집중명중%d 집중꽃%d/%d 전환명중%d 전환꽃%d"),
+			Effects.FocusDefenseBonus, Effects.SwitchSpeedBonus, Effects.FocusAccuracyBonus,
+			Effects.FocusBloomPercent, Effects.FocusBloomTriggerCount, Effects.SwitchAccuracyBonus,
+			Effects.SwitchBloomPercent);
+	};
+	const FString NoEffects = EffectsText(FGajiCombatEffects());
+	FGajiCombatEffects Leaf;
+	Leaf.FocusDefenseBonus = 5;
+	FGajiCombatEffects Fruit = Leaf;
+	Fruit.FocusAccuracyBonus = 5;
+	FGajiCombatEffects Flower = Fruit;
+	Flower.FocusBloomPercent = 200;
+	Flower.FocusBloomTriggerCount = 3;
+	FGajiCombatEffects SpeedLeaf;
+	SpeedLeaf.SwitchSpeedBonus = 1;
+
+	// P18 EquipTestWeapon 방식: 아군 공격자는 무기가 있어야 스킬을 쓴다.
+	const auto EquipTestWeapon = [](UPartyEquipmentState* PartyState, const FGuid CharacterId, UUnitDefinition* Unit)
+	{
+		const FName ClassId(TEXT("P67TestWeapon"));
+		Unit->AllowedWeaponClassIds.AddUnique(ClassId);
+		UEquipmentDefinition* Weapon = NewObject<UEquipmentDefinition>(PartyState);
+		Weapon->EquipmentId = TEXT("P67TestWeapon");
+		Weapon->DisplayName = FText::FromString(TEXT("P67 Test Weapon"));
+		Weapon->WeaponData.WeaponClassId = ClassId;
+		Weapon->WeaponData.DamageMultiplier = 1.0f;
+		Weapon->WeaponData.AccuracyModifier = 0.0f;
+		Weapon->WeaponData.OperationProfile.PrimaryPartIds = {Unit->Parts[0].PartId};
+		FEquipmentInstance Instance;
+		return PartyState->CreateAndAddEquipment(Weapon, Instance)
+			&& PartyState->TryEquip(CharacterId, EEquipmentSlot::MainHand, Instance.EquipmentInstanceId).bSuccess;
+	};
+	struct FP67Unit
+	{
+		UUnitDefinition* Definition = nullptr;
+		FGajiCombatEffects Effects;
+	};
+	struct FP67Battle
+	{
+		UBattleRuntime* Runtime = nullptr;
+		TArray<FGuid> AllyIds;
+		FGuid EnemyId;
+		FGuid ActiveId;
+		int32 Round = 0;
+	};
+	const auto Start = [&](const FString& Label, const TArray<FP67Unit>& AllySpecs, const FP67Unit& EnemySpec,
+		const int32 Seed, const bool bAllyWeapon)
+	{
+		FP67Battle Battle;
+		UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+		UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>(Runtime);
+		TArray<FBattleParticipantInput> AllyInputs;
+		for (const FP67Unit& Spec : AllySpecs)
+		{
+			FBattleParticipantInput& Input = AllyInputs.AddDefaulted_GetRef();
+			Input.Definition = Spec.Definition;
+			Input.PartyEquipmentState = Party;
+			Input.CharacterId = FGuid::NewGuid();
+			Input.GajiEffects = Spec.Effects;
+			if (!Party->RegisterCharacter(Input.CharacterId, Spec.Definition)
+				|| (bAllyWeapon && !EquipTestWeapon(Party, Input.CharacterId, Spec.Definition)))
+			{
+				AddError(FString::Printf(TEXT("P67 %s: 아군 준비 실패"), *Label));
+				return Battle;
+			}
+		}
+		FBattleParticipantInput EnemyInput;
+		EnemyInput.Definition = EnemySpec.Definition;
+		EnemyInput.GajiEffects = EnemySpec.Effects;
+		if (!Runtime->StartBattle(AllyInputs, {EnemyInput}, Seed)
+			|| !Runtime->BeginCurrentActivation(Battle.ActiveId, Battle.Round))
+		{
+			AddError(FString::Printf(TEXT("P67 %s: 전투 시작 실패"), *Label));
+			return Battle;
+		}
+		for (const FBattleUnitRuntime& Unit : Runtime->GetAllies())
+		{
+			Battle.AllyIds.Add(Unit.UnitInstanceId);
+		}
+		Battle.EnemyId = Runtime->GetEnemies()[0].UnitInstanceId;
+		Battle.Runtime = Runtime;
+		return Battle;
+	};
+	const auto Execute = [&](const FP67Battle& Battle, const FGuid& ActorId, const FGuid& TargetId,
+		USkillDefinition* Skill, FSkillExecutionResult& OutResult, const FString& Label)
+	{
+		FSkillExecutionRequest Request;
+		Request.Skill = Skill;
+		Request.UnitInstanceId = ActorId;
+		Request.ExpectedRoundNumber = Battle.Round;
+		Request.TargetUnitInstanceId = TargetId;
+		Request.TargetPartId = RootId;
+		return TestTrue(FString::Printf(TEXT("P67 %s 실행"), *Label), Battle.Runtime->ExecuteSkill(Request, OutResult));
+	};
+	const auto UnitEffects = [&](const FP67Battle& Battle, const FGuid& UnitId)
+	{
+		FBattleUnitRuntime Unit;
+		Battle.Runtime->GetUnitRuntime(UnitId, Unit);
+		return EffectsText(Unit.GajiEffects);
+	};
+	const auto FindEntry = [](const FBattleRoundState& View, const FGuid& UnitId)
+	{
+		return View.OrderedEntries.FindByPredicate([&UnitId](const FRoundOrderEntry& Entry)
+		{
+			return Entry.UnitInstanceId == UnitId;
+		});
+	};
+	const auto FindSeed = [](TFunctionRef<bool(FRandomStream&)> Predicate)
+	{
+		for (int32 Seed = 0; Seed < 100000; ++Seed)
+		{
+			FRandomStream Stream(Seed);
+			if (Predicate(Stream))
+			{
+				return Seed;
+			}
+		}
+		return int32(INDEX_NONE);
+	};
+
+	// TC-01: 착용자 방어 10+5 → 직접 피해 17(20×100/115). 효과 없는 둘째 아군은 18, 적은 효과 0.
+	{
+		const FP67Battle Battle = Start(TEXT("TC01"), {{Target, Leaf}, {Target, FGajiCombatEffects()}},
+			{Attacker, FGajiCombatEffects()}, 51, false);
+		FSkillExecutionResult Wearer;
+		FSkillExecutionResult Other;
+		if (Battle.Runtime && Execute(Battle, Battle.EnemyId, Battle.AllyIds[0], BluntHit, Wearer, TEXT("TC01 착용자"))
+			&& Execute(Battle, Battle.EnemyId, Battle.AllyIds[1], BluntHit, Other, TEXT("TC01 다른 아군")))
+		{
+			TestEqual(TEXT("P67 TC01 착용자 직접 피해 17"), Wearer.DirectDamageResult.FinalDamage, 17);
+			TestEqual(TEXT("P67 TC01 다른 아군 직접 피해 18"), Other.DirectDamageResult.FinalDamage, 18);
+			TestEqual(TEXT("P67 TC01 착용자 효과 = 입력"), UnitEffects(Battle, Battle.AllyIds[0]), EffectsText(Leaf));
+			TestEqual(TEXT("P67 TC01 다른 아군 효과 없음"), UnitEffects(Battle, Battle.AllyIds[1]), NoEffects);
+			TestEqual(TEXT("P67 TC01 적 효과 없음"), UnitEffects(Battle, Battle.EnemyId), NoEffects);
+		}
+	}
+
+	// TC-02: 대상 속도 11+1 → 회피 +0.5 → 적중률 68.0(효과 없음 68.5). 라운드 기본 속도 12.
+	for (const bool bLeaf : {false, true})
+	{
+		const FString Label = bLeaf ? TEXT("TC02 전환 잎") : TEXT("TC02 효과 없음");
+		const FP67Battle Battle = Start(Label, {{Target, bLeaf ? SpeedLeaf : FGajiCombatEffects()}},
+			{Attacker, FGajiCombatEffects()}, 50, false);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, Battle.EnemyId, Battle.AllyIds[0], BluntRoll, Result, Label))
+		{
+			TestEqual(FString::Printf(TEXT("P67 %s 적중률"), *Label), Result.HitCheckResult.HitChance, bLeaf ? 68.0f : 68.5f);
+			FBattleRoundState View;
+			FGuid CurrentId;
+			const FRoundOrderEntry* Entry = Battle.Runtime->GetCurrentRoundView(View, CurrentId)
+				? FindEntry(View, Battle.AllyIds[0]) : nullptr;
+			if (TestNotNull(FString::Printf(TEXT("P67 %s 라운드 항목"), *Label), Entry))
+			{
+				TestEqual(FString::Printf(TEXT("P67 %s 기본 속도"), *Label), Entry->BaseSpeed, bLeaf ? 12.0f : 11.0f);
+				TestEqual(FString::Printf(TEXT("P67 %s 최종 속도 = 기본 + Roll"), *Label), Entry->FinalSpeed,
+					Entry->BaseSpeed + Entry->RandomRoll);
+			}
+		}
+	}
+
+	// TC-02 행동 순서: 속도 11·Roll이 같은 아군·적은 아군 먼저. 적에게만 속도 +1이면 적 먼저.
+	{
+		const int32 TieSeed = FindSeed([](FRandomStream& Stream)
+		{
+			return Stream.RandRange(1, 8) == Stream.RandRange(1, 8);
+		});
+		for (const bool bEnemyLeaf : {false, true})
+		{
+			const FString Label = bEnemyLeaf ? TEXT("TC02 순서 적 속도+1") : TEXT("TC02 순서 동률");
+			const FP67Battle Battle = TestNotEqual(TEXT("P67 TC02 동률 Seed 찾기"), TieSeed, int32(INDEX_NONE))
+				? Start(Label, {{Target, FGajiCombatEffects()}}, {Target, bEnemyLeaf ? SpeedLeaf : FGajiCombatEffects()},
+					TieSeed, false)
+				: FP67Battle();
+			if (Battle.Runtime)
+			{
+				TestEqual(FString::Printf(TEXT("P67 %s 먼저 행동"), *Label), Battle.ActiveId,
+					bEnemyLeaf ? Battle.EnemyId : Battle.AllyIds[0]);
+				FBattleRoundState View;
+				FGuid CurrentId;
+				const FRoundOrderEntry* Ally = Battle.Runtime->GetCurrentRoundView(View, CurrentId)
+					? FindEntry(View, Battle.AllyIds[0]) : nullptr;
+				const FRoundOrderEntry* Enemy = FindEntry(View, Battle.EnemyId);
+				if (TestNotNull(TEXT("P67 TC02 아군 항목"), Ally) && TestNotNull(TEXT("P67 TC02 적 항목"), Enemy))
+				{
+					TestEqual(FString::Printf(TEXT("P67 %s 같은 Roll"), *Label), Ally->RandomRoll, Enemy->RandomRoll);
+					TestEqual(FString::Printf(TEXT("P67 %s 적 기본 속도"), *Label), Enemy->BaseSpeed, bEnemyLeaf ? 12.0f : 11.0f);
+				}
+			}
+		}
+	}
+
+	// TC-04: 같은 정의·같은 입력으로 새 Runtime 3번 → 매번 17
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		const FString Label = FString::Printf(TEXT("TC04 %d회"), Index + 1);
+		const FP67Battle Battle = Start(Label, {{Target, Leaf}}, {Attacker, FGajiCombatEffects()}, 51, false);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, Battle.EnemyId, Battle.AllyIds[0], BluntHit, Result, Label))
+		{
+			TestEqual(FString::Printf(TEXT("P67 %s 직접 피해 17"), *Label), Result.DirectDamageResult.FinalDamage, 17);
+			TestEqual(FString::Printf(TEXT("P67 %s 효과 = 입력"), *Label), UnitEffects(Battle, Battle.AllyIds[0]), EffectsText(Leaf));
+		}
+	}
+
+	// TC-05~07: 착용자가 같은 부위를 필중 → 비필중 → 필중 3회. 비필중 Roll은 명중하는 Seed.
+	{
+		// 라운드 Roll 2회 → 필중 Roll → 골절 Roll → 비필중 Roll(≤ 685)
+		const int32 HitSeed = FindSeed([](FRandomStream& Stream)
+		{
+			Stream.RandRange(1, 8);
+			Stream.RandRange(1, 8);
+			Stream.RandRange(1, 1000);
+			Stream.FRand();
+			return Stream.RandRange(1, 1000) <= 685;
+		});
+		struct FStageCase
+		{
+			const TCHAR* Label;
+			FGajiCombatEffects Effects;
+			float HitChance;
+			int32 Accumulation[5];
+			int32 BloomIndex;
+		};
+		const FStageCase Cases[] = {
+			{TEXT("TC05 잎만"), Leaf, 68.5f, {18, 36, 54, 72, 90}, INDEX_NONE},
+			{TEXT("TC06 잎·열매"), Fruit, 73.5f, {18, 36, 54, 72, 90}, INDEX_NONE},
+			{TEXT("TC07 잎·열매·꽃"), Flower, 73.5f, {18, 36, 72, 90, 108}, 2},
+		};
+		USkillDefinition* const Sequence[5] = {BluntHit, BluntRoll, BluntHit, BluntHit, BluntHit};
+		for (const FStageCase& Case : Cases)
+		{
+			const FP67Battle Battle = TestNotEqual(TEXT("P67 명중 Seed 찾기"), HitSeed, int32(INDEX_NONE))
+				? Start(Case.Label, {{Target, FGajiCombatEffects()}}, {Attacker, Case.Effects}, HitSeed, false)
+				: FP67Battle();
+			for (int32 Index = 0; Battle.Runtime && Index < 5; ++Index)
+			{
+				const FString Label = FString::Printf(TEXT("%s %d번째"), Case.Label, Index + 1);
+				FSkillExecutionResult Result;
+				if (!Execute(Battle, Battle.EnemyId, Battle.AllyIds[0], Sequence[Index], Result, Label))
+				{
+					break;
+				}
+				TestTrue(FString::Printf(TEXT("P67 %s 명중"), *Label), Result.HitCheckResult.bHit);
+				if (Index == 1)
+				{
+					TestEqual(FString::Printf(TEXT("P67 %s 적중률"), *Label), Result.HitCheckResult.HitChance, Case.HitChance);
+				}
+				TestEqual(FString::Printf(TEXT("P67 %s 꽃"), *Label), Result.GajiBloom,
+					Index == Case.BloomIndex ? EGajiBloomKind::FocusAccumulation : EGajiBloomKind::None);
+				FPartRuntime Root;
+				Battle.Runtime->GetPartRuntime(Battle.AllyIds[0], RootId, Root);
+				TestEqual(FString::Printf(TEXT("P67 %s 타격 누적"), *Label),
+					Root.TypeAccumulations.FindRef(EAttackType::Blunt), Case.Accumulation[Index]);
+			}
+		}
+	}
+
+	// 51 이관: 무기를 든 아군(속도 100)이 적(회피 8·속도 11)을 비필중 공격. 전환 열매 +5 → 73.5.
+	FGajiCombatEffects SwitchFruit;
+	SwitchFruit.SwitchAccuracyBonus = 5;
+	for (const bool bFruit : {false, true})
+	{
+		const FString Label = bFruit ? TEXT("아군 공격자 전환 열매") : TEXT("아군 공격자 효과 없음");
+		const FGajiCombatEffects& Effects = bFruit ? SwitchFruit : FGajiCombatEffects();
+		const FP67Battle Battle = Start(Label, {{MakeUnit(100.0f, 0.0f, {HandId}), Effects}},
+			{Target, FGajiCombatEffects()}, 50, true);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && TestEqual(FString::Printf(TEXT("P67 %s 먼저 행동"), *Label), Battle.ActiveId, Battle.AllyIds[0])
+			&& Execute(Battle, Battle.AllyIds[0], Battle.EnemyId, BluntRoll, Result, Label))
+		{
+			TestEqual(FString::Printf(TEXT("P67 %s 적중률"), *Label), Result.HitCheckResult.HitChance, bFruit ? 73.5f : 68.5f);
+			TestEqual(FString::Printf(TEXT("P67 %s 효과 = 입력"), *Label), UnitEffects(Battle, Battle.AllyIds[0]), EffectsText(Effects));
+			TestEqual(FString::Printf(TEXT("P67 %s 적 효과 없음"), *Label), UnitEffects(Battle, Battle.EnemyId), NoEffects);
+		}
+	}
+
+	// 입력 거절: 잎 칸 음수, 방어+속도 동시, 방어+전환 열매 동시
+	{
+		TArray<FGajiCombatEffects> BadEffects;
+		BadEffects.AddDefaulted_GetRef().FocusDefenseBonus = -1;
+		BadEffects.AddDefaulted_GetRef().SwitchSpeedBonus = -1;
+		FGajiCombatEffects& Both = BadEffects.Add_GetRef(Leaf);
+		Both.SwitchSpeedBonus = 1;
+		FGajiCombatEffects& Mixed = BadEffects.Add_GetRef(Leaf);
+		Mixed.SwitchAccuracyBonus = 5;
+		for (int32 Index = 0; Index < BadEffects.Num(); ++Index)
+		{
+			UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+			UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>(Runtime);
+			FBattleParticipantInput AllyInput;
+			AllyInput.Definition = Target;
+			AllyInput.PartyEquipmentState = Party;
+			AllyInput.CharacterId = FGuid::NewGuid();
+			AllyInput.GajiEffects = BadEffects[Index];
+			FBattleParticipantInput EnemyInput;
+			EnemyInput.Definition = Attacker;
+			if (TestTrue(TEXT("P67 거절 준비 등록"), Party->RegisterCharacter(AllyInput.CharacterId, Target)))
+			{
+				TestFalse(FString::Printf(TEXT("P67 잘못된 가지 입력 %d 거절"), Index), Runtime->StartBattle({AllyInput}, {EnemyInput}, 51));
+				TestEqual(TEXT("P67 거절 뒤 전투 시작 전"), Runtime->GetBattlePhase(), EBattlePhase::NotStarted);
+			}
+		}
+	}
+
+	// TC-10: 위 전투들 뒤에도 정의 원본 능력치는 그대로
+	TestEqual(TEXT("P67 TC10 대상 정의 방어 10"), Target->Defense, 10.0f);
+	TestEqual(TEXT("P67 TC10 대상 정의 속도 11"), Target->Speed, 11.0f);
+	TestEqual(TEXT("P67 TC10 공격자 정의 방어 0"), Attacker->Defense, 0.0f);
+	TestEqual(TEXT("P67 TC10 공격자 정의 속도 100"), Attacker->Speed, 100.0f);
 	return true;
 }
 #endif

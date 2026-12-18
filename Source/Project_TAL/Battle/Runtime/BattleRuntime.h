@@ -16,6 +16,8 @@ struct FSkillExecutionContext;
 
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnBattleActionPrepared, FGuid, FGuid, FName);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnBattleUnitHit, FGuid, FName);
+// 가지 꽃 보정이 적용된 주 부위 직접 명중 1회마다 보낸다(대상 유닛, 부위, 꽃 종류).
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnBattleGajiBloomHit, FGuid, FName, EGajiBloomKind);
 DECLARE_MULTICAST_DELEGATE_FourParams(FOnBattleDamageReported, FGuid, FName, int32, EBattleDamageKind);
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnBattlePartStateChanged, FGuid, FName, EPartState);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnBattleUnitDied, FGuid);
@@ -128,6 +130,7 @@ public:
 
 	FOnBattleActionPrepared OnActionPrepared;
 	FOnBattleUnitHit OnUnitHit;
+	FOnBattleGajiBloomHit OnGajiBloomHit;
 	FOnBattleDamageReported OnDamageReported;
 	FOnBattlePartStateChanged OnPartStateChanged;
 	FOnBattleUnitDied OnUnitDied;
@@ -179,6 +182,8 @@ private:
 	void ApplyStatusEffects(const FGuid& UnitInstanceId, const TArray<FStatusEffectApplyResult>& Effects);
 	void ApplyBleedingAtActivationStart(const FGuid& UnitInstanceId);
 	void ExpireStatusEffects(const FGuid& UnitInstanceId);
+	// 집중 대상이 사망했거나 집중 부위가 절단된 유닛의 집중 상태를 비운다. 대상을 못 찾으면 건너뛴다.
+	void ClearLostGajiFocus();
 
 	void Reset();
 	FGuid CreateAllyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,

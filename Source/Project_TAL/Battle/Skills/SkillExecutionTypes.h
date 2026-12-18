@@ -33,6 +33,16 @@ enum class ESkillExecutionStage : uint8
 	ActionCommitted = 6
 };
 
+// 이번 공격 행동에서 발동한 가지 꽃. 주 부위 명중이 있는 꽃 행동만 None이 아니다.
+UENUM(BlueprintType)
+enum class EGajiBloomKind : uint8
+{
+	None,
+	FocusAccumulation,
+	FocusDispersion,
+	Switch
+};
+
 USTRUCT(BlueprintType)
 struct PROJECT_TAL_API FHitCheckResult
 {
@@ -75,7 +85,8 @@ struct PROJECT_TAL_API FSkillExecutionRequest
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skill Execution")
 	FName TargetPartId = NAME_None;
 
-	// 조건 평가 업무가 계산해 넘기는 명중 보정. 이 값은 명중 합에 더하기만 한다.
+	// 주 부위 한정이 아닌 외부 조건 명중 보정. 모든 직접 타격의 명중 합에 더하기만 한다.
+	// 가지 열매 보정은 Runtime이 내부에서 계산하므로 이 칸으로 넘기지 않는다.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Skill Execution")
 	float ConditionalAccuracyBonus = 0.0f;
 };
@@ -176,6 +187,10 @@ struct PROJECT_TAL_API FSkillDirectTargetResult
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
 	TArray<FStatusEffectApplyResult> StatusEffectResults;
 
+	// 꽃 행동에서 보정받은 주 부위 명중 타격이면 true. 타격 표현용.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	bool bGajiBloomApplied = false;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
 	TArray<ESkillExecutionStage> Stages;
 };
@@ -220,6 +235,10 @@ struct PROJECT_TAL_API FSkillExecutionResult
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
 	FPartStateTransitionResult PartStateTransitionResult;
+
+	// 행동당 1개. 발동 행동 표현·집계용.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
+	EGajiBloomKind GajiBloom = EGajiBloomKind::None;
 
 	// 요청이 거절되면 false, Miss를 포함해 실행에 성공하면 true다.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Skill Execution")
