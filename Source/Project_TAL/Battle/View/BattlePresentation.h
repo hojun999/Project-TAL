@@ -83,6 +83,9 @@ public:
 	FGuid GetTurnMarkerUnitId() const;
 	// 유닛 스프라이트 위 끝·가운데 월드 위치(ABattleUnitViewActor::GetSpriteTopLocation).
 	bool GetUnitTopLocation(const FGuid& UnitInstanceId, FVector& OutLocation) const;
+	// 구도 1(OverallCamera) 화면 왼쪽→오른쪽으로 안정 정렬한다. 키 = View 위치 · 구도 1 오른쪽 방향.
+	// 구도 값이 없으면 그대로 두고, View가 없는 유닛은 들어온 순서대로 뒤에 둔다.
+	void SortUnitsLeftToRight(TArray<FGuid>& UnitIds) const;
 
 	// OnlyUnitId가 유효하면 그 적만 검사한다(다른 적에 가려져도 선택 적의 부위를 고를 수 있게).
 	bool TraceEnemyPart(const FVector& Start, const FVector& End, FBattleTargetSelection& OutSelection,
@@ -170,5 +173,7 @@ private:
 	friend class FBattleTargetingFlowTest;
 	friend class FBattleGajiBloomCueTest;
 	friend class FBattleUnitNavigationTest;
+	friend class FBattleHitViewTest;
+	friend class FBattleHitOrderTest;
 #endif
 };

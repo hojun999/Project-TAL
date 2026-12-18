@@ -94,11 +94,16 @@ int32 SBattleBodyDiagram::OnPaint(const FPaintArgs& Args, const FGeometry& Allot
 	return LayerId + 1;
 }
 
-FReply SBattleBodyDiagram::OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+void SBattleBodyDiagram::UpdateHover(const FGeometry& MyGeometry, const TOptional<FVector2D> ScreenPos)
 {
-	const int32 Slot = FindSlotAt(MyGeometry.AbsoluteToLocal(MouseEvent.GetScreenSpacePosition()), MyGeometry.GetLocalSize());
+	const int32 Slot = ScreenPos ? FindSlotAt(MyGeometry.AbsoluteToLocal(*ScreenPos), MyGeometry.GetLocalSize()) : INDEX_NONE;
 	// 매핑 없는 칸은 호버하지 않는다.
 	HoveredSlot = FindSlotPart(Slot) ? Slot : INDEX_NONE;
+}
+
+FReply SBattleBodyDiagram::OnMouseMove(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	UpdateHover(MyGeometry, FVector2D(MouseEvent.GetScreenSpacePosition()));
 	return FReply::Unhandled();
 }
 

@@ -18,6 +18,8 @@ public:
 	const FBattleHUDUnit& GetUnit() const { return Unit; }
 	// 마우스가 올라간 칸의 부위. 없거나 매핑 없는 칸이면 nullptr.
 	const FBattleHUDPart* GetHoveredPart() const { return FindSlotPart(HoveredSlot); }
+	// 화면 좌표가 들어가는 칸으로 호버를 정한다. 값이 없으면 호버를 지운다. OnMouseMove도 이 함수를 쓴다.
+	void UpdateHover(const FGeometry& MyGeometry, TOptional<FVector2D> ScreenPos);
 
 	// 위젯 로컬 좌표가 들어가는 칸 번호(0~5). 칸 밖이면 INDEX_NONE.
 	static int32 FindSlotAt(const FVector2D& LocalPos, const FVector2D& Size);

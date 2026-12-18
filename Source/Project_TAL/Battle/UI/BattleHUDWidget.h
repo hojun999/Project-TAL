@@ -10,6 +10,7 @@ class UProgressBar;
 class SWrapBox;
 class SBorder;
 class STextBlock;
+class SHorizontalBox;
 class SBattleBodyDiagram;
 class UBattlePresentation;
 class UBattleTargetingController;
@@ -45,6 +46,11 @@ public:
 
 	// Presentation이 행동 재생(공격·피격)을 기다리는 동안 false, 끝나면 true로 알린다. false면 행동 줄을 숨기고 입력을 무시한다.
 	void SetTurnReady(bool bInReady);
+
+	// 적 행동이 시작될 때 Presentation이 부른다. 피격 목록을 비우고 유효한 아군이면 넣는다.
+	void BeginHitView(FGuid AllyUnitInstanceId);
+	// 아군이 맞을 때 Presentation이 부른다. 피격 목록에 없으면 더한다.
+	void AddHitAlly(FGuid AllyUnitInstanceId);
 
 	void AddDamageNumber(FGuid UnitInstanceId, FName PartId, const FVector& WorldLocation, int32 Amount, bool bSmall);
 	void AddFloatingText(FGuid UnitInstanceId, FName PartId, const FVector& WorldLocation, const FString& Text, bool bSmall);
@@ -126,6 +132,24 @@ private:
 	// 도식에 보이는 아군. 현재 차례 아군 → 직전 표시 아군 → 첫 아군 순으로 정한다(bTurnReady와 무관).
 	FGuid DiagramUnitId;
 	void RefreshDiagram();
+	// 피격 표시(TASK-82). 적 행동의 피격 아군(들어온 순서). 비어 있지 않으면 피격 중이고 아군 차례 입력이 열리면 비운다.
+	TArray<FGuid> HitAllyIds;
+	// 2명 이상 피격 행에 보이는 순서(구도 1 왼쪽→오른쪽). HitDiagrams와 같은 순서다.
+	TArray<FGuid> HitRowUnitIds;
+	TSharedPtr<SHorizontalBox> HitDiagramRow;
+	TArray<TSharedPtr<SBattleBodyDiagram>> HitDiagrams;
+	bool IsHitView() const { return !HitAllyIds.IsEmpty(); }
+	bool IsPartyHitView() const { return HitAllyIds.Num() >= 2; }
+	// Runtime 현재 행동이 진행 중이고 그 유닛이 아군인가. Runtime이 없으면 false.
+	bool IsAllyActivation(FGuid* OutCurrent = nullptr) const;
+	// HitAllyIds를 정렬해 HitRowUnitIds에 두고 피격 행 위젯을 다시 만든다. 위젯이 없으면 ID만 정리한다.
+	void RebuildHitRow();
+	// 지금 보이는 도식(단일: 큰 도식, 2명 이상: 피격 행) 중 호버 부위가 있는 도식. 없으면 nullptr.
+	const SBattleBodyDiagram* GetHoveredDiagram() const;
+	// 부위 툴팁 내용(인물명·부위명·HP·바). 호버 부위가 없으면 false.
+	bool ReadHoveredPart(FText* OutPerson, FText* OutName, FText* OutHP, float* OutFraction, FLinearColor* OutColor) const;
+	// 보이는 도식은 커서 좌표로, 숨은 도식은 빈 값으로 호버를 다시 정한다.
+	void UpdateDiagramHover(TOptional<FVector2D> CursorScreen);
 	// 적 선택 단계 A◀·D▶ 버튼(하단 HUD 위 영역 좌우 끝).
 	TSharedPtr<SWidget> LeftDirectionButton;
 	TSharedPtr<SWidget> RightDirectionButton;
@@ -241,5 +265,7 @@ private:
 	friend class FBattleBloomToolTipTest;
 	friend class FBattleTargetRangeTest;
 	friend class FBattlePartEffectStackTest;
+	friend class FBattleHitViewTest;
+	friend class FBattleHitOrderTest;
 #endif
 };

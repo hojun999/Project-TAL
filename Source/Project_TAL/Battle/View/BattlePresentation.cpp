@@ -10,6 +10,7 @@
 #include "BattleUnitViewActor.h"
 #include "Engine/Engine.h"
 #include "Misc/App.h"
+#include "Algo/StableSort.h"
 #include "Misc/ScopeExit.h"
 #include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
@@ -467,6 +468,25 @@ bool UBattlePresentation::GetUnitTopLocation(const FGuid& UnitInstanceId, FVecto
 	return true;
 }
 
+void UBattlePresentation::SortUnitsLeftToRight(TArray<FGuid>& UnitIds) const
+{
+	if (!bCameraStatesValid) return;
+	// 카메라 액터의 현재 회전은 ReleaseFocus 보간 중일 수 있어 쓰지 않는다.
+	const FVector Right = FRotationMatrix(OverallCamera.Rotation).GetUnitAxis(EAxis::Y);
+	TArray<TPair<FGuid, double>> Placed;
+	TArray<FGuid> Unplaced;
+	for (const FGuid& Id : UnitIds)
+	{
+		const ABattleUnitViewActor* View = GetUnitView(Id);
+		if (IsValid(View)) Placed.Emplace(Id, FVector::DotProduct(View->GetActorLocation(), Right));
+		else Unplaced.Add(Id);
+	}
+	Algo::StableSort(Placed, [](const TPair<FGuid, double>& A, const TPair<FGuid, double>& B) { return A.Value < B.Value; });
+	UnitIds.Reset();
+	for (const TPair<FGuid, double>& Entry : Placed) UnitIds.Add(Entry.Key);
+	UnitIds.Append(Unplaced);
+}
+
 void UBattlePresentation::ClearPendingPlaybacks()
 {
 	++FocusRevision;
@@ -565,6 +585,13 @@ void UBattlePresentation::HandleActionPrepared(const FGuid UnitInstanceId, const
 	ReleaseFocus();
 	GajiBloomCueIndex = 0;
 	if (UBattleHUDWidget* HUD = DamageHUD.Get()) HUD->SetTurnReady(false);
+	// 적 행동이면 피격 표시를 시작한다(대상이 아군이면 그 아군). 아군 행동은 피격 표시를 바꾸지 않는다.
+	const FBattleUnitRuntime* Actor = Runtime ? Runtime->FindUnitRuntime(UnitInstanceId) : nullptr;
+	if (UBattleHUDWidget* HUD = DamageHUD.Get(); HUD && bReady && !bShuttingDown && Actor && Actor->SlotId.Side == EBattleSide::Enemy)
+	{
+		const FBattleUnitRuntime* Target = Runtime->FindUnitRuntime(TargetUnitInstanceId);
+		HUD->BeginHitView(Target && Target->SlotId.Side == EBattleSide::Ally ? TargetUnitInstanceId : FGuid());
+	}
 	bActionPlaying = true;
 	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
 	bAddingPlayback = true;
@@ -597,6 +624,12 @@ void UBattlePresentation::HandleDamageReported(const FGuid UnitInstanceId, const
 
 void UBattlePresentation::HandleUnitHit(const FGuid UnitInstanceId, const FName PartId)
 {
+	// 맞은 아군을 피격 표시에 더한다(아군은 적 행동에만 맞는다). View 유무와 무관하다.
+	const FBattleUnitRuntime* Unit = Runtime ? Runtime->FindUnitRuntime(UnitInstanceId) : nullptr;
+	if (UBattleHUDWidget* HUD = DamageHUD.Get(); HUD && bReady && !bShuttingDown && Unit && Unit->SlotId.Side == EBattleSide::Ally)
+	{
+		HUD->AddHitAlly(UnitInstanceId);
+	}
 	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
 	if (!View) return;
 	// 같은 View의 이전 재생이 이 Hit로 교체되며 대기 목록이 잠깐 비어도 끝난 것으로 치지 않는다.
