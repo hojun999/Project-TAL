@@ -14,6 +14,7 @@ class UBattlePresentation;
 class UBattleTargetingController;
 class UBattleRuntime;
 class UInputComponent;
+enum class EPartMoveDirection : uint8;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnHUDUnitSelected, FGuid, UnitInstanceId);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnHUDPartSelected, FName, PartId);
@@ -57,6 +58,17 @@ public:
 
 	// 테스트용 조회. 남은 수명(초). 0이면 접힘.
 	float GetAnnounceLifetime() const { return AnnounceLifetime; }
+
+	// 머리 위 아래 방향 화살표(적 선택 후보 적·현재 차례 아군 공용). 화면 조정용 임시값(px)이며 게임 규칙이 아니다.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Battle HUD|Marker Arrow", meta = (ClampMin = "1"))
+	float MarkerArrowHeight = 48.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Battle HUD|Marker Arrow", meta = (ClampMin = "1"))
+	float MarkerArrowWidth = 32.0f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Battle HUD|Marker Arrow", meta = (ClampMin = "0.5"))
+	float MarkerArrowThickness = 5.0f;
+	// 스프라이트 위 끝에서 화살표 끝까지의 화면 거리.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Battle HUD|Marker Arrow", meta = (ClampMin = "0"))
+	float MarkerArrowGap = 14.0f;
 
 	UPROPERTY(BlueprintAssignable) FOnHUDUnitSelected OnUnitSelected;
 	UPROPERTY(BlueprintAssignable) FOnHUDPartSelected OnPartSelected;
@@ -108,6 +120,9 @@ private:
 	TSharedPtr<STextBlock> PartInfoText;
 	TSharedPtr<STextBlock> TargetInfoText;
 	TSharedPtr<STextBlock> AnnounceText;
+	// 적 선택 단계 A◀·D▶ 버튼(하단 HUD 위 영역 좌우 끝).
+	TSharedPtr<SWidget> LeftDirectionButton;
+	TSharedPtr<SWidget> RightDirectionButton;
 	// 현재 어나운스 문구의 남은 수명(초). 0이면 접힘.
 	float AnnounceLifetime = 0.0f;
 	void ClearAnnounce();
@@ -146,6 +161,8 @@ private:
 	// 단일 적 자동 지정으로 들어온 부위 선택이면 취소 시 행동 메뉴로 간다(재진입 순환 방지).
 	bool bAutoTargeted = false;
 	bool bTurnReady = true;
+	// 적 선택 단계의 후보 적(구도 1에서 W/A/S/D·◀▶·클릭으로 옮기고 F·재클릭으로 확정). Runtime 상태가 아니다.
+	FGuid CandidateEnemyId;
 	void SelectAttack(FName SkillId);
 	void BeginTargeting(FName SkillId);
 	bool EnterPartSelect(FGuid EnemyId, bool bAuto);
@@ -153,10 +170,34 @@ private:
 	void CancelTargeting();
 	void ConfirmAttack();
 	void OnConfirmKey();
+	// F 확정 본문: 카메라 이동 중이면 무시, 적 선택이면 후보 확정, 부위 선택이면 공격 확정.
+	void HandleConfirm();
 	void BindBattleKeys(UInputComponent* Input);
 	void OnCancelKey();
 	void SelectWorldPart();
-	void MoveSelectedPart(FKey Key);
+	// W/A/S/D 키 → HandleDirection. A◀·D▶ 버튼도 같은 HandleDirection을 부른다.
+	void OnDirectionKey(FKey Key);
+	static EPartMoveDirection KeyToDirection(const FKey& Key);
+	void HandleDirection(EPartMoveDirection Direction);
+	void SelectCandidateByDirection(EPartMoveDirection Direction);
+	void MovePartByDirection(EPartMoveDirection Direction);
+	bool IsLivingEnemy(const FGuid& UnitId) const;
+	FGuid FindFirstCandidate() const;
+	// 적 선택 단계에서 후보가 무효(사망 등)면 가장 작은 생존 슬롯 적으로 다시 정한다.
+	void RefreshCandidate();
+	// 적 선택 단계이고 입력 가능할 때만 A◀·D▶ 버튼을 보인다.
+	bool ShouldShowDirectionButtons() const;
+	// 화살표를 그릴 후보 적. 적 선택 단계가 아니면 무효 GUID.
+	FGuid GetCandidateArrowUnitId() const;
+	// 화살표를 그릴 현재 차례 아군(Presentation의 차례 표시 대상). 단계와 무관하다.
+	FGuid GetTurnArrowUnitId() const;
+	// 이번 프레임에 머리 위 화살표를 그릴 유닛들(후보 적, 차례 아군). 모두 같은 DrawMarkerArrow로 그린다.
+	TArray<FGuid> GetMarkerArrowUnitIds() const;
+	// 스프라이트 위 끝의 화면 좌표 Top에서 화살표 선(세로 줄, 아래 꺾쇠)을 만든다. MarkerArrow* 값 하나만 쓴다.
+	void BuildMarkerArrowLines(const FVector2D& Top, TArray<FVector2f>& OutShaft, TArray<FVector2f>& OutHead) const;
+	// 유닛 머리 위에 화살표를 그린다. 투영 실패·화면 밖이면 그리지 않고 false.
+	bool DrawMarkerArrow(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 LayerId,
+		const FWidgetStyle& InWidgetStyle, const FGuid& UnitId) const;
 	bool CanUseWorldInput() const;
 	bool IsKeyboardTyping() const;
 	bool IsPointerOverBattleWorld() const;
@@ -169,5 +210,6 @@ private:
 	friend class FBattlePresentationTest;
 	friend class FBattleHUDLayoutTest;
 	friend class FBattleAnnounceLifetimeTest;
+	friend class FBattleUnitNavigationTest;
 #endif
 };

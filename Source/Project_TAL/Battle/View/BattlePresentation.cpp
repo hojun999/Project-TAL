@@ -343,12 +343,14 @@ bool UBattlePresentation::AttachCamera(ABattleCameraActor* InCamera, UBattleEnco
 	}
 	OverallCamera = InEncounter->OverallCamera;
 	FocusCameras = InEncounter->FocusCameras;
+	EnemyLinks = InEncounter->EnemyLinks;
 	bCameraStatesValid = true;
 	if (!InCamera->ApplyOverall(OverallCamera, 0.0f))
 	{
 		UE_LOG(LogProject_TAL, Error, TEXT("AttachCamera 거부: OverallCamera 적용 실패"));
 		bCameraStatesValid = false;
 		FocusCameras.Reset();
+		EnemyLinks.Reset();
 		return false;
 	}
 	Camera = InCamera;
@@ -397,6 +399,72 @@ void UBattlePresentation::ReleaseFocus()
 	if (!Active) return;
 	if (bCameraStatesValid) Active->ApplyOverall(OverallCamera, Active->ReturnSeconds);
 	else Active->ReturnToDefault();
+}
+
+bool UBattlePresentation::IsCameraMoving() const
+{
+	const ABattleCameraActor* Active = Camera.Get();
+	return Active && Active->IsMoving();
+}
+
+TArray<const FBattleUnitRuntime*> UBattlePresentation::GetEnemiesBySlot() const
+{
+	TArray<const FBattleUnitRuntime*> Slots;
+	if (!Runtime) return Slots;
+	for (const FBattleUnitRuntime& Enemy : Runtime->GetEnemies())
+	{
+		const int32 Index = Enemy.SlotId.Index;
+		if (Enemy.SlotId.Side != EBattleSide::Enemy || Index < 0) continue;
+		if (Slots.Num() <= Index) Slots.SetNumZeroed(Index + 1);
+		Slots[Index] = &Enemy;
+	}
+	return Slots;
+}
+
+FGuid UBattlePresentation::ResolveEnemyByDirection(const FGuid& From, const EPartMoveDirection Direction) const
+{
+	if (!bReady || bBattleEnded || bShuttingDown || EnemyLinks.IsEmpty()) return FGuid();
+	const TArray<const FBattleUnitRuntime*> Slots = GetEnemiesBySlot();
+	const int32 FromSlot = Slots.IndexOfByPredicate([&From](const FBattleUnitRuntime* Unit)
+	{
+		return Unit && Unit->UnitInstanceId == From;
+	});
+	const int32 Next = ResolveEnemyLink(EnemyLinks, FromSlot, Direction, [&Slots](const int32 Slot)
+	{
+		return Slots.IsValidIndex(Slot) && Slots[Slot] && !Slots[Slot]->IsDead();
+	});
+	return Slots.IsValidIndex(Next) && Slots[Next] ? Slots[Next]->UnitInstanceId : FGuid();
+}
+
+FGuid UBattlePresentation::FindFirstLivingEnemy() const
+{
+	if (!bReady || bBattleEnded || bShuttingDown) return FGuid();
+	const TArray<const FBattleUnitRuntime*> Slots = GetEnemiesBySlot();
+	const int32 First = FindFirstSelectableSlot(Slots.Num(), [&Slots](const int32 Slot)
+	{
+		return Slots[Slot] && !Slots[Slot]->IsDead();
+	});
+	return Slots.IsValidIndex(First) ? Slots[First]->UnitInstanceId : FGuid();
+}
+
+FGuid UBattlePresentation::GetTurnMarkerUnitId() const
+{
+	if (!bReady || bShuttingDown) return FGuid();
+	for (const auto& Entry : Registry)
+	{
+		const ABattleUnitViewActor* View = Entry.Value.Get();
+		if (IsValid(View) && View->IsTurnMarkerVisible()) return Entry.Key;
+	}
+	return FGuid();
+}
+
+bool UBattlePresentation::GetUnitTopLocation(const FGuid& UnitInstanceId, FVector& OutLocation) const
+{
+	OutLocation = FVector::ZeroVector;
+	const ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
+	if (!bReady || bShuttingDown || !IsValid(View)) return false;
+	OutLocation = View->GetSpriteTopLocation();
+	return true;
 }
 
 void UBattlePresentation::ClearPendingPlaybacks()
@@ -729,6 +797,7 @@ void UBattlePresentation::Shutdown()
 	ClearPendingPlaybacks();
 	ReleaseFocus();
 	Camera.Reset();
+	EnemyLinks.Reset();
 	TurnAllyId.Invalidate();
 	bReady = false;
 	UnbindRuntime();

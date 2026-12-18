@@ -7,7 +7,6 @@
 
 class UPaperFlipbook;
 class USceneComponent;
-class UStaticMeshComponent;
 class UUnitVisualDefinition;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnUnitVisualPlaybackFinished, bool);
@@ -60,11 +59,11 @@ public:
 	// 부위 그림 전체의 월드 범위. 절단 뒤에도 숨겨진 원래 부위 범위를 돌려준다.
 	bool GetGameplayPartBounds(FName GameplayPartId, FBox& OutBounds) const;
 
-	// 현재 차례 아군 머리 위 표식(작은 고리). 기본은 숨김이다.
+	// 현재 차례 표시 대상인가. 기본은 꺼짐이다. 화면에는 HUD가 머리 위 화살표로 그린다.
 	void SetTurnMarker(bool bVisible);
 	bool IsTurnMarkerVisible() const;
-	// 숨김 여부와 무관한 머리 위 표식 월드 범위(고정 화면 계산·포커스 보호용).
-	FBox GetTurnMarkerBounds() const;
+	// 스프라이트 파츠 경계의 위 끝·가로 가운데 월드 위치(머리 위 화살표 기준점). 파츠가 없으면 액터 위치.
+	FVector GetSpriteTopLocation() const;
 
 	// 아군 백뷰: true로 두면 FVisualPartDefinition의 Back* Flipbook이 있는 상태에서만 그 Flipbook을 쓴다.
 	// Back* Flipbook이 비어 있으면 기존 정면 Flipbook을 그대로 쓴다(임시 자산 유지).
@@ -92,9 +91,6 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Unit View")
 	TObjectPtr<USceneComponent> ViewRoot;
 
-	UPROPERTY(VisibleAnywhere, Category = "Unit View")
-	TObjectPtr<UStaticMeshComponent> TurnMarker;
-
 	UPROPERTY(Transient)
 	TObjectPtr<UUnitVisualDefinition> Definition;
 
@@ -114,6 +110,7 @@ private:
 	bool bReplacingPlayback = false;
 	bool bEndingPlay = false;
 	bool bUseBackView = false;
+	bool bTurnMarker = false;
 
 	void ClearView();
 	void ApplyPartTransforms();
