@@ -25,4 +25,13 @@ public:
 	static FText BuildActionFeedback(const FActionCommitResult& Result);
 
 	static FText GetFailureText(ESkillExecutionFailure SkillFailure, EBattleActionFailure ActionFailure);
+
+	// 유닛 하나의 표시 복사본(BuildHUDFrame의 아군·적 항목과 같은 값). 없으면 빈 값.
+	static FBattleHUDUnit BuildHUDUnit(const UBattleRuntime* Runtime, FGuid UnitId);
+
+	// 절단 → Severed, 무력화·손상 → Disabled, 그 밖은 HP 비율(80% 초과 / 20% 초과 / 0 초과 / 0).
+	static EBattleHUDPartCondition GetPartCondition(const FBattleHUDPart& Part);
+	static FLinearColor GetConditionColor(EBattleHUDPartCondition Condition);
+	// 6부위 도식 툴팁 내용: 부위명, "HP 현재/최대", 바 비율(0~1).
+	static void BuildPartToolTip(const FBattleHUDPart& Part, FText& OutName, FText& OutHP, float& OutFraction);
 };

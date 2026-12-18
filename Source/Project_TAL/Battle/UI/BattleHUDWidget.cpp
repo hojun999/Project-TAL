@@ -18,6 +18,9 @@
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SSpacer.h"
 #include "Widgets/Text/STextBlock.h"
+#include "Widgets/Notifications/SProgressBar.h"
+#include "SBattleBodyDiagram.h"
+#include "BattleHUDLibrary.h"
 #include "Styling/CoreStyle.h"
 #include "Battle/View/BattlePresentation.h"
 #include "Battle/View/BattleUnitViewActor.h"
@@ -128,6 +131,48 @@ TSharedRef<SWidget> UBattleHUDWidget::BuildLayout(const TSharedRef<SWidget>& Deb
 	};
 	LeftDirectionButton = MakeDirectionButton(TEXT("A◀"), EPartMoveDirection::Left);
 	RightDirectionButton = MakeDirectionButton(TEXT("D▶"), EPartMoveDirection::Right);
+	SAssignNew(BodyDiagram, SBattleBodyDiagram);
+	// 부위 툴팁: 도식에서 호버한 부위를 매 프레임 다시 읽어 열린 채로 갱신한다. 크기·글꼴·위치는 임시값.
+	const TWeakPtr<SBattleBodyDiagram> WeakDiagram = BodyDiagram;
+	const auto ReadToolTip = [WeakDiagram](FText* OutName, FText* OutHP, float* OutFraction, FLinearColor* OutColor)
+	{
+		const TSharedPtr<SBattleBodyDiagram> Diagram = WeakDiagram.Pin();
+		const FBattleHUDPart* Part = Diagram ? Diagram->GetHoveredPart() : nullptr;
+		if (!Part) return false;
+		FText Name, HP;
+		float Fraction = 0.0f;
+		UBattleHUDLibrary::BuildPartToolTip(*Part, Name, HP, Fraction);
+		if (OutName) *OutName = Name;
+		if (OutHP) *OutHP = HP;
+		if (OutFraction) *OutFraction = Fraction;
+		if (OutColor) *OutColor = UBattleHUDLibrary::GetConditionColor(UBattleHUDLibrary::GetPartCondition(*Part));
+		return true;
+	};
+	const TSharedRef<SWidget> PartToolTip = SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+		.BorderBackgroundColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.6f)).Padding(8.0f)
+		.Visibility_Lambda([ReadToolTip]() { return ReadToolTip(nullptr, nullptr, nullptr, nullptr) ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+		[
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				SNew(STextBlock).Font(FCoreStyle::GetDefaultFontStyle("Bold", 18)).ShadowOffset(FVector2D(1.0, 1.0))
+				.Text_Lambda([ReadToolTip]() { FText Name; ReadToolTip(&Name, nullptr, nullptr, nullptr); return Name; })
+			]
+			+ SVerticalBox::Slot().AutoHeight()
+			[
+				SNew(STextBlock).Font(LineFont).ShadowOffset(FVector2D(1.0, 1.0))
+				.Text_Lambda([ReadToolTip]() { FText HP; ReadToolTip(nullptr, &HP, nullptr, nullptr); return HP; })
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 4.0f, 0.0f, 0.0f)
+			[
+				SNew(SBox).WidthOverride(160.0f).HeightOverride(12.0f)
+				[
+					SNew(SProgressBar)
+					.Percent_Lambda([ReadToolTip]() { float Fraction = 0.0f; ReadToolTip(nullptr, nullptr, &Fraction, nullptr); return TOptional<float>(Fraction); })
+					.FillColorAndOpacity_Lambda([ReadToolTip]() { FLinearColor Color = FLinearColor::Black; ReadToolTip(nullptr, nullptr, nullptr, &Color); return FSlateColor(Color); })
+				]
+			]
+		];
 	RefreshDisplay();
 	const float BarHeight = GetBottomBarHeightFraction();
 	// 위 칸은 항상 빈 자리로 둔다. 접으면(Collapsed) 하단 막대가 화면 전체를 차지한다.
@@ -148,6 +193,8 @@ TSharedRef<SWidget> UBattleHUDWidget::BuildLayout(const TSharedRef<SWidget>& Deb
 					]
 				]
 				+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Center).Padding(16.0f, 0.0f)[LeftDirectionButton.ToSharedRef()]
+				// 부위 툴팁: 하단 막대 바로 위 왼쪽.
+				+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(16.0f, 0.0f, 0.0f, 8.0f)[PartToolTip]
 				+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Center).Padding(16.0f, 0.0f)[RightDirectionButton.ToSharedRef()]
 			]
 			+ SVerticalBox::Slot().FillHeight(BarHeight)
@@ -158,10 +205,13 @@ TSharedRef<SWidget> UBattleHUDWidget::BuildLayout(const TSharedRef<SWidget>& Deb
 					SNew(SHorizontalBox)
 					+ SHorizontalBox::Slot().FillWidth(0.28f).Padding(4.0f)
 					[
-						SNew(SVerticalBox)
-						+ SVerticalBox::Slot().AutoHeight()[AllyInfoText.ToSharedRef()]
-						// 6부위 도식 자리(TASK-57). 임시 120×160.
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.0f, 6.0f)[SNew(SBox).WidthOverride(120.0f).HeightOverride(160.0f)]
+						// 6부위 도식(TASK-57) + 아군 정보. 도식 108×144는 임시값(막대 안쪽 높이 148에 맞춤).
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Top)
+						[
+							SNew(SBox).WidthOverride(108.0f).HeightOverride(144.0f)[BodyDiagram.ToSharedRef()]
+						]
+						+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Top).Padding(8.0f, 0.0f, 0.0f, 0.0f)[AllyInfoText.ToSharedRef()]
 					]
 					+ SHorizontalBox::Slot().FillWidth(0.44f).Padding(4.0f)
 					[
@@ -202,6 +252,7 @@ void UBattleHUDWidget::ReleaseSlateResources(bool bReleaseChildren)
 	PartInfoText.Reset();
 	TargetInfoText.Reset();
 	AnnounceText.Reset();
+	BodyDiagram.Reset();
 	LeftDirectionButton.Reset();
 	RightDirectionButton.Reset();
 }
@@ -242,10 +293,15 @@ bool UBattleHUDWidget::IsBlockedByActor(const FBattleHUDAction& Action) const
 
 FText UBattleHUDWidget::BuildActionToolTip(const FBattleHUDAction& Action)
 {
-	// 설명 + (불가면) 다음 줄에 사유. 설명이 비면 사유만.
-	const FString Reason = Action.bAvailable ? FString() : Action.Reason.ToString();
-	const FString Description = Action.Description.ToString();
-	return FText::FromString(Description.IsEmpty() ? Reason : Reason.IsEmpty() ? Description : Description + TEXT("\n") + Reason);
+	// 설명 + (불가면) 사유 + (있으면) 꽃 문구를 줄바꿈으로 잇는다. 빈 값은 건너뛴다.
+	FString Text;
+	for (const FString& Line : {Action.Description.ToString(), Action.bAvailable ? FString() : Action.Reason.ToString(), Action.BloomText.ToString()})
+	{
+		if (Line.IsEmpty()) continue;
+		if (!Text.IsEmpty()) Text += TEXT("\n");
+		Text += Line;
+	}
+	return FText::FromString(Text);
 }
 
 TArray<UBattleHUDWidget::FMenuButton> UBattleHUDWidget::BuildMenuButtons() const
@@ -471,6 +527,7 @@ void UBattleHUDWidget::ShutdownWorldInput()
 	bAutoTargeted = false;
 	bSkillMenu = false;
 	CandidateEnemyId.Invalidate();
+	DiagramUnitId.Invalidate();
 }
 
 void UBattleHUDWidget::NativeDestruct()
@@ -589,12 +646,30 @@ void UBattleHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
 		if (AnnounceLifetime <= 0.0f) ClearAnnounce();
 	}
 	RefreshCandidate();
+	RefreshDiagram();
 	// 마우스 호버에는 반응하지 않고, 부위 선택 단계의 현재 선택만 강조한다.
 	if (InputPresentation && InputTargeting)
 	{
 		InputPresentation->HighlightSelection(TargetingStage == ETargetingStage::PartSelect
 			? InputTargeting->GetSelection() : FBattleTargetSelection());
 	}
+}
+
+void UBattleHUDWidget::RefreshDiagram()
+{
+	if (!BodyDiagram || !InputRuntime) return;
+	// 현재 차례 판정은 BuildHUDFrame과 같다(행동 진행 중일 때만 현재 유닛).
+	FBattleRoundState Round;
+	FGuid Current;
+	InputRuntime->GetCurrentRoundView(Round, Current);
+	const TArray<FBattleUnitRuntime>& Allies = InputRuntime->GetAllies();
+	const auto IsAlly = [&Allies](const FGuid& Id)
+	{
+		return Id.IsValid() && Allies.ContainsByPredicate([&Id](const FBattleUnitRuntime& Unit) { return Unit.UnitInstanceId == Id; });
+	};
+	if (Round.bActivationInProgress && IsAlly(Current)) DiagramUnitId = Current;
+	else if (!IsAlly(DiagramUnitId)) DiagramUnitId = Allies.IsEmpty() ? FGuid() : Allies[0].UnitInstanceId;
+	BodyDiagram->SetUnit(UBattleHUDLibrary::BuildHUDUnit(InputRuntime, DiagramUnitId));
 }
 
 void UBattleHUDWidget::SetTurnReady(const bool bInReady)
@@ -2065,6 +2140,408 @@ bool FBattleUnitNavigationTest::RunTest(const FString& Parameters)
 	World->DestroyWorld(false);
 	return true;
 }
+#include "SBattleBodyDiagram.h"
+#include "Battle/Skills/SkillDefinition.h"
+#include "Gaji/GajiSubsystem.h"
+
+namespace
+{
+	const FName P57PartIds[6] = {TEXT("p57_head"), TEXT("p57_torso"), TEXT("p57_l_arm"), TEXT("p57_r_arm"), TEXT("p57_l_leg"), TEXT("p57_r_leg")};
+	const TCHAR* P57PartNames[6] = {TEXT("머리"), TEXT("몸통"), TEXT("왼팔"), TEXT("오른팔"), TEXT("왼다리"), TEXT("오른다리")};
+	const EEquipmentSlot P57Slots[6] = {EEquipmentSlot::Head, EEquipmentSlot::Torso, EEquipmentSlot::LeftArm,
+		EEquipmentSlot::RightArm, EEquipmentSlot::LeftLeg, EEquipmentSlot::RightLeg};
+	constexpr int32 P57RightArmSlot = 3;
+
+	// 6부위가 장비 칸에 모두 매핑된 아군(부위 HP 100, 파괴 없음, 연결 없음).
+	UUnitDefinition* MakeP57Ally(const TCHAR* Name, const float Speed)
+	{
+		UUnitDefinition* Unit = NewObject<UUnitDefinition>();
+		Unit->DisplayName = FText::FromString(Name);
+		Unit->MaxTotalHP = 1000;
+		Unit->Speed = Speed;
+		Unit->InitialTargetPartId = P57PartIds[1];
+		for (int32 Index = 0; Index < 6; ++Index)
+		{
+			FPartDefinition& Part = Unit->Parts.AddDefaulted_GetRef();
+			Part.PartId = P57PartIds[Index];
+			Part.DisplayName = FText::FromString(P57PartNames[Index]);
+			Part.MaxHP = 100;
+			Unit->EquipmentSlotPartIds.Add(P57Slots[Index], P57PartIds[Index]);
+		}
+		Unit->DeathConditions.AddDefaulted_GetRef().Type = EDeathConditionType::TotalHPDepleted;
+		return Unit;
+	}
+
+	FBattleParticipantInput MakeP57AllyInput(UUnitDefinition* Definition, UPartyEquipmentState* Party)
+	{
+		FBattleParticipantInput Input;
+		Input.Definition = Definition;
+		Input.PartyEquipmentState = Party;
+		Input.CharacterId = FGuid::NewGuid();
+		Party->RegisterCharacter(Input.CharacterId, Definition);
+		return Input;
+	}
+
+	bool FindP57Geometry(const TSharedRef<SWidget>& Widget, const FGeometry& Geometry, const SWidget* Target, FGeometry& Out)
+	{
+		if (&Widget.Get() == Target)
+		{
+			Out = Geometry;
+			return true;
+		}
+		FArrangedChildren Children(EVisibility::All);
+		Widget->ArrangeChildren(Geometry, Children);
+		for (int32 Index = 0; Index < Children.Num(); ++Index)
+		{
+			if (FindP57Geometry(Children[Index].Widget, Children[Index].Geometry, Target, Out)) return true;
+		}
+		return false;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattlePartDiagramTest, "ProjectTAL.P57.PartDiagram",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FBattlePartDiagramTest::RunTest(const FString& Parameters)
+{
+	using ECond = EBattleHUDPartCondition;
+	// H2-01~03: 상태 경계(정수 비교)와 색.
+	struct FConditionCase { int32 HP; int32 MaxHP; EPartState State; ECond Expected; const TCHAR* Label; };
+	for (const FConditionCase& Case : {
+		FConditionCase{10, 10, EPartState::Normal, ECond::Healthy, TEXT("10/10 초록")},
+		FConditionCase{9, 10, EPartState::Normal, ECond::Healthy, TEXT("9/10 초록")},
+		FConditionCase{8, 10, EPartState::Normal, ECond::Wounded, TEXT("8/10 노랑")},
+		FConditionCase{3, 10, EPartState::Normal, ECond::Wounded, TEXT("3/10 노랑")},
+		FConditionCase{2, 10, EPartState::Normal, ECond::Critical, TEXT("2/10 빨강")},
+		FConditionCase{1, 10, EPartState::Normal, ECond::Critical, TEXT("1/10 빨강")},
+		FConditionCase{0, 10, EPartState::Normal, ECond::Disabled, TEXT("0/10 검정")},
+		FConditionCase{10, 10, EPartState::Disabled, ECond::Disabled, TEXT("무력화 검정")},
+		FConditionCase{10, 10, EPartState::Damaged, ECond::Disabled, TEXT("손상 검정")},
+		FConditionCase{0, 10, EPartState::Severed, ECond::Severed, TEXT("절단 X")},
+		FConditionCase{0, 0, EPartState::Normal, ECond::Disabled, TEXT("최대 HP 0 검정")}})
+	{
+		FBattleHUDPart Part;
+		Part.HP = Case.HP;
+		Part.MaxHP = Case.MaxHP;
+		Part.State = Case.State;
+		TestTrue(Case.Label, UBattleHUDLibrary::GetPartCondition(Part) == Case.Expected);
+	}
+	TestTrue(TEXT("초록 색"), UBattleHUDLibrary::GetConditionColor(ECond::Healthy).Equals(FLinearColor(0.2f, 0.85f, 0.25f)));
+	TestTrue(TEXT("노랑 색"), UBattleHUDLibrary::GetConditionColor(ECond::Wounded).Equals(FLinearColor(1.0f, 0.85f, 0.1f)));
+	TestTrue(TEXT("빨강 색"), UBattleHUDLibrary::GetConditionColor(ECond::Critical).Equals(FLinearColor(0.95f, 0.15f, 0.15f)));
+	TestTrue(TEXT("검정 색"), UBattleHUDLibrary::GetConditionColor(ECond::Disabled).Equals(FLinearColor::Black));
+
+	// 자산 매핑: 목중·박무사의 6칸이 모두 있는 부위로 풀리고 이름이 있다.
+	for (const TCHAR* Path : {TEXT("/Game/DataAssets/UnitDefinition/Ally/UDA_Mokjung.UDA_Mokjung"),
+		TEXT("/Game/DataAssets/UnitDefinition/Ally/UDA_BakMusa.UDA_BakMusa")})
+	{
+		const UUnitDefinition* Definition = LoadObject<UUnitDefinition>(nullptr, Path);
+		if (!TestNotNull(FString::Printf(TEXT("%s 로드"), Path), Definition)) continue;
+		for (int32 Index = 0; Index < 6; ++Index)
+		{
+			const FName* PartId = Definition->EquipmentSlotPartIds.Find(P57Slots[Index]);
+			const FPartDefinition* Part = PartId ? Definition->FindPartDefinition(*PartId) : nullptr;
+			TestTrue(FString::Printf(TEXT("%s 도식 칸 %d → 이름 있는 부위"), Path, Index), Part && !Part->DisplayName.IsEmpty());
+		}
+	}
+
+	// H2-04: BuildLayout 도식에 합성 이벤트로 OnMouseMove를 직접 부른다(OS 입력 아님).
+	UBattleHUDWidget* HUD = NewObject<UBattleHUDWidget>();
+	const TSharedRef<SWidget> Root = HUD->BuildLayout(SNew(SBox));
+	if (!TestTrue(TEXT("도식 생성"), HUD->BodyDiagram.IsValid())) return false;
+	SBattleBodyDiagram& Diagram = *HUD->BodyDiagram;
+	const FVector2D DiagramSize(108.0, 144.0);
+	const auto Hover = [&Diagram, DiagramSize](const int32 Slot)
+	{
+		const FVector2D Local = Slot == INDEX_NONE ? FVector2D(1.0, 1.0) : SBattleBodyDiagram::GetSlotRect(Slot).GetCenter() * DiagramSize;
+		const FPointerEvent Event(0, Local, Local, TSet<FKey>(), EKeys::Invalid, 0.0f, FModifierKeysState());
+		Diagram.OnMouseMove(FGeometry::MakeRoot(DiagramSize, FSlateLayoutTransform()), Event);
+	};
+	const auto ReadToolTip = [&Diagram](FString& OutName, FString& OutHP, float& OutFraction)
+	{
+		const FBattleHUDPart* Part = Diagram.GetHoveredPart();
+		if (!Part) return false;
+		FText Name, HP;
+		UBattleHUDLibrary::BuildPartToolTip(*Part, Name, HP, OutFraction);
+		OutName = Name.ToString();
+		OutHP = HP.ToString();
+		return true;
+	};
+	{
+		FBattleHUDUnit View;
+		View.UnitInstanceId = FGuid::NewGuid();
+		for (int32 Index = 0; Index < 6; ++Index)
+		{
+			View.BodyDiagramPartIds.Add(P57PartIds[Index]);
+			FBattleHUDPart& Part = View.Parts.AddDefaulted_GetRef();
+			Part.PartId = P57PartIds[Index];
+			Part.Name = FText::FromString(P57PartNames[Index]);
+			Part.HP = Index == P57RightArmSlot ? 4 : 10;
+			Part.MaxHP = 10;
+		}
+		View.BodyDiagramPartIds[0] = NAME_None;
+		Diagram.SetUnit(View);
+		Hover(P57RightArmSlot);
+		FString Name, HP;
+		float Fraction = 0.0f;
+		TestTrue(TEXT("H2-04 오른팔 칸 호버(화면 왼쪽 팔)"), Diagram.GetHoveredPart() && Diagram.GetHoveredPart()->PartId == P57PartIds[P57RightArmSlot]
+			&& SBattleBodyDiagram::GetSlotRect(P57RightArmSlot).GetCenter().X < 0.5);
+		if (TestTrue(TEXT("H2-04 툴팁 내용 있음"), ReadToolTip(Name, HP, Fraction)))
+		{
+			TestEqual(TEXT("H2-04 부위명"), Name, FString(TEXT("오른팔")));
+			TestEqual(TEXT("H2-04 HP 글자"), HP, FString(TEXT("HP 4/10")));
+			TestEqual(TEXT("H2-04 바 비율"), Fraction, 0.4f, 0.0001f);
+		}
+		Hover(0);
+		TestNull(TEXT("매핑 없는 칸은 호버 없음"), Diagram.GetHoveredPart());
+		Hover(INDEX_NONE);
+		TestNull(TEXT("칸 밖은 호버 없음"), Diagram.GetHoveredPart());
+		Hover(P57RightArmSlot);
+		Diagram.OnMouseLeave(FPointerEvent());
+		TestNull(TEXT("마우스가 나가면 호버 없음"), Diagram.GetHoveredPart());
+	}
+
+	// 배치: 1280×720 배율 1에서 도식이 하단 막대 안에 들어간다.
+	if (FSlateApplication::IsInitialized() && FSlateApplication::Get().GetRenderer())
+	{
+		Root->SlatePrepass(1.0f);
+		const FGeometry Screen = FGeometry::MakeRoot(FVector2D(1280.0, 720.0), FSlateLayoutTransform());
+		FGeometry Bar, DiagramGeometry;
+		if (TestTrue(TEXT("배치: 막대·도식 찾음"), FindP57Geometry(Root, Screen, HUD->BottomBar.Get(), Bar)
+			&& FindP57Geometry(Root, Screen, HUD->BodyDiagram.Get(), DiagramGeometry)))
+		{
+			const FSlateRect BarRect = Bar.GetLayoutBoundingRect();
+			const FSlateRect DiagramRect = DiagramGeometry.GetLayoutBoundingRect();
+			TestTrue(TEXT("배치: 도식 크기 108×144"), DiagramRect.GetSize().Equals(FVector2D(108.0, 144.0), 0.5));
+			TestTrue(TEXT("배치: 도식이 하단 막대 안"), DiagramRect.Left >= BarRect.Left && DiagramRect.Right <= BarRect.Right
+				&& DiagramRect.Top >= BarRect.Top && DiagramRect.Bottom <= BarRect.Bottom);
+		}
+	}
+	else AddError(TEXT("Slate 렌더러가 없어 배치 검사를 실행할 수 없음"));
+
+	// H2-05~07: 실제 Runtime. 아군 A(속도 100) → 적 E(50) → 아군 B(1) 순서.
+	const FName HandIds[3] = {TEXT("p57_hand_a"), TEXT("p57_hand_b"), TEXT("p57_hand_c")};
+	UUnitDefinition* Attacker = NewObject<UUnitDefinition>();
+	Attacker->MaxTotalHP = 1000;
+	Attacker->Speed = 50.0f;
+	Attacker->Accuracy = 82.0f;
+	Attacker->MaxActionPoints = 10;
+	Attacker->InitialActionPoints = 10;
+	for (const FName HandId : HandIds)
+	{
+		FPartDefinition& Part = Attacker->Parts.AddDefaulted_GetRef();
+		Part.PartId = HandId;
+		Part.MaxHP = 100;
+	}
+	Attacker->InitialTargetPartId = HandIds[0];
+	Attacker->DeathConditions.AddDefaulted_GetRef().Type = EDeathConditionType::TotalHPDepleted;
+	USkillDefinition* Blunt3 = NewObject<USkillDefinition>();
+	Blunt3->SkillId = TEXT("P57Blunt3");
+	Blunt3->DisplayName = FText::FromString(TEXT("P57 3타"));
+	Blunt3->AttackType = EAttackType::Blunt;
+	Blunt3->BaseDamage = 20.0f;
+	Blunt3->ActionPointCost = 1;
+	Blunt3->bAlwaysHits = true;
+	Blunt3->TargetMode = ESkillTargetMode::Single;
+	Blunt3->UsageParts.PartIds = {HandIds[0], HandIds[1], HandIds[2]};
+	Blunt3->UsageParts.bUseRemainingPartCountAsHitCount = true;
+	UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>();
+	FBattleParticipantInput EnemyInput;
+	EnemyInput.Definition = Attacker;
+	UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+	if (!TestTrue(TEXT("2:1 전투 시작"), Runtime->StartBattle({MakeP57AllyInput(MakeP57Ally(TEXT("P57 아군 A"), 100.0f), Party),
+		MakeP57AllyInput(MakeP57Ally(TEXT("P57 아군 B"), 1.0f), Party)}, {EnemyInput}, 57))) return false;
+	const FGuid AllyA = Runtime->GetAllies()[0].UnitInstanceId;
+	const FGuid AllyB = Runtime->GetAllies()[1].UnitInstanceId;
+	const FGuid EnemyId = Runtime->GetEnemies()[0].UnitInstanceId;
+	const auto EndActivation = [Runtime](const FGuid& UnitId, const int32 Round)
+	{
+		FBattleRoundState View;
+		FGuid Current;
+		Runtime->GetCurrentRoundView(View, Current);
+		if (!View.bActivationInProgress) return true;
+		FBattleActionRequest Request;
+		Request.UnitInstanceId = UnitId;
+		Request.ExpectedRoundNumber = Round;
+		Request.Type = EBattleActionType::EndActivation;
+		FActionCommitResult Result;
+		return Runtime->ExecuteBasicAction(Request, Result);
+	};
+	HUD->InputRuntime = Runtime;
+	// 행동 재생 중(bTurnReady=false)에도 도식은 갱신된다.
+	HUD->bTurnReady = false;
+	HUD->RefreshDiagram();
+	TestEqual(TEXT("차례 전: 첫 아군 표시"), HUD->DiagramUnitId, AllyA);
+	FGuid ActiveId;
+	int32 Round = 0;
+	if (!TestTrue(TEXT("A 차례"), Runtime->BeginCurrentActivation(ActiveId, Round) && ActiveId == AllyA)) return false;
+	HUD->RefreshDiagram();
+	TestTrue(TEXT("A 차례: A 표시, 도식 칸 = 장비 칸 매핑"), Diagram.GetUnit().UnitInstanceId == AllyA
+		&& Diagram.GetUnit().BodyDiagramPartIds == TArray<FName>(P57PartIds, 6));
+	Hover(P57RightArmSlot);
+	FString Name, HP;
+	float Fraction = 0.0f;
+	TestTrue(TEXT("A 오른팔 호버 툴팁"), ReadToolTip(Name, HP, Fraction) && Name == TEXT("오른팔") && HP == TEXT("HP 100/100"));
+
+	// H2-06: 적 차례·bTurnReady=false에서도 직전 아군 데이터와 호버 툴팁 유지.
+	if (!TestTrue(TEXT("A 차례 종료 → E 차례"), EndActivation(AllyA, Round) && Runtime->BeginCurrentActivation(ActiveId, Round)
+		&& ActiveId == EnemyId)) return false;
+	HUD->RefreshDiagram();
+	TestTrue(TEXT("H2-06 적 차례에도 직전 아군 A 표시"), HUD->DiagramUnitId == AllyA && Diagram.GetUnit().UnitInstanceId == AllyA);
+	TestTrue(TEXT("H2-06 적 차례에도 호버 툴팁 유지"), ReadToolTip(Name, HP, Fraction) && HP == TEXT("HP 100/100"));
+
+	// H2-05: 3타 스킬. 알림은 HP 변경 전에 오므로 매 알림의 툴팁 HP는 한 박자 늦다.
+	TArray<FString> HitHP;
+	const FDelegateHandle HitHandle = Runtime->OnUnitHit.AddLambda([&](const FGuid UnitId, const FName PartId)
+	{
+		HUD->RefreshDiagram();
+		FString HitName, HitText;
+		float HitFraction = 0.0f;
+		HitHP.Add(UnitId == AllyA && PartId == P57PartIds[P57RightArmSlot] && ReadToolTip(HitName, HitText, HitFraction) ? HitText : FString());
+	});
+	FSkillExecutionRequest Request;
+	Request.Skill = Blunt3;
+	Request.UnitInstanceId = EnemyId;
+	Request.ExpectedRoundNumber = Round;
+	Request.TargetUnitInstanceId = AllyA;
+	Request.TargetPartId = P57PartIds[P57RightArmSlot];
+	FSkillExecutionResult Result;
+	const bool bExecuted = Runtime->ExecuteSkill(Request, Result);
+	Runtime->OnUnitHit.Remove(HitHandle);
+	if (!TestTrue(TEXT("H2-05 3타 실행"), bExecuted)) return false;
+	FPartRuntime ArmAfter;
+	Runtime->GetPartRuntime(AllyA, P57PartIds[P57RightArmSlot], ArmAfter);
+	const int32 Lost = 100 - ArmAfter.CurrentHP;
+	const int32 PerHit = Lost / 3;
+	if (TestTrue(TEXT("H2-05 3타 모두 같은 피해로 명중"), HitHP.Num() == 3 && PerHit > 0 && Lost == PerHit * 3))
+	{
+		for (int32 Index = 0; Index < 3; ++Index)
+		{
+			TestEqual(FString::Printf(TEXT("H2-05 %d타 알림 시점 툴팁 HP(변경 전 값)"), Index + 1), HitHP[Index],
+				FString::Printf(TEXT("HP %d/100"), 100 - PerHit * Index));
+		}
+	}
+	HUD->RefreshDiagram();
+	TestTrue(TEXT("H2-05 실행 뒤 툴팁 HP = 최종값"), ReadToolTip(Name, HP, Fraction)
+		&& HP == FString::Printf(TEXT("HP %d/100"), ArmAfter.CurrentHP));
+	// 3타 피해(기본 20씩)로 100 → 40 근처가 되어 초록에서 바뀐다.
+	TestTrue(TEXT("H2-05 상태색 반영(초록에서 바뀜)"), Diagram.GetHoveredPart()
+		&& UBattleHUDLibrary::GetPartCondition(*Diagram.GetHoveredPart()) != ECond::Healthy);
+
+	// H2-07: 오른팔 호버 중 차례가 B로 넘어가면 툴팁이 B의 오른팔 값.
+	if (!TestTrue(TEXT("E 차례 종료 → B 차례"), EndActivation(EnemyId, Round) && Runtime->BeginCurrentActivation(ActiveId, Round)
+		&& ActiveId == AllyB)) return false;
+	HUD->RefreshDiagram();
+	TestTrue(TEXT("H2-07 B 표시"), HUD->DiagramUnitId == AllyB && Diagram.GetUnit().UnitInstanceId == AllyB);
+	TestTrue(TEXT("H2-07 툴팁 = B 오른팔"), ReadToolTip(Name, HP, Fraction) && Name == TEXT("오른팔") && HP == TEXT("HP 100/100")
+		&& Diagram.GetHoveredPart()->State == EPartState::Normal);
+	HUD->ShutdownWorldInput();
+	TestFalse(TEXT("ShutdownWorldInput은 표시 아군만 비움"), HUD->DiagramUnitId.IsValid());
+	TestTrue(TEXT("ShutdownWorldInput 뒤에도 도식 내용 유지"), Diagram.GetUnit().UnitInstanceId == AllyB);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleBloomToolTipTest, "ProjectTAL.P57.BloomToolTip",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FBattleBloomToolTipTest::RunTest(const FString& Parameters)
+{
+	// 툴팁 이어 붙이기: 빈 값은 건너뛰고 앞 줄바꿈이 없다. 꽃 문구가 비면 기존 결과와 같다.
+	{
+		FBattleHUDAction Action;
+		Action.bAvailable = true;
+		Action.BloomText = FText::FromString(TEXT("꽃"));
+		TestEqual(TEXT("설명·사유 없으면 꽃 문구만"), UBattleHUDWidget::BuildActionToolTip(Action).ToString(), FString(TEXT("꽃")));
+		Action.Description = FText::FromString(TEXT("설명"));
+		Action.bAvailable = false;
+		Action.Reason = FText::FromString(TEXT("사유"));
+		TestEqual(TEXT("설명 + 사유 + 꽃"), UBattleHUDWidget::BuildActionToolTip(Action).ToString(), FString(TEXT("설명\n사유\n꽃")));
+		Action.BloomText = FText::GetEmpty();
+		TestEqual(TEXT("꽃 없으면 기존과 같음"), UBattleHUDWidget::BuildActionToolTip(Action).ToString(), FString(TEXT("설명\n사유")));
+	}
+
+	const auto ExpectedText = [](const TCHAR* NodeId)
+	{
+		const FGajiNodeDefinition* Node = UGajiSubsystem::FindNodeDefinition(NodeId);
+		return Node ? FString::Printf(TEXT("%s\n효과: %s\n조건: %s"), *Node->DisplayName.ToString(),
+			*Node->EffectText.ToString(), *Node->ConditionText.ToString()) : FString();
+	};
+	USkillDefinition* Basic = NewObject<USkillDefinition>();
+	Basic->SkillId = TEXT("p57_basic");
+	Basic->DisplayName = FText::FromString(TEXT("기본 공격"));
+	Basic->ActionType = EBattleActionType::BasicAttack;
+	Basic->AttackType = EAttackType::Blunt;
+	Basic->BaseDamage = 10.0f;
+	USkillDefinition* Slash = NewObject<USkillDefinition>();
+	Slash->SkillId = TEXT("p57_slash");
+	Slash->DisplayName = FText::FromString(TEXT("베기"));
+	Slash->Description = FText::FromString(TEXT("부위 하나를 벤다."));
+	Slash->ActionType = EBattleActionType::Skill;
+	Slash->AttackType = EAttackType::Slash;
+	Slash->BaseDamage = 10.0f;
+	Slash->ActionPointCost = 1;
+	UUnitDefinition* EnemyDefinition = MakeP57Ally(TEXT("P57 적"), 0.0f);
+	EnemyDefinition->EquipmentSlotPartIds.Reset();
+
+	// H2-11~14: 행동하는 유닛의 Runtime 가지 효과로 꽃 문구를 고른다.
+	struct FBloomCase { const TCHAR* Label; FGajiCombatEffects Effects; const TCHAR* NodeId; };
+	FGajiCombatEffects Focus;
+	Focus.FocusBloomPercent = 200;
+	Focus.FocusBloomTriggerCount = 3;
+	FGajiCombatEffects Switch;
+	Switch.SwitchBloomPercent = 140;
+	for (const FBloomCase& Case : {FBloomCase{TEXT("집중 꽃"), Focus, TEXT("MJ_FOCUS_FLOWER")},
+		FBloomCase{TEXT("전환 꽃"), Switch, TEXT("MJ_SWITCH_FLOWER")}})
+	{
+		UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>();
+		FBattleParticipantInput Wearer = MakeP57AllyInput(MakeP57Ally(TEXT("P57 착용자"), 100.0f), Party);
+		Wearer.GajiEffects = Case.Effects;
+		FBattleParticipantInput Other = MakeP57AllyInput(MakeP57Ally(TEXT("P57 박무사 역할"), 50.0f), Party);
+		FBattleParticipantInput EnemyInput;
+		EnemyInput.Definition = EnemyDefinition;
+		UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+		FGuid ActiveId;
+		int32 Round = 0;
+		if (!TestTrue(FString::Printf(TEXT("%s: 전투 시작"), Case.Label), Runtime->StartBattle({Wearer, Other}, {EnemyInput}, 57)
+			&& Runtime->BeginCurrentActivation(ActiveId, Round))) continue;
+		const FGuid WearerId = Runtime->GetAllies()[0].UnitInstanceId;
+		const FGuid OtherId = Runtime->GetAllies()[1].UnitInstanceId;
+		const FString Expected = ExpectedText(Case.NodeId);
+		const FBattleHUDFrame Frame = UBattleHUDLibrary::BuildHUDFrame(Runtime, WearerId, FGuid(), NAME_None, {Basic, Slash}, nullptr);
+		if (!TestEqual(FString::Printf(TEXT("%s: 행동 5개(공격·스킬·방어·대기·종료)"), Case.Label), Frame.Actions.Num(), 5)) continue;
+		TestTrue(FString::Printf(TEXT("%s: 문구에 이름·효과·조건"), Case.Label), !Expected.IsEmpty() && Expected.Contains(TEXT("효과: "))
+			&& Expected.Contains(TEXT("조건: ")) && Expected.StartsWith(UGajiSubsystem::FindNodeDefinition(Case.NodeId)->DisplayName.ToString()));
+		TestEqual(FString::Printf(TEXT("%s: 기본 공격 문구 = 고정 문구만(스택·예측 숫자 없음)"), Case.Label), Frame.Actions[0].BloomText.ToString(), Expected);
+		TestEqual(FString::Printf(TEXT("%s: 스킬(참격 포함) 문구"), Case.Label), Frame.Actions[1].BloomText.ToString(), Expected);
+		for (int32 Index = 2; Index < Frame.Actions.Num(); ++Index)
+		{
+			TestTrue(FString::Printf(TEXT("%s: 방어·대기·종료는 문구 없음 %d"), Case.Label, Index), Frame.Actions[Index].BloomText.IsEmpty());
+		}
+		UBattleHUDWidget* HUD = NewObject<UBattleHUDWidget>();
+		HUD->SetHUDFrame(Frame);
+		TArray<UBattleHUDWidget::FMenuButton> Buttons = HUD->BuildMenuButtons();
+		if (TestEqual(FString::Printf(TEXT("%s: 기본 메뉴 버튼 수 유지"), Case.Label), Buttons.Num(), 5))
+		{
+			TestTrue(FString::Printf(TEXT("%s: 공격 버튼 툴팁 끝에 꽃 문구"), Case.Label), Buttons[0].ToolTip.ToString().EndsWith(Expected));
+			TestFalse(FString::Printf(TEXT("%s: 방어 버튼 툴팁에는 없음"), Case.Label), Buttons[2].ToolTip.ToString().Contains(Expected));
+		}
+		HUD->bSkillMenu = true;
+		Buttons = HUD->BuildMenuButtons();
+		if (TestEqual(FString::Printf(TEXT("%s: 스킬 목록 버튼 수 유지"), Case.Label), Buttons.Num(), 2))
+		{
+			TestTrue(FString::Printf(TEXT("%s: 스킬 버튼 툴팁 = 설명 다음 꽃 문구"), Case.Label),
+				Buttons[0].ToolTip.ToString().StartsWith(TEXT("부위 하나를 벤다.\n")) && Buttons[0].ToolTip.ToString().EndsWith(Expected));
+		}
+		// 가지 효과 0(미습득·박무사)은 문구가 없다.
+		const FBattleHUDFrame OtherFrame = UBattleHUDLibrary::BuildHUDFrame(Runtime, OtherId, FGuid(), NAME_None, {Basic, Slash}, nullptr);
+		for (const FBattleHUDAction& Action : OtherFrame.Actions)
+		{
+			TestTrue(FString::Printf(TEXT("%s: 효과 0 유닛은 문구 없음"), Case.Label), Action.BloomText.IsEmpty());
+		}
+	}
+	return true;
+}
+
 #endif
 
 #if WITH_EDITOR || !UE_BUILD_SHIPPING

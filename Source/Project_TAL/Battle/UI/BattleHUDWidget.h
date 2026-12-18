@@ -10,6 +10,7 @@ class UProgressBar;
 class SWrapBox;
 class SBorder;
 class STextBlock;
+class SBattleBodyDiagram;
 class UBattlePresentation;
 class UBattleTargetingController;
 class UBattleRuntime;
@@ -120,6 +121,11 @@ private:
 	TSharedPtr<STextBlock> PartInfoText;
 	TSharedPtr<STextBlock> TargetInfoText;
 	TSharedPtr<STextBlock> AnnounceText;
+	// 왼쪽 칸 6부위 도식(TASK-57). 매 Tick Runtime에서 다시 읽는다.
+	TSharedPtr<SBattleBodyDiagram> BodyDiagram;
+	// 도식에 보이는 아군. 현재 차례 아군 → 직전 표시 아군 → 첫 아군 순으로 정한다(bTurnReady와 무관).
+	FGuid DiagramUnitId;
+	void RefreshDiagram();
 	// 적 선택 단계 A◀·D▶ 버튼(하단 HUD 위 영역 좌우 끝).
 	TSharedPtr<SWidget> LeftDirectionButton;
 	TSharedPtr<SWidget> RightDirectionButton;
@@ -211,5 +217,7 @@ private:
 	friend class FBattleHUDLayoutTest;
 	friend class FBattleAnnounceLifetimeTest;
 	friend class FBattleUnitNavigationTest;
+	friend class FBattlePartDiagramTest;
+	friend class FBattleBloomToolTipTest;
 #endif
 };

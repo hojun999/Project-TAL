@@ -2,6 +2,7 @@
 
 #include "Battle/Runtime/BattleRuntime.h"
 #include "Battle/Runtime/UnitDefinition.h"
+#include "Gaji/GajiSubsystem.h"
 
 namespace
 {
@@ -33,6 +34,11 @@ namespace
 		View.bDead = Unit.IsDead();
 		View.WeaponDamageMultiplier = Unit.EquipmentSnapshot.WeaponDamageMultiplier;
 		View.WeaponAccuracyModifier = Unit.EquipmentSnapshot.WeaponAccuracyModifier;
+		for (const EEquipmentSlot Slot : {EEquipmentSlot::Head, EEquipmentSlot::Torso, EEquipmentSlot::LeftArm,
+			EEquipmentSlot::RightArm, EEquipmentSlot::LeftLeg, EEquipmentSlot::RightLeg})
+		{
+			View.BodyDiagramPartIds.Add(Unit.Definition->EquipmentSlotPartIds.FindRef(Slot));
+		}
 		for (const FPartRuntime& Part : Unit.Parts)
 		{
 			const FPartDefinition* Definition = Unit.Definition->FindPartDefinition(Part.PartId);
@@ -118,6 +124,21 @@ FBattleHUDFrame UBattleHUDLibrary::BuildHUDFrame(const UBattleRuntime* Runtime, 
 		View.bCurrent = Entry.UnitInstanceId == Frame.CurrentUnitInstanceId;
 		View.bCompleted = Index < Round.CurrentEntryIndex;
 	}
+	// 꽃 고정 문구: 행동하는 유닛의 Runtime 가지 효과로 고른다. 충족 여부·스택·예상 피해는 넣지 않는다.
+	// 전환 꽃은 참격 행동에도 발동 표시가 나므로(BattleRuntime) 집중 꽃과 같이 모든 공격·스킬에 붙인다(임시 규칙).
+	FString BloomText;
+	if (const FBattleUnitRuntime* Actor = Runtime->FindUnitRuntime(ActingUnitId))
+	{
+		for (const FGajiNodeDefinition& Node : UGajiSubsystem::GetNodeDefinitions())
+		{
+			if (Node.Tier != EGajiTier::Flower) continue;
+			if (!(Node.EffectType == EGajiEffectType::FocusBloom && Actor->GajiEffects.FocusBloomPercent > 0)
+				&& !(Node.EffectType == EGajiEffectType::SwitchBloom && Actor->GajiEffects.SwitchBloomPercent > 0)) continue;
+			if (!BloomText.IsEmpty()) BloomText += TEXT("\n");
+			BloomText += FString::Printf(TEXT("%s\n효과: %s\n조건: %s"), *Node.DisplayName.ToString(),
+				*Node.EffectText.ToString(), *Node.ConditionText.ToString());
+		}
+	}
 	for (USkillDefinition* Skill : CandidateSkills)
 	{
 		FBattleHUDAction& Action = Frame.Actions.AddDefaulted_GetRef();
@@ -134,6 +155,10 @@ FBattleHUDFrame UBattleHUDLibrary::BuildHUDFrame(const UBattleRuntime* Runtime, 
 			Action.Name = Skill->DisplayName;
 			Action.Description = Skill->Description;
 			Action.APCost = Skill->ActionPointCost;
+			if (Action.Type == EBattleActionType::BasicAttack || Action.Type == EBattleActionType::Skill)
+			{
+				Action.BloomText = FText::FromString(BloomText);
+			}
 		}
 		Action.SkillFailure = Runtime->QuerySkillAvailability(Request, Action.ActionFailure);
 		Action.bAvailable = Action.SkillFailure == ESkillExecutionFailure::None;
@@ -198,4 +223,45 @@ FText UBattleHUDLibrary::BuildActionFeedback(const FActionCommitResult& Result)
 FText UBattleHUDLibrary::BuildSkillFeedback(const FSkillExecutionResult& Result)
 {
 	return GetFailureText(Result.Failure, Result.CommitResult.Failure);
+}
+
+FBattleHUDUnit UBattleHUDLibrary::BuildHUDUnit(const UBattleRuntime* Runtime, const FGuid UnitId)
+{
+	if (!IsValid(Runtime)) return FBattleHUDUnit();
+	const FBattleUnitRuntime* Unit = Runtime->FindUnitRuntime(UnitId);
+	if (!Unit) return FBattleHUDUnit();
+	FBattleRoundState Round;
+	FGuid Current;
+	Runtime->GetCurrentRoundView(Round, Current);
+	return BuildUnit(*Unit, Round.bActivationInProgress ? Current : FGuid(), false, EAttackType::Blunt);
+}
+
+EBattleHUDPartCondition UBattleHUDLibrary::GetPartCondition(const FBattleHUDPart& Part)
+{
+	if (Part.State == EPartState::Severed) return EBattleHUDPartCondition::Severed;
+	if (Part.State != EPartState::Normal || Part.MaxHP <= 0) return EBattleHUDPartCondition::Disabled;
+	// 정수 비교로 경계(80%·20%)의 부동소수 오차를 피한다.
+	if (int64(Part.HP) * 100 > int64(Part.MaxHP) * 80) return EBattleHUDPartCondition::Healthy;
+	if (int64(Part.HP) * 100 > int64(Part.MaxHP) * 20) return EBattleHUDPartCondition::Wounded;
+	return Part.HP > 0 ? EBattleHUDPartCondition::Critical : EBattleHUDPartCondition::Disabled;
+}
+
+FLinearColor UBattleHUDLibrary::GetConditionColor(const EBattleHUDPartCondition Condition)
+{
+	// 화면 조정용 임시 색(정식 도식 아트 없음).
+	switch (Condition)
+	{
+	case EBattleHUDPartCondition::Healthy: return FLinearColor(0.2f, 0.85f, 0.25f);
+	case EBattleHUDPartCondition::Wounded: return FLinearColor(1.0f, 0.85f, 0.1f);
+	case EBattleHUDPartCondition::Critical: return FLinearColor(0.95f, 0.15f, 0.15f);
+	case EBattleHUDPartCondition::Severed: return FLinearColor(0.6f, 0.6f, 0.6f);
+	default: return FLinearColor::Black;
+	}
+}
+
+void UBattleHUDLibrary::BuildPartToolTip(const FBattleHUDPart& Part, FText& OutName, FText& OutHP, float& OutFraction)
+{
+	OutName = Part.Name.IsEmpty() ? FText::FromName(Part.PartId) : Part.Name;
+	OutHP = FText::FromString(FString::Printf(TEXT("HP %d/%d"), Part.HP, Part.MaxHP));
+	OutFraction = Part.MaxHP > 0 ? FMath::Clamp(float(Part.HP) / Part.MaxHP, 0.0f, 1.0f) : 0.0f;
 }

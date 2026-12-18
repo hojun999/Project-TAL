@@ -5,6 +5,18 @@
 #include "BattleHUDTypes.generated.h"
 
 // 표시 값에는 Runtime, Definition, View 등 UObject 참조를 넣지 않는다.
+
+// 6부위 도식의 부위 상태 색 단계(GDD-014 10절). 손상은 무력화와 같은 Disabled로 본다(임시값).
+UENUM(BlueprintType)
+enum class EBattleHUDPartCondition : uint8
+{
+	Healthy,
+	Wounded,
+	Critical,
+	Disabled,
+	Severed
+};
+
 USTRUCT(BlueprintType)
 struct PROJECT_TAL_API FBattleHUDDestruction
 {
@@ -49,6 +61,8 @@ struct PROJECT_TAL_API FBattleHUDUnit
 	UPROPERTY(BlueprintReadOnly) float WeaponDamageMultiplier = 1.0f;
 	UPROPERTY(BlueprintReadOnly) float WeaponAccuracyModifier = 0.0f;
 	UPROPERTY(BlueprintReadOnly) TArray<FBattleHUDPart> Parts;
+	// 6부위 도식 칸의 부위 ID. 순서 Head·Torso·LeftArm·RightArm·LeftLeg·RightLeg, 장비 칸 매핑이 없으면 None.
+	UPROPERTY(BlueprintReadOnly) TArray<FName> BodyDiagramPartIds;
 };
 
 USTRUCT(BlueprintType)
@@ -76,6 +90,8 @@ struct PROJECT_TAL_API FBattleHUDAction
 	UPROPERTY(BlueprintReadOnly) ESkillExecutionFailure SkillFailure = ESkillExecutionFailure::None;
 	UPROPERTY(BlueprintReadOnly) EBattleActionFailure ActionFailure = EBattleActionFailure::None;
 	UPROPERTY(BlueprintReadOnly) FText Reason;
+	// 행동하는 유닛의 꽃 고정 문구(이름·효과·조건). 꽃이 없거나 공격·스킬이 아니면 빈 값.
+	UPROPERTY(BlueprintReadOnly) FText BloomText;
 };
 
 USTRUCT(BlueprintType)
