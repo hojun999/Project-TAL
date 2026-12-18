@@ -131,6 +131,44 @@ TArray<FName> UGajiSubsystem::GetLearnedNodeIds() const
 	return LearnedNodeIds;
 }
 
+FGajiCombatEffects UGajiSubsystem::GetCombatEffects() const
+{
+	FGajiCombatEffects Effects;
+	for (const FName NodeId : LearnedNodeIds)
+	{
+		const FGajiNodeDefinition* Node = FindNodeDefinition(NodeId);
+		if (!Node)
+		{
+			continue;
+		}
+		switch (Node->EffectType)
+		{
+		case EGajiEffectType::Defense:
+			Effects.FocusDefenseBonus = FMath::RoundToInt(Node->EffectValue);
+			break;
+		case EGajiEffectType::Speed:
+			Effects.SwitchSpeedBonus = FMath::RoundToInt(Node->EffectValue);
+			break;
+		case EGajiEffectType::AccuracySamePart:
+			Effects.FocusAccuracyBonus = FMath::RoundToInt(Node->EffectValue);
+			break;
+		case EGajiEffectType::FocusBloom:
+			Effects.FocusBloomPercent = FMath::RoundToInt(Node->EffectValue * 100.0f);
+			Effects.FocusBloomTriggerCount = Node->EffectTriggerCount;
+			break;
+		case EGajiEffectType::AccuracyPartSwitch:
+			Effects.SwitchAccuracyBonus = FMath::RoundToInt(Node->EffectValue);
+			break;
+		case EGajiEffectType::SwitchBloom:
+			Effects.SwitchBloomPercent = FMath::RoundToInt(Node->EffectValue * 100.0f);
+			break;
+		default:
+			break;
+		}
+	}
+	return Effects;
+}
+
 void UGajiSubsystem::SetActiveBattle(UBattleRuntime* Runtime)
 {
 	ActiveBattle = Runtime;
@@ -418,6 +456,139 @@ bool FGajiLearnFlowTest::RunTest(const FString& Parameters)
 		TestFalse(FString::Printf(TEXT("P48 TC-11 %s는 저장 속성이 아니다"), *It->GetName()),
 			It->HasAnyPropertyFlags(CPF_Config | CPF_SaveGame));
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGajiCombatEffectsBuildTest, "ProjectTAL.P67.GajiCombatEffectsBuild",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FGajiCombatEffectsBuildTest::RunTest(const FString& Parameters)
+{
+	const FName FocusLeaf(TEXT("MJ_FOCUS_LEAF"));
+	const FName FocusFruit(TEXT("MJ_FOCUS_FRUIT"));
+	const FName FocusFlower(TEXT("MJ_FOCUS_FLOWER"));
+	const FName SwitchLeaf(TEXT("MJ_SWITCH_LEAF"));
+	const FName SwitchFruit(TEXT("MJ_SWITCH_FRUIT"));
+	const FName SwitchFlower(TEXT("MJ_SWITCH_FLOWER"));
+	UGajiSubsystem* Gaji = NewObject<UGajiSubsystem>(NewObject<UGameInstance>());
+
+	const auto Text = [](const FGajiCombatEffects& Effects)
+	{
+		return FString::Printf(TEXT("방어%d 속도%d 집중명중%d 집중꽃%d/%d 전환명중%d 전환꽃%d"),
+			Effects.FocusDefenseBonus, Effects.SwitchSpeedBonus, Effects.FocusAccuracyBonus,
+			Effects.FocusBloomPercent, Effects.FocusBloomTriggerCount, Effects.SwitchAccuracyBonus,
+			Effects.SwitchBloomPercent);
+	};
+	const auto Make = [](const int32 Defense, const int32 Speed, const int32 FocusAccuracy, const int32 FocusBloom,
+		const int32 FocusTrigger, const int32 SwitchAccuracy, const int32 SwitchBloom)
+	{
+		FGajiCombatEffects Effects;
+		Effects.FocusDefenseBonus = Defense;
+		Effects.SwitchSpeedBonus = Speed;
+		Effects.FocusAccuracyBonus = FocusAccuracy;
+		Effects.FocusBloomPercent = FocusBloom;
+		Effects.FocusBloomTriggerCount = FocusTrigger;
+		Effects.SwitchAccuracyBonus = SwitchAccuracy;
+		Effects.SwitchBloomPercent = SwitchBloom;
+		return Effects;
+	};
+	// P48 틀: 아군(속도 100) 1명·적 1마리. 변환값을 아군 입력에 넣어 실제로 시작한다.
+	const auto MakeUnit = [](const FName PartId, const bool bUsesActionPoints)
+	{
+		UUnitDefinition* Unit = NewObject<UUnitDefinition>();
+		Unit->MaxTotalHP = 100;
+		Unit->Speed = bUsesActionPoints ? 100.0f : 0.0f;
+		Unit->bUsesActionPoints = bUsesActionPoints;
+		Unit->MaxActionPoints = bUsesActionPoints ? 10 : 0;
+		Unit->InitialActionPoints = bUsesActionPoints ? 2 : 0;
+		FPartDefinition Part;
+		Part.PartId = PartId;
+		Part.DisplayName = FText::FromName(PartId);
+		Part.MaxHP = 50;
+		Unit->Parts.Add(Part);
+		Unit->InitialTargetPartId = PartId;
+		return Unit;
+	};
+	UUnitDefinition* AllyDefinition = MakeUnit(TEXT("Body"), true);
+	UUnitDefinition* EnemyDefinition = MakeUnit(TEXT("Head"), false);
+	const auto CheckStage = [&](const TCHAR* Label, const FGajiCombatEffects& Expected, const float ExpectedBaseSpeed)
+	{
+		const FGajiCombatEffects Effects = Gaji->GetCombatEffects();
+		TestEqual(FString::Printf(TEXT("P67 %s 변환값"), Label), Text(Effects), Text(Expected));
+		UBattleRuntime* Battle = NewObject<UBattleRuntime>();
+		UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>(Battle);
+		FBattleParticipantInput AllyInput;
+		AllyInput.Definition = AllyDefinition;
+		AllyInput.PartyEquipmentState = Party;
+		AllyInput.CharacterId = FGuid::NewGuid();
+		AllyInput.GajiEffects = Effects;
+		FBattleParticipantInput EnemyInput;
+		EnemyInput.Definition = EnemyDefinition;
+		if (!TestTrue(FString::Printf(TEXT("P67 %s 전투 시작"), Label),
+			Party->RegisterCharacter(AllyInput.CharacterId, AllyDefinition) && Battle->StartBattle({AllyInput}, {EnemyInput}, 1)))
+		{
+			return;
+		}
+		FBattleUnitRuntime Ally;
+		FBattleUnitRuntime Enemy;
+		Battle->GetUnitRuntime(Battle->GetAllies()[0].UnitInstanceId, Ally);
+		Battle->GetUnitRuntime(Battle->GetEnemies()[0].UnitInstanceId, Enemy);
+		TestEqual(FString::Printf(TEXT("P67 %s 아군 복사값"), Label), Text(Ally.GajiEffects), Text(Expected));
+		TestEqual(FString::Printf(TEXT("P67 %s 적 효과 없음"), Label), Text(Enemy.GajiEffects), Text(FGajiCombatEffects()));
+		FBattleRoundState View;
+		FGuid CurrentId;
+		const FRoundOrderEntry* Entry = Battle->GetCurrentRoundView(View, CurrentId)
+			? View.OrderedEntries.FindByPredicate([&Ally](const FRoundOrderEntry& Item) { return Item.UnitInstanceId == Ally.UnitInstanceId; })
+			: nullptr;
+		if (TestNotNull(FString::Printf(TEXT("P67 %s 라운드 항목"), Label), Entry))
+		{
+			TestEqual(FString::Printf(TEXT("P67 %s 아군 기본 속도"), Label), Entry->BaseSpeed, ExpectedBaseSpeed);
+		}
+	};
+
+	// 습득 단계별 (TC-반영 습득 단계 표)
+	CheckStage(TEXT("미습득"), Make(0, 0, 0, 0, 0, 0, 0), 100.0f);
+	TestEqual(TEXT("P67 집중 잎 습득"), Gaji->TryLearn(FocusLeaf), EGajiFailure::None);
+	CheckStage(TEXT("집중 잎"), Make(5, 0, 0, 0, 0, 0, 0), 100.0f);
+	TestEqual(TEXT("P67 집중 열매 습득"), Gaji->TryLearn(FocusFruit), EGajiFailure::None);
+	CheckStage(TEXT("집중 열매"), Make(5, 0, 5, 0, 0, 0, 0), 100.0f);
+	TestEqual(TEXT("P67 집중 꽃 습득"), Gaji->TryLearn(FocusFlower), EGajiFailure::None);
+	CheckStage(TEXT("집중 꽃"), Make(5, 0, 5, 200, 3, 0, 0), 100.0f);
+
+	// TC-08: 전체 초기화 뒤 모두 0
+	TestEqual(TEXT("P67 TC08 초기화"), Gaji->ResetAll(), EGajiFailure::None);
+	CheckStage(TEXT("TC08 초기화 뒤"), Make(0, 0, 0, 0, 0, 0, 0), 100.0f);
+
+	// TC-03: 같은 잎 3번 습득 시도 → 방어 5(10 아님)
+	TestEqual(TEXT("P67 TC03 1번째 습득"), Gaji->TryLearn(FocusLeaf), EGajiFailure::None);
+	TestEqual(TEXT("P67 TC03 2번째 중복"), Gaji->TryLearn(FocusLeaf), EGajiFailure::AlreadyLearned);
+	TestEqual(TEXT("P67 TC03 3번째 중복"), Gaji->TryLearn(FocusLeaf), EGajiFailure::AlreadyLearned);
+	CheckStage(TEXT("TC03 잎 3번"), Make(5, 0, 0, 0, 0, 0, 0), 100.0f);
+
+	// 전환 경로 단계별
+	TestEqual(TEXT("P67 전환 전 초기화"), Gaji->ResetAll(), EGajiFailure::None);
+	TestEqual(TEXT("P67 전환 잎 습득"), Gaji->TryLearn(SwitchLeaf), EGajiFailure::None);
+	CheckStage(TEXT("전환 잎"), Make(0, 1, 0, 0, 0, 0, 0), 101.0f);
+	TestEqual(TEXT("P67 전환 열매 습득"), Gaji->TryLearn(SwitchFruit), EGajiFailure::None);
+	CheckStage(TEXT("전환 열매"), Make(0, 1, 0, 0, 0, 5, 0), 101.0f);
+	TestEqual(TEXT("P67 전환 꽃 습득"), Gaji->TryLearn(SwitchFlower), EGajiFailure::None);
+	CheckStage(TEXT("전환 꽃"), Make(0, 1, 0, 0, 0, 5, 140), 101.0f);
+
+	// TC-09: 초기화·재습득 10회(경로와 습득 개수를 바꿔 가며). 마지막 9회째는 전환 잎 1개만.
+	const TArray<FName> FocusNodes = {FocusLeaf, FocusFruit, FocusFlower};
+	const TArray<FName> SwitchNodes = {SwitchLeaf, SwitchFruit, SwitchFlower};
+	for (int32 Round = 0; Round < 10; ++Round)
+	{
+		const TArray<FName>& PathNodes = Round % 2 == 0 ? FocusNodes : SwitchNodes;
+		TestEqual(FString::Printf(TEXT("P67 TC09 %d회 초기화"), Round), Gaji->ResetAll(), EGajiFailure::None);
+		for (int32 Index = 0; Index <= Round % 3; ++Index)
+		{
+			TestEqual(FString::Printf(TEXT("P67 TC09 %d회 %s 습득"), Round, *PathNodes[Index].ToString()),
+				Gaji->TryLearn(PathNodes[Index]), EGajiFailure::None);
+		}
+		TestEqual(FString::Printf(TEXT("P67 TC09 %d회 중복"), Round), Gaji->TryLearn(PathNodes[0]), EGajiFailure::AlreadyLearned);
+	}
+	CheckStage(TEXT("TC09 10회 뒤"), Make(0, 1, 0, 0, 0, 0, 0), 101.0f);
 	return true;
 }
 #endif

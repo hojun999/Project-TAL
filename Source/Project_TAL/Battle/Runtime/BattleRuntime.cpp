@@ -108,6 +108,12 @@ namespace
 			&& !Unit.EquipmentSnapshot.WeaponInstanceId.IsValid() ? EAttackType::Blunt : Skill.AttackType;
 	}
 
+	// 행동 순서·회피에 쓰는 기본 속도. 정의 원본에 전환 잎 보정을 더한다.
+	float GetBattleSpeed(const FBattleUnitRuntime& Unit)
+	{
+		return Unit.Definition->Speed + Unit.GajiEffects.SwitchSpeedBonus;
+	}
+
 	struct FHitCheckInput
 	{
 		double Accuracy = 0.0;
@@ -141,9 +147,10 @@ namespace
 
 	bool IsValidGajiEffects(const FGajiCombatEffects& Effects)
 	{
-		const bool bFocus = Effects.FocusAccuracyBonus > 0 || Effects.FocusBloomPercent > 0;
-		const bool bSwitch = Effects.SwitchAccuracyBonus > 0 || Effects.SwitchBloomPercent > 0;
-		return Effects.FocusAccuracyBonus >= 0 && Effects.FocusBloomPercent >= 0
+		const bool bFocus = Effects.FocusDefenseBonus > 0 || Effects.FocusAccuracyBonus > 0 || Effects.FocusBloomPercent > 0;
+		const bool bSwitch = Effects.SwitchSpeedBonus > 0 || Effects.SwitchAccuracyBonus > 0 || Effects.SwitchBloomPercent > 0;
+		return Effects.FocusDefenseBonus >= 0 && Effects.SwitchSpeedBonus >= 0
+			&& Effects.FocusAccuracyBonus >= 0 && Effects.FocusBloomPercent >= 0
 			&& Effects.FocusBloomTriggerCount >= 0 && Effects.SwitchAccuracyBonus >= 0 && Effects.SwitchBloomPercent >= 0
 			&& (Effects.FocusBloomPercent == 0 || Effects.FocusBloomPercent >= 100)
 			&& (Effects.SwitchBloomPercent == 0 || Effects.SwitchBloomPercent >= 100)
@@ -602,7 +609,7 @@ bool UBattleRuntime::StartNextRound()
 			FRoundOrderEntry& Entry = Entries.AddDefaulted_GetRef();
 			Entry.UnitInstanceId = Unit.UnitInstanceId;
 			Entry.SlotId = Unit.SlotId;
-			Entry.BaseSpeed = Unit.Definition->Speed;
+			Entry.BaseSpeed = GetBattleSpeed(Unit);
 			Entry.RandomRoll = RandomStream.RandRange(1, 8);
 			Entry.FinalSpeed = Entry.BaseSpeed + Entry.RandomRoll;
 		}
@@ -1661,7 +1668,8 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 			Input.BodyStateModifier = OutContext.bUnarmed ? 1.0
 				: OutContext.BodyStateResult.DamageMultiplier;
 			Input.EffectiveDefense = OutContext.bUnarmed ? 0.0
-				: Defense + Target->EquipmentSnapshot.ArmorDefenseModifiers.FindRef(PartId);
+				: Defense + Target->EquipmentSnapshot.ArmorDefenseModifiers.FindRef(PartId)
+					+ Target->GajiEffects.FocusDefenseBonus;
 			Input.AttackTypeMultiplier = OutContext.bUnarmed ? 1.0 : TypeMultiplier;
 			Input.GuardReduction = OutContext.bUnarmed ? 0.0 : GuardReduction;
 			Input.TargetUnitInstanceId = Request.TargetUnitInstanceId;
@@ -1700,7 +1708,7 @@ ESkillExecutionFailure UBattleRuntime::BuildSkillExecutionPlan(const FSkillExecu
 				: OutContext.BodyStateResult.AccuracyModifier;
 			HitInput.Evasion = Target->Definition->EvasionRate;
 			// 라운드 순서 Roll이 아닌 기본 속도를 쓴다.
-			HitInput.TargetSpeed = Target->Definition->Speed;
+			HitInput.TargetSpeed = GetBattleSpeed(*Target);
 			HitInput.PartEvasionModifier = Definition->PartEvasionModifier;
 			HitInput.ConditionalAccuracyBonus = Request.ConditionalAccuracyBonus
 				+ (bPrimary ? OutContext.Gaji.AccuracyBonus : 0);
@@ -2171,6 +2179,7 @@ bool UBattleRuntime::BuildStageUnitState(const FGuid& UnitInstanceId, FStageUnit
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+#include "Equipment/EquipmentDefinition.h"
 #include <limits>
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleSessionFlowTest, "ProjectTAL.P02.BattleSessionFlow",
@@ -3957,6 +3966,377 @@ bool FGajiBloomExecutionTest::RunTest(const FString& Parameters)
 			TestEqual(TEXT("P51 효과 없음 스택 0"), GetState(Battle).FocusStack, 0);
 		}
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGajiWearerApplyTest, "ProjectTAL.P67.GajiWearerApply",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FGajiWearerApplyTest::RunTest(const FString& Parameters)
+{
+	// P51 틀: 공격자 명중 82·속도 100. 대상은 방어 10·회피 8·속도 11 → 피해 20은 직접 18, 적중률 68.5.
+	const FName RootId(TEXT("Root"));
+	const FName ChildId(TEXT("Child"));
+	const FName HandId(TEXT("HandA"));
+	const auto MakeUnit = [](const float Speed, const float Defense, const TArray<FName>& PartIds)
+	{
+		UUnitDefinition* Unit = NewObject<UUnitDefinition>();
+		Unit->MaxTotalHP = 100000;
+		Unit->Speed = Speed;
+		Unit->Accuracy = 82.0f;
+		Unit->EvasionRate = 8.0f;
+		Unit->Defense = Defense;
+		Unit->bUsesActionPoints = true;
+		Unit->MaxActionPoints = 50;
+		Unit->InitialActionPoints = 50;
+		for (const FName PartId : PartIds)
+		{
+			FPartDefinition Part;
+			Part.PartId = PartId;
+			Part.DisplayName = FText::FromName(PartId);
+			Part.MaxHP = 10000;
+			for (const FName OtherId : PartIds)
+			{
+				if (OtherId != PartId && (PartId == PartIds[0] || OtherId == PartIds[0]))
+				{
+					Part.ConnectedPartIds.Add(OtherId);
+				}
+			}
+			Part.AttackTypes.FindChecked(EAttackType::Blunt).bCanDestroy = true;
+			Part.AttackTypes.FindChecked(EAttackType::Blunt).DestructionResistance = 72;
+			Unit->Parts.Add(Part);
+		}
+		Unit->InitialTargetPartId = PartIds[0];
+		return Unit;
+	};
+	UUnitDefinition* Attacker = MakeUnit(100.0f, 0.0f, {HandId});
+	UUnitDefinition* Target = MakeUnit(11.0f, 10.0f, {RootId, ChildId});
+	const auto MakeSkill = [&](const TCHAR* SkillId, const bool bAlwaysHits)
+	{
+		USkillDefinition* Skill = NewObject<USkillDefinition>();
+		Skill->SkillId = SkillId;
+		Skill->DisplayName = FText::FromString(SkillId);
+		Skill->AttackType = EAttackType::Blunt;
+		Skill->BaseDamage = 20.0f;
+		Skill->ActionPointCost = 1;
+		Skill->bAlwaysHits = bAlwaysHits;
+		Skill->UsageParts.PartIds = {HandId};
+		return Skill;
+	};
+	USkillDefinition* BluntHit = MakeSkill(TEXT("P67BluntHit"), true);
+	USkillDefinition* BluntRoll = MakeSkill(TEXT("P67BluntRoll"), false);
+
+	const auto EffectsText = [](const FGajiCombatEffects& Effects)
+	{
+		return FString::Printf(TEXT("방어%d 속도%d 집중명중%d 집중꽃%d/%d 전환명중%d 전환꽃%d"),
+			Effects.FocusDefenseBonus, Effects.SwitchSpeedBonus, Effects.FocusAccuracyBonus,
+			Effects.FocusBloomPercent, Effects.FocusBloomTriggerCount, Effects.SwitchAccuracyBonus,
+			Effects.SwitchBloomPercent);
+	};
+	const FString NoEffects = EffectsText(FGajiCombatEffects());
+	FGajiCombatEffects Leaf;
+	Leaf.FocusDefenseBonus = 5;
+	FGajiCombatEffects Fruit = Leaf;
+	Fruit.FocusAccuracyBonus = 5;
+	FGajiCombatEffects Flower = Fruit;
+	Flower.FocusBloomPercent = 200;
+	Flower.FocusBloomTriggerCount = 3;
+	FGajiCombatEffects SpeedLeaf;
+	SpeedLeaf.SwitchSpeedBonus = 1;
+
+	// P18 EquipTestWeapon 방식: 아군 공격자는 무기가 있어야 스킬을 쓴다.
+	const auto EquipTestWeapon = [](UPartyEquipmentState* PartyState, const FGuid CharacterId, UUnitDefinition* Unit)
+	{
+		const FName ClassId(TEXT("P67TestWeapon"));
+		Unit->AllowedWeaponClassIds.AddUnique(ClassId);
+		UEquipmentDefinition* Weapon = NewObject<UEquipmentDefinition>(PartyState);
+		Weapon->EquipmentId = TEXT("P67TestWeapon");
+		Weapon->DisplayName = FText::FromString(TEXT("P67 Test Weapon"));
+		Weapon->WeaponData.WeaponClassId = ClassId;
+		Weapon->WeaponData.DamageMultiplier = 1.0f;
+		Weapon->WeaponData.AccuracyModifier = 0.0f;
+		Weapon->WeaponData.OperationProfile.PrimaryPartIds = {Unit->Parts[0].PartId};
+		FEquipmentInstance Instance;
+		return PartyState->CreateAndAddEquipment(Weapon, Instance)
+			&& PartyState->TryEquip(CharacterId, EEquipmentSlot::MainHand, Instance.EquipmentInstanceId).bSuccess;
+	};
+	struct FP67Unit
+	{
+		UUnitDefinition* Definition = nullptr;
+		FGajiCombatEffects Effects;
+	};
+	struct FP67Battle
+	{
+		UBattleRuntime* Runtime = nullptr;
+		TArray<FGuid> AllyIds;
+		FGuid EnemyId;
+		FGuid ActiveId;
+		int32 Round = 0;
+	};
+	const auto Start = [&](const FString& Label, const TArray<FP67Unit>& AllySpecs, const FP67Unit& EnemySpec,
+		const int32 Seed, const bool bAllyWeapon)
+	{
+		FP67Battle Battle;
+		UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+		UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>(Runtime);
+		TArray<FBattleParticipantInput> AllyInputs;
+		for (const FP67Unit& Spec : AllySpecs)
+		{
+			FBattleParticipantInput& Input = AllyInputs.AddDefaulted_GetRef();
+			Input.Definition = Spec.Definition;
+			Input.PartyEquipmentState = Party;
+			Input.CharacterId = FGuid::NewGuid();
+			Input.GajiEffects = Spec.Effects;
+			if (!Party->RegisterCharacter(Input.CharacterId, Spec.Definition)
+				|| (bAllyWeapon && !EquipTestWeapon(Party, Input.CharacterId, Spec.Definition)))
+			{
+				AddError(FString::Printf(TEXT("P67 %s: 아군 준비 실패"), *Label));
+				return Battle;
+			}
+		}
+		FBattleParticipantInput EnemyInput;
+		EnemyInput.Definition = EnemySpec.Definition;
+		EnemyInput.GajiEffects = EnemySpec.Effects;
+		if (!Runtime->StartBattle(AllyInputs, {EnemyInput}, Seed)
+			|| !Runtime->BeginCurrentActivation(Battle.ActiveId, Battle.Round))
+		{
+			AddError(FString::Printf(TEXT("P67 %s: 전투 시작 실패"), *Label));
+			return Battle;
+		}
+		for (const FBattleUnitRuntime& Unit : Runtime->GetAllies())
+		{
+			Battle.AllyIds.Add(Unit.UnitInstanceId);
+		}
+		Battle.EnemyId = Runtime->GetEnemies()[0].UnitInstanceId;
+		Battle.Runtime = Runtime;
+		return Battle;
+	};
+	const auto Execute = [&](const FP67Battle& Battle, const FGuid& ActorId, const FGuid& TargetId,
+		USkillDefinition* Skill, FSkillExecutionResult& OutResult, const FString& Label)
+	{
+		FSkillExecutionRequest Request;
+		Request.Skill = Skill;
+		Request.UnitInstanceId = ActorId;
+		Request.ExpectedRoundNumber = Battle.Round;
+		Request.TargetUnitInstanceId = TargetId;
+		Request.TargetPartId = RootId;
+		return TestTrue(FString::Printf(TEXT("P67 %s 실행"), *Label), Battle.Runtime->ExecuteSkill(Request, OutResult));
+	};
+	const auto UnitEffects = [&](const FP67Battle& Battle, const FGuid& UnitId)
+	{
+		FBattleUnitRuntime Unit;
+		Battle.Runtime->GetUnitRuntime(UnitId, Unit);
+		return EffectsText(Unit.GajiEffects);
+	};
+	const auto FindEntry = [](const FBattleRoundState& View, const FGuid& UnitId)
+	{
+		return View.OrderedEntries.FindByPredicate([&UnitId](const FRoundOrderEntry& Entry)
+		{
+			return Entry.UnitInstanceId == UnitId;
+		});
+	};
+	const auto FindSeed = [](TFunctionRef<bool(FRandomStream&)> Predicate)
+	{
+		for (int32 Seed = 0; Seed < 100000; ++Seed)
+		{
+			FRandomStream Stream(Seed);
+			if (Predicate(Stream))
+			{
+				return Seed;
+			}
+		}
+		return int32(INDEX_NONE);
+	};
+
+	// TC-01: 착용자 방어 10+5 → 직접 피해 17(20×100/115). 효과 없는 둘째 아군은 18, 적은 효과 0.
+	{
+		const FP67Battle Battle = Start(TEXT("TC01"), {{Target, Leaf}, {Target, FGajiCombatEffects()}},
+			{Attacker, FGajiCombatEffects()}, 51, false);
+		FSkillExecutionResult Wearer;
+		FSkillExecutionResult Other;
+		if (Battle.Runtime && Execute(Battle, Battle.EnemyId, Battle.AllyIds[0], BluntHit, Wearer, TEXT("TC01 착용자"))
+			&& Execute(Battle, Battle.EnemyId, Battle.AllyIds[1], BluntHit, Other, TEXT("TC01 다른 아군")))
+		{
+			TestEqual(TEXT("P67 TC01 착용자 직접 피해 17"), Wearer.DirectDamageResult.FinalDamage, 17);
+			TestEqual(TEXT("P67 TC01 다른 아군 직접 피해 18"), Other.DirectDamageResult.FinalDamage, 18);
+			TestEqual(TEXT("P67 TC01 착용자 효과 = 입력"), UnitEffects(Battle, Battle.AllyIds[0]), EffectsText(Leaf));
+			TestEqual(TEXT("P67 TC01 다른 아군 효과 없음"), UnitEffects(Battle, Battle.AllyIds[1]), NoEffects);
+			TestEqual(TEXT("P67 TC01 적 효과 없음"), UnitEffects(Battle, Battle.EnemyId), NoEffects);
+		}
+	}
+
+	// TC-02: 대상 속도 11+1 → 회피 +0.5 → 적중률 68.0(효과 없음 68.5). 라운드 기본 속도 12.
+	for (const bool bLeaf : {false, true})
+	{
+		const FString Label = bLeaf ? TEXT("TC02 전환 잎") : TEXT("TC02 효과 없음");
+		const FP67Battle Battle = Start(Label, {{Target, bLeaf ? SpeedLeaf : FGajiCombatEffects()}},
+			{Attacker, FGajiCombatEffects()}, 50, false);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, Battle.EnemyId, Battle.AllyIds[0], BluntRoll, Result, Label))
+		{
+			TestEqual(FString::Printf(TEXT("P67 %s 적중률"), *Label), Result.HitCheckResult.HitChance, bLeaf ? 68.0f : 68.5f);
+			FBattleRoundState View;
+			FGuid CurrentId;
+			const FRoundOrderEntry* Entry = Battle.Runtime->GetCurrentRoundView(View, CurrentId)
+				? FindEntry(View, Battle.AllyIds[0]) : nullptr;
+			if (TestNotNull(FString::Printf(TEXT("P67 %s 라운드 항목"), *Label), Entry))
+			{
+				TestEqual(FString::Printf(TEXT("P67 %s 기본 속도"), *Label), Entry->BaseSpeed, bLeaf ? 12.0f : 11.0f);
+				TestEqual(FString::Printf(TEXT("P67 %s 최종 속도 = 기본 + Roll"), *Label), Entry->FinalSpeed,
+					Entry->BaseSpeed + Entry->RandomRoll);
+			}
+		}
+	}
+
+	// TC-02 행동 순서: 속도 11·Roll이 같은 아군·적은 아군 먼저. 적에게만 속도 +1이면 적 먼저.
+	{
+		const int32 TieSeed = FindSeed([](FRandomStream& Stream)
+		{
+			return Stream.RandRange(1, 8) == Stream.RandRange(1, 8);
+		});
+		for (const bool bEnemyLeaf : {false, true})
+		{
+			const FString Label = bEnemyLeaf ? TEXT("TC02 순서 적 속도+1") : TEXT("TC02 순서 동률");
+			const FP67Battle Battle = TestNotEqual(TEXT("P67 TC02 동률 Seed 찾기"), TieSeed, int32(INDEX_NONE))
+				? Start(Label, {{Target, FGajiCombatEffects()}}, {Target, bEnemyLeaf ? SpeedLeaf : FGajiCombatEffects()},
+					TieSeed, false)
+				: FP67Battle();
+			if (Battle.Runtime)
+			{
+				TestEqual(FString::Printf(TEXT("P67 %s 먼저 행동"), *Label), Battle.ActiveId,
+					bEnemyLeaf ? Battle.EnemyId : Battle.AllyIds[0]);
+				FBattleRoundState View;
+				FGuid CurrentId;
+				const FRoundOrderEntry* Ally = Battle.Runtime->GetCurrentRoundView(View, CurrentId)
+					? FindEntry(View, Battle.AllyIds[0]) : nullptr;
+				const FRoundOrderEntry* Enemy = FindEntry(View, Battle.EnemyId);
+				if (TestNotNull(TEXT("P67 TC02 아군 항목"), Ally) && TestNotNull(TEXT("P67 TC02 적 항목"), Enemy))
+				{
+					TestEqual(FString::Printf(TEXT("P67 %s 같은 Roll"), *Label), Ally->RandomRoll, Enemy->RandomRoll);
+					TestEqual(FString::Printf(TEXT("P67 %s 적 기본 속도"), *Label), Enemy->BaseSpeed, bEnemyLeaf ? 12.0f : 11.0f);
+				}
+			}
+		}
+	}
+
+	// TC-04: 같은 정의·같은 입력으로 새 Runtime 3번 → 매번 17
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		const FString Label = FString::Printf(TEXT("TC04 %d회"), Index + 1);
+		const FP67Battle Battle = Start(Label, {{Target, Leaf}}, {Attacker, FGajiCombatEffects()}, 51, false);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && Execute(Battle, Battle.EnemyId, Battle.AllyIds[0], BluntHit, Result, Label))
+		{
+			TestEqual(FString::Printf(TEXT("P67 %s 직접 피해 17"), *Label), Result.DirectDamageResult.FinalDamage, 17);
+			TestEqual(FString::Printf(TEXT("P67 %s 효과 = 입력"), *Label), UnitEffects(Battle, Battle.AllyIds[0]), EffectsText(Leaf));
+		}
+	}
+
+	// TC-05~07: 착용자가 같은 부위를 필중 → 비필중 → 필중 3회. 비필중 Roll은 명중하는 Seed.
+	{
+		// 라운드 Roll 2회 → 필중 Roll → 골절 Roll → 비필중 Roll(≤ 685)
+		const int32 HitSeed = FindSeed([](FRandomStream& Stream)
+		{
+			Stream.RandRange(1, 8);
+			Stream.RandRange(1, 8);
+			Stream.RandRange(1, 1000);
+			Stream.FRand();
+			return Stream.RandRange(1, 1000) <= 685;
+		});
+		struct FStageCase
+		{
+			const TCHAR* Label;
+			FGajiCombatEffects Effects;
+			float HitChance;
+			int32 Accumulation[5];
+			int32 BloomIndex;
+		};
+		const FStageCase Cases[] = {
+			{TEXT("TC05 잎만"), Leaf, 68.5f, {18, 36, 54, 72, 90}, INDEX_NONE},
+			{TEXT("TC06 잎·열매"), Fruit, 73.5f, {18, 36, 54, 72, 90}, INDEX_NONE},
+			{TEXT("TC07 잎·열매·꽃"), Flower, 73.5f, {18, 36, 72, 90, 108}, 2},
+		};
+		USkillDefinition* const Sequence[5] = {BluntHit, BluntRoll, BluntHit, BluntHit, BluntHit};
+		for (const FStageCase& Case : Cases)
+		{
+			const FP67Battle Battle = TestNotEqual(TEXT("P67 명중 Seed 찾기"), HitSeed, int32(INDEX_NONE))
+				? Start(Case.Label, {{Target, FGajiCombatEffects()}}, {Attacker, Case.Effects}, HitSeed, false)
+				: FP67Battle();
+			for (int32 Index = 0; Battle.Runtime && Index < 5; ++Index)
+			{
+				const FString Label = FString::Printf(TEXT("%s %d번째"), Case.Label, Index + 1);
+				FSkillExecutionResult Result;
+				if (!Execute(Battle, Battle.EnemyId, Battle.AllyIds[0], Sequence[Index], Result, Label))
+				{
+					break;
+				}
+				TestTrue(FString::Printf(TEXT("P67 %s 명중"), *Label), Result.HitCheckResult.bHit);
+				if (Index == 1)
+				{
+					TestEqual(FString::Printf(TEXT("P67 %s 적중률"), *Label), Result.HitCheckResult.HitChance, Case.HitChance);
+				}
+				TestEqual(FString::Printf(TEXT("P67 %s 꽃"), *Label), Result.GajiBloom,
+					Index == Case.BloomIndex ? EGajiBloomKind::FocusAccumulation : EGajiBloomKind::None);
+				FPartRuntime Root;
+				Battle.Runtime->GetPartRuntime(Battle.AllyIds[0], RootId, Root);
+				TestEqual(FString::Printf(TEXT("P67 %s 타격 누적"), *Label),
+					Root.TypeAccumulations.FindRef(EAttackType::Blunt), Case.Accumulation[Index]);
+			}
+		}
+	}
+
+	// 51 이관: 무기를 든 아군(속도 100)이 적(회피 8·속도 11)을 비필중 공격. 전환 열매 +5 → 73.5.
+	FGajiCombatEffects SwitchFruit;
+	SwitchFruit.SwitchAccuracyBonus = 5;
+	for (const bool bFruit : {false, true})
+	{
+		const FString Label = bFruit ? TEXT("아군 공격자 전환 열매") : TEXT("아군 공격자 효과 없음");
+		const FGajiCombatEffects& Effects = bFruit ? SwitchFruit : FGajiCombatEffects();
+		const FP67Battle Battle = Start(Label, {{MakeUnit(100.0f, 0.0f, {HandId}), Effects}},
+			{Target, FGajiCombatEffects()}, 50, true);
+		FSkillExecutionResult Result;
+		if (Battle.Runtime && TestEqual(FString::Printf(TEXT("P67 %s 먼저 행동"), *Label), Battle.ActiveId, Battle.AllyIds[0])
+			&& Execute(Battle, Battle.AllyIds[0], Battle.EnemyId, BluntRoll, Result, Label))
+		{
+			TestEqual(FString::Printf(TEXT("P67 %s 적중률"), *Label), Result.HitCheckResult.HitChance, bFruit ? 73.5f : 68.5f);
+			TestEqual(FString::Printf(TEXT("P67 %s 효과 = 입력"), *Label), UnitEffects(Battle, Battle.AllyIds[0]), EffectsText(Effects));
+			TestEqual(FString::Printf(TEXT("P67 %s 적 효과 없음"), *Label), UnitEffects(Battle, Battle.EnemyId), NoEffects);
+		}
+	}
+
+	// 입력 거절: 잎 칸 음수, 방어+속도 동시, 방어+전환 열매 동시
+	{
+		TArray<FGajiCombatEffects> BadEffects;
+		BadEffects.AddDefaulted_GetRef().FocusDefenseBonus = -1;
+		BadEffects.AddDefaulted_GetRef().SwitchSpeedBonus = -1;
+		FGajiCombatEffects& Both = BadEffects.Add_GetRef(Leaf);
+		Both.SwitchSpeedBonus = 1;
+		FGajiCombatEffects& Mixed = BadEffects.Add_GetRef(Leaf);
+		Mixed.SwitchAccuracyBonus = 5;
+		for (int32 Index = 0; Index < BadEffects.Num(); ++Index)
+		{
+			UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+			UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>(Runtime);
+			FBattleParticipantInput AllyInput;
+			AllyInput.Definition = Target;
+			AllyInput.PartyEquipmentState = Party;
+			AllyInput.CharacterId = FGuid::NewGuid();
+			AllyInput.GajiEffects = BadEffects[Index];
+			FBattleParticipantInput EnemyInput;
+			EnemyInput.Definition = Attacker;
+			if (TestTrue(TEXT("P67 거절 준비 등록"), Party->RegisterCharacter(AllyInput.CharacterId, Target)))
+			{
+				TestFalse(FString::Printf(TEXT("P67 잘못된 가지 입력 %d 거절"), Index), Runtime->StartBattle({AllyInput}, {EnemyInput}, 51));
+				TestEqual(TEXT("P67 거절 뒤 전투 시작 전"), Runtime->GetBattlePhase(), EBattlePhase::NotStarted);
+			}
+		}
+	}
+
+	// TC-10: 위 전투들 뒤에도 정의 원본 능력치는 그대로
+	TestEqual(TEXT("P67 TC10 대상 정의 방어 10"), Target->Defense, 10.0f);
+	TestEqual(TEXT("P67 TC10 대상 정의 속도 11"), Target->Speed, 11.0f);
+	TestEqual(TEXT("P67 TC10 공격자 정의 방어 0"), Attacker->Defense, 0.0f);
+	TestEqual(TEXT("P67 TC10 공격자 정의 속도 100"), Attacker->Speed, 100.0f);
 	return true;
 }
 #endif

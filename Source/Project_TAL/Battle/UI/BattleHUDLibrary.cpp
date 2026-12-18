@@ -46,7 +46,7 @@ namespace
 			PartView.bProtected = Part.bProtected;
 			Unit.Definition->GetPartBaseDefense(Part.PartId, PartView.BaseDefense);
 			PartView.SnapshotDefense = Unit.EquipmentSnapshot.ArmorDefenseModifiers.FindRef(Part.PartId);
-			PartView.EffectiveDefense = PartView.BaseDefense + PartView.SnapshotDefense;
+			PartView.EffectiveDefense = PartView.BaseDefense + PartView.SnapshotDefense + Unit.GajiEffects.FocusDefenseBonus;
 			// Blunt를 먼저 넣고 엄격히 큰 비율만 교체하여 동률 규칙을 유지한다.
 			for (const EAttackType Type : {EAttackType::Blunt, EAttackType::Slash})
 			{

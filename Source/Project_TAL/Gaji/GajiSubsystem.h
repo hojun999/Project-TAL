@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/GameInstanceSubsystem.h"
+#include "Battle/Runtime/BattleRuntimeTypes.h"
 #include "GajiSubsystem.generated.h"
 
 class UBattleRuntime;
@@ -111,6 +112,10 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Gaji")
 	TArray<FName> GetLearnedNodeIds() const;
+
+	// 현재 습득 상태를 착용자 전투 입력으로 바꾼다. 습득하지 않은 칸은 0이다.
+	UFUNCTION(BlueprintPure, Category = "Gaji")
+	FGajiCombatEffects GetCombatEffects() const;
 
 	UFUNCTION(BlueprintCallable, Category = "Gaji")
 	void SetActiveBattle(UBattleRuntime* Runtime);

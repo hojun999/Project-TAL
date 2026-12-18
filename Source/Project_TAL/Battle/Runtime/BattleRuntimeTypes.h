@@ -140,11 +140,19 @@ struct PROJECT_TAL_API FEquipmentSnapshot
 	TMap<FName, float> ArmorDefenseModifiers;
 };
 
-// 목중 가지 열매·꽃 효과 입력. 모든 칸 0 = 꺼짐. 값은 습득 노드 표에서 정수로 바꿔 채운다(배율은 백분율).
+// 목중 가지 효과 입력(잎·열매·꽃). 모든 칸 0 = 꺼짐. 값은 습득 노드 표에서 정수로 바꿔 채운다(배율은 백분율).
 USTRUCT(BlueprintType)
 struct PROJECT_TAL_API FGajiCombatEffects
 {
 	GENERATED_BODY()
+
+	// 집중 잎: 착용자 모든 부위의 유효 방어 보정
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Gaji")
+	int32 FocusDefenseBonus = 0;
+
+	// 전환 잎: 착용자 속도 보정(행동 순서·회피)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Gaji")
+	int32 SwitchSpeedBonus = 0;
 
 	// 집중 열매: 같은 집중 표적에 명중한 뒤 주 부위 직접 타격 명중 보정
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Gaji")
