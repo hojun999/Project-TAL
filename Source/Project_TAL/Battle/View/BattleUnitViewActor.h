@@ -57,6 +57,8 @@ public:
 	// OutVisualPartId: 맞은 시각 파츠 ID(부위 설정 에디터용, 선택).
 	bool TraceGameplayPart(const FVector& Start, const FVector& End, FName& OutPartId, double& OutDistance, FName* OutVisualPartId = nullptr) const;
 	bool GetGameplayPartDamageLocation(FName GameplayPartId, FVector& OutLocation) const;
+	// 부위 그림 전체의 월드 범위. 절단 뒤에도 숨겨진 원래 부위 범위를 돌려준다.
+	bool GetGameplayPartBounds(FName GameplayPartId, FBox& OutBounds) const;
 
 	// 현재 차례 아군 머리 위 표식(작은 고리). 기본은 숨김이다.
 	void SetTurnMarker(bool bVisible);

@@ -9,9 +9,17 @@
 #include "Battle/UI/BattleHUDWidget.h"
 #include "BattleUnitViewActor.h"
 #include "Engine/Engine.h"
+#include "Misc/App.h"
 #include "Misc/ScopeExit.h"
 #include "EngineUtils.h"
+#include "Kismet/GameplayStatics.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "Project_TAL.h"
+#include "Sound/SoundBase.h"
+#include "TimerManager.h"
+#include "UObject/ConstructorHelpers.h"
 #include "UnitVisualDefinition.h"
 
 namespace
@@ -37,6 +45,26 @@ namespace
 			*GetPathNameSafe(Visual));
 		return false;
 	}
+}
+
+UBattlePresentation::UBattlePresentation()
+{
+	// 기존 자산 재사용(임시값): 템플릿 점프대 이펙트의 색만 바꾸고, 엔진 시험음을 피치로 나눈다.
+	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> BloomEffect(
+		TEXT("/Game/LevelPrototyping/Interactable/JumpPad/Assets/NS_JumpPad.NS_JumpPad"));
+	static ConstructorHelpers::FObjectFinder<USoundBase> BloomSound(TEXT("/Engine/EngineSounds/1kSineTonePing.1kSineTonePing"));
+	for (FGajiBloomCue* Cue : {&FocusBloomCue, &SwitchBloomCue})
+	{
+		Cue->Effect = BloomEffect.Object;
+		Cue->Sound = BloomSound.Object;
+		Cue->Volume = 0.4f;
+	}
+	FocusBloomCue.EffectColor = FLinearColor(1.0f, 0.25f, 0.05f, 2.0f);
+	FocusBloomCue.EffectScale = 0.4f;
+	FocusBloomCue.Pitch = 0.7f;
+	SwitchBloomCue.EffectColor = FLinearColor(0.1f, 0.85f, 0.65f, 2.0f);
+	SwitchBloomCue.EffectScale = 0.3f;
+	SwitchBloomCue.Pitch = 1.4f;
 }
 
 bool UBattlePresentation::Initialize(UObject* WorldContextObject, UBattleRuntime* InRuntime,
@@ -271,6 +299,7 @@ void UBattlePresentation::BindRuntime()
 	PartStateHandle = Runtime->OnPartStateChanged.AddUObject(this, &UBattlePresentation::HandlePartStateChanged);
 	DeathHandle = Runtime->OnUnitDied.AddUObject(this, &UBattlePresentation::HandleUnitDied);
 	BattleEndedHandle = Runtime->OnBattleEnded.AddUObject(this, &UBattlePresentation::HandleBattleEnded);
+	GajiBloomHandle = Runtime->OnGajiBloomHit.AddUObject(this, &UBattlePresentation::HandleGajiBloomHit);
 }
 
 void UBattlePresentation::UnbindRuntime()
@@ -285,6 +314,7 @@ void UBattlePresentation::UnbindRuntime()
 	Runtime->OnPartStateChanged.Remove(PartStateHandle);
 	Runtime->OnUnitDied.Remove(DeathHandle);
 	Runtime->OnBattleEnded.Remove(BattleEndedHandle);
+	Runtime->OnGajiBloomHit.Remove(GajiBloomHandle);
 }
 
 ABattleUnitViewActor* UBattlePresentation::GetUnitView(const FGuid& UnitInstanceId) const
@@ -464,6 +494,7 @@ void UBattlePresentation::HandleActionPrepared(const FGuid UnitInstanceId, const
 	// 아군·적 모두 행동 재생을 시작하기 직전에 포커스를 풀어 전체 구도에서 재생한다. 끝날 때까지 HUD 입력을 막는다.
 	ClearPendingPlaybacks();
 	ReleaseFocus();
+	GajiBloomCueIndex = 0;
 	if (UBattleHUDWidget* HUD = DamageHUD.Get()) HUD->SetTurnReady(false);
 	bActionPlaying = true;
 	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
@@ -505,6 +536,72 @@ void UBattlePresentation::HandleUnitHit(const FGuid UnitInstanceId, const FName 
 	if (bPlayed && bActionPlaying) TrackPlayback(View);
 	bAddingPlayback = false;
 	FinishPlaybacksIfDone();
+}
+
+void UBattlePresentation::HandleGajiBloomHit(const FGuid UnitInstanceId, const FName PartId, const EGajiBloomKind Kind)
+{
+	ABattleUnitViewActor* View = GetUnitView(UnitInstanceId);
+	if (!bReady || bShuttingDown || Kind == EGajiBloomKind::None || !IsValid(View)) return;
+	FBox Bounds;
+	if (!View->GetGameplayPartBounds(PartId, Bounds))
+	{
+		UE_LOG(LogProject_TAL, Warning, TEXT("GajiBloomCue 건너뜀: 부위 범위 없음 Unit=%s Part=%s"),
+			*UnitInstanceId.ToString(), *PartId.ToString());
+		return;
+	}
+	// 피해 숫자(범위 위쪽)와 겹치지 않게 부위 가운데에서 재생한다.
+	const FVector Location = Bounds.GetCenter();
+	const FGajiBloomCue Cue = Kind == EGajiBloomKind::Switch ? SwitchBloomCue : FocusBloomCue;
+	const int32 Index = GajiBloomCueIndex++;
+	UWorld* World = View->GetWorld();
+	const float Delay = Index * GajiBloomCueInterval;
+	// SetTimer는 0 이하 지연이면 실행하지 않는다.
+	if (Delay <= 0.0f || !World)
+	{
+		PlayGajiBloomCueNow(Cue, Location, PartId, Kind, Index, World);
+		return;
+	}
+	// 다타는 한 프레임에 모두 알리므로 순번만큼 늦춰 횟수가 보이게 한다. 전투가 끝나도 예약분은 재생한다.
+	const TWeakObjectPtr<UWorld> WeakWorld = World;
+	FTimerHandle Handle;
+	World->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(this,
+		[this, Cue, Location, PartId, Kind, Index, WeakWorld]()
+		{
+			PlayGajiBloomCueNow(Cue, Location, PartId, Kind, Index, WeakWorld.Get());
+		}), Delay, false);
+}
+
+void UBattlePresentation::PlayGajiBloomCueNow(const FGajiBloomCue& Cue, const FVector& Location, const FName PartId,
+	const EGajiBloomKind Kind, const int32 Index, UWorld* World)
+{
+#if WITH_DEV_AUTOMATION_TESTS
+	PlayedGajiBloomCues.Emplace(PartId, Kind, Index);
+#endif
+	UE_LOG(LogProject_TAL, Log, TEXT("GajiBloomCue Kind=%s Part=%s Index=%d"),
+		*UEnum::GetValueAsString(Kind), *PartId.ToString(), Index);
+	if (!World) return;
+	// -nullrhi(자동 테스트)에서는 GPU 이미터가 있는 이펙트를 만들지 않는다.
+	if (Cue.Effect && FApp::CanEverRender())
+	{
+		if (UNiagaraComponent* Effect = UNiagaraFunctionLibrary::SpawnSystemAtLocation(World, Cue.Effect, Location,
+			FRotator::ZeroRotator, FVector(Cue.EffectScale), true, false))
+		{
+			Effect->SetVariableLinearColor(TEXT("User.Color"), Cue.EffectColor);
+			Effect->Activate();
+			// 무한 반복 이펙트라 잠깐 켠 뒤 끈다. 자동 삭제는 입자가 모두 사라진 뒤 된다.
+			if (GajiBloomEffectSeconds > 0.0f)
+			{
+				FTimerHandle Handle;
+				World->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateUObject(Effect, &UNiagaraComponent::Deactivate),
+					GajiBloomEffectSeconds, false);
+			}
+			else
+			{
+				Effect->Deactivate();
+			}
+		}
+	}
+	if (Cue.Sound) UGameplayStatics::PlaySoundAtLocation(World, Cue.Sound, Location, Cue.Volume, Cue.Pitch);
 }
 
 void UBattlePresentation::HandlePartStateChanged(const FGuid UnitInstanceId, const FName PartId,
@@ -1278,6 +1375,87 @@ bool FBattlePointerPartTraceTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("앞 적에 가린 지점도 선택 적만 검사하면 그 적의 부위"), bBlockedPoint);
 	TestFalse(TEXT("검사 대상 적 밖의 결과 없음"), bOnlyFrontLeaks);
+	Presentation->Shutdown();
+	GEngine->DestroyWorldContext(World);
+	World->DestroyWorld(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleGajiBloomCueTest, "ProjectTAL.P53.GajiBloomCue",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+// 꽃 보정 명중 알림 → 종류별 연출 선택, 행동마다 0부터 다시 세는 순번, 연결 해제. 연출은 Runtime 상태를 바꾸지 않는다.
+bool FBattleGajiBloomCueTest::RunTest(const FString& Parameters)
+{
+	UUnitDefinition* Definition = MakePresentationUnit(EDeathConditionType::TotalHPDepleted);
+	UUnitVisualDefinition* Visual = MakePresentationVisual(Definition);
+	UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>();
+	FBattleParticipantInput Ally;
+	Ally.Definition = Definition;
+	Ally.PartyEquipmentState = Party;
+	Ally.CharacterId = FGuid::NewGuid();
+	FBattleParticipantInput Enemy;
+	Enemy.Definition = Definition;
+	UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+	if (!TestTrue(TEXT("1:1 Runtime 시작"), Party->RegisterCharacter(Ally.CharacterId, Definition)
+		&& Runtime->StartBattle({Ally}, {Enemy}, 53))) return false;
+	const FGuid AllyId = Runtime->GetAllies()[0].UnitInstanceId;
+	const FGuid EnemyId = Runtime->GetEnemies()[0].UnitInstanceId;
+
+	UBattlePresentation* Presentation = NewObject<UBattlePresentation>();
+	TestNotNull(TEXT("집중 기본 이펙트 로드"), Presentation->FocusBloomCue.Effect.Get());
+	TestNotNull(TEXT("집중 기본 효과음 로드"), Presentation->FocusBloomCue.Sound.Get());
+	TestNotNull(TEXT("전환 기본 이펙트 로드"), Presentation->SwitchBloomCue.Effect.Get());
+	TestNotNull(TEXT("전환 기본 효과음 로드"), Presentation->SwitchBloomCue.Sound.Get());
+	TestFalse(TEXT("집중·전환 이펙트 색 다름"),
+		Presentation->FocusBloomCue.EffectColor.Equals(Presentation->SwitchBloomCue.EffectColor));
+	TestNotEqual(TEXT("집중·전환 효과음 피치 다름"), Presentation->FocusBloomCue.Pitch, Presentation->SwitchBloomCue.Pitch);
+
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
+	WorldContext.SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	AddPresentationAnchor(World, EBattleSide::Ally, 0);
+	AddPresentationAnchor(World, EBattleSide::Enemy, 0);
+	FBattlePresentationInitResult InitResult;
+	if (TestTrue(TEXT("Presentation 준비"), Presentation->Initialize(World, Runtime,
+		{MakeSpawnRequest(AllyId, Visual), MakeSpawnRequest(EnemyId, Visual)}, InitResult)))
+	{
+		// 즉시 재생 경로로 "알림 수 = 재생 수"를 본다. 지연 경로는 PIE 로그로 확인한다.
+		Presentation->GajiBloomCueInterval = 0.0f;
+		FBattleUnitRuntime AllyBefore, EnemyBefore;
+		Runtime->GetUnitRuntime(AllyId, AllyBefore);
+		Runtime->GetUnitRuntime(EnemyId, EnemyBefore);
+		const FName Core(TEXT("core"));
+		Runtime->OnGajiBloomHit.Broadcast(EnemyId, Core, EGajiBloomKind::FocusAccumulation);
+		Runtime->OnGajiBloomHit.Broadcast(EnemyId, Core, EGajiBloomKind::Switch);
+		Runtime->OnGajiBloomHit.Broadcast(EnemyId, Core, EGajiBloomKind::None);
+		Runtime->OnGajiBloomHit.Broadcast(FGuid::NewGuid(), Core, EGajiBloomKind::FocusAccumulation);
+		Runtime->OnActionPrepared.Broadcast(AllyId, EnemyId, Core);
+		Runtime->OnGajiBloomHit.Broadcast(EnemyId, Core, EGajiBloomKind::FocusDispersion);
+		const TArray<TTuple<FName, EGajiBloomKind, int32>> Expected = {
+			MakeTuple(Core, EGajiBloomKind::FocusAccumulation, 0), MakeTuple(Core, EGajiBloomKind::Switch, 1),
+			MakeTuple(Core, EGajiBloomKind::FocusDispersion, 0)};
+		TestTrue(TEXT("집중·전환만 재생(None·없는 유닛 무시), 새 행동은 순번 0부터"),
+			Presentation->PlayedGajiBloomCues == Expected);
+
+		const auto SameUnit = [](const FBattleUnitRuntime& Before, const FBattleUnitRuntime& After)
+		{
+			return Before.CurrentTotalHP == After.CurrentTotalHP && Before.Parts[0].CurrentHP == After.Parts[0].CurrentHP
+				&& Before.Parts[0].State == After.Parts[0].State && Before.GajiState.FocusStack == After.GajiState.FocusStack
+				&& Before.GajiState.FocusBloomActivations == After.GajiState.FocusBloomActivations
+				&& Before.GajiState.SwitchBloomActivations == After.GajiState.SwitchBloomActivations
+				&& Before.GajiState.LastPartId == After.GajiState.LastPartId;
+		};
+		FBattleUnitRuntime AllyAfter, EnemyAfter;
+		Runtime->GetUnitRuntime(AllyId, AllyAfter);
+		Runtime->GetUnitRuntime(EnemyId, EnemyAfter);
+		TestTrue(TEXT("연출은 Runtime 유닛 상태 불변"), SameUnit(AllyBefore, AllyAfter) && SameUnit(EnemyBefore, EnemyAfter));
+
+		Presentation->Shutdown();
+		Runtime->OnGajiBloomHit.Broadcast(EnemyId, Core, EGajiBloomKind::Switch);
+		TestEqual(TEXT("Shutdown 뒤 알림은 연결 해제로 재생 안 함"), Presentation->PlayedGajiBloomCues.Num(), Expected.Num());
+	}
 	Presentation->Shutdown();
 	GEngine->DestroyWorldContext(World);
 	World->DestroyWorld(false);

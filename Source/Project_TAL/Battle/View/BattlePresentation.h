@@ -14,6 +14,7 @@ class ABattleCameraActor;
 class UBattleRuntime;
 class UBattleHUDWidget;
 class UBattleEncounterDefinition;
+enum class EGajiBloomKind : uint8;
 
 UCLASS(BlueprintType)
 class PROJECT_TAL_API UBattlePresentation : public UObject
@@ -21,6 +22,8 @@ class PROJECT_TAL_API UBattlePresentation : public UObject
 	GENERATED_BODY()
 
 public:
+	UBattlePresentation();
+
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation", meta = (WorldContext = "WorldContextObject"))
 	bool Initialize(UObject* WorldContextObject, UBattleRuntime* InRuntime,
 		const TArray<FBattleUnitViewSpawnRequest>& SpawnRequests, FBattlePresentationInitResult& OutResult);
@@ -88,6 +91,19 @@ private:
 	FDelegateHandle PartStateHandle;
 	FDelegateHandle DeathHandle;
 	FDelegateHandle BattleEndedHandle;
+	FDelegateHandle GajiBloomHandle;
+	// 가지 꽃 보정 명중 연출(임시값, TASK-53). 조정은 생성자 기본값을 고치고 다시 빌드한다.
+	UPROPERTY()
+	FGajiBloomCue FocusBloomCue;
+	UPROPERTY()
+	FGajiBloomCue SwitchBloomCue;
+	// 같은 행동의 n번째(0부터) 연출은 n × 이 값(초) 뒤에 재생한다. 0 이하면 모두 즉시.
+	UPROPERTY()
+	float GajiBloomCueInterval = 0.15f;
+	// 반복형 이펙트를 켜 두는 시간(초). 끈 뒤 남은 입자는 수명대로 사라진다.
+	UPROPERTY()
+	float GajiBloomEffectSeconds = 0.25f;
+	int32 GajiBloomCueIndex = 0;
 	bool bReady = false;
 	bool bBattleEnded = false;
 	bool bShuttingDown = false;
@@ -120,12 +136,19 @@ private:
 	void HandleBattleEnded(EBattleResult Result);
 	void HandleDeathFinished(FGuid UnitInstanceId, bool bCompleted);
 	void CleanupView(FGuid UnitInstanceId);
+	void HandleGajiBloomHit(FGuid UnitInstanceId, FName PartId, EGajiBloomKind Kind);
+	// View·Runtime을 읽지 않는다. 지연 재생 시점에 Presentation이 Shutdown됐어도 그대로 재생한다.
+	void PlayGajiBloomCueNow(const FGajiBloomCue& Cue, const FVector& Location, FName PartId, EGajiBloomKind Kind,
+		int32 Index, UWorld* World);
 
 	UFUNCTION()
 	void HandleViewDestroyed(AActor* DestroyedActor);
 
 #if WITH_DEV_AUTOMATION_TESTS
+	// 실제 재생 함수에 들어온 연출 (부위, 꽃 종류, 행동 안 순번).
+	TArray<TTuple<FName, EGajiBloomKind, int32>> PlayedGajiBloomCues;
 	friend class FBattlePresentationTest;
 	friend class FBattleTargetingFlowTest;
+	friend class FBattleGajiBloomCueTest;
 #endif
 };

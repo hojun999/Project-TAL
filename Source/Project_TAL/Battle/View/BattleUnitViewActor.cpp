@@ -479,19 +479,25 @@ bool ABattleUnitViewActor::GetSelectionAnchorX(const FName GameplayPartId, doubl
 bool ABattleUnitViewActor::GetGameplayPartDamageLocation(const FName GameplayPartId, FVector& OutLocation) const
 {
 	OutLocation = FVector::ZeroVector;
+	FBox Bounds;
+	if (!GetGameplayPartBounds(GameplayPartId, Bounds)) return false;
+	OutLocation = Bounds.GetCenter();
+	OutLocation.Z = Bounds.Max.Z;
+	return true;
+}
+
+bool ABattleUnitViewActor::GetGameplayPartBounds(const FName GameplayPartId, FBox& OutBounds) const
+{
+	OutBounds = FBox(ForceInit);
 	if (!Definition) return false;
-	FBox Bounds(ForceInit);
 	for (const FVisualPartDefinition& Part : Definition->Parts)
 	{
 		if (Part.GameplayPartId != GameplayPartId) continue;
 		const FVisualPartRuntime* Visual = RuntimeParts.Find(Part.VisualPartId);
 		// 절단 뒤 출혈도 숨겨진 원래 부위의 위치를 사용한다.
-		if (Visual && IsValid(Visual->Component)) Bounds += Visual->Component->Bounds.GetBox();
+		if (Visual && IsValid(Visual->Component)) OutBounds += Visual->Component->Bounds.GetBox();
 	}
-	if (!Bounds.IsValid) return false;
-	OutLocation = Bounds.GetCenter();
-	OutLocation.Z = Bounds.Max.Z;
-	return true;
+	return bool(OutBounds.IsValid);
 }
 
 bool ABattleUnitViewActor::GetUnitFocusTransform(FTransform& OutWorldTransform) const

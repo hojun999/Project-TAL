@@ -1891,6 +1891,11 @@ bool UBattleRuntime::ExecuteSkillInternal(const FSkillExecutionRequest& Request,
 		FSkillDirectTargetResult& TargetResult = OutResult.DirectResults.Add_GetRef(Planned.Result);
 		if (TargetResult.Outcome == ESkillTargetOutcome::Hit)
 		{
+			// 이 타격으로 적이 죽어 Presentation 연결이 끊기기 전에 알린다.
+			if (TargetResult.bGajiBloomApplied)
+			{
+				OnGajiBloomHit.Broadcast(TargetResult.TargetUnitInstanceId, TargetResult.TargetPartId, Context.Gaji.BloomKind);
+			}
 			ApplyDirectDamage(TargetResult.DirectDamageResult, Planned.bAccumulatesDamageType,
 				Planned.TypeAccumulationAfterDamage, TargetResult.PartStateTransitionResult);
 			ApplyStatusEffects(Request.TargetUnitInstanceId, TargetResult.StatusEffectResults);
@@ -2178,6 +2183,7 @@ bool UBattleRuntime::BuildStageUnitState(const FGuid& UnitInstanceId, FStageUnit
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Algo/Count.h"
 #include "Misc/AutomationTest.h"
 #include "Equipment/EquipmentDefinition.h"
 #include <limits>
@@ -3470,7 +3476,26 @@ bool FGajiBloomExecutionTest::RunTest(const FString& Parameters)
 		Request.ExpectedRoundNumber = Battle.Round;
 		Request.TargetUnitInstanceId = Battle.TargetId;
 		Request.TargetPartId = PartId;
-		return TestTrue(FString::Printf(TEXT("P51 %s 실행"), *Label), Battle.Runtime->ExecuteSkill(Request, OutResult));
+		// TASK-53: 모든 실행에서 꽃 명중 알림 = 보정 타격 표시(bGajiBloomApplied) 수·종류·주 부위를 확인한다.
+		TArray<TTuple<FGuid, FName, EGajiBloomKind>> BloomHits;
+		const FDelegateHandle BloomHandle = Battle.Runtime->OnGajiBloomHit.AddLambda(
+			[&BloomHits](const FGuid UnitId, const FName HitPartId, const EGajiBloomKind Kind)
+			{
+				BloomHits.Emplace(UnitId, HitPartId, Kind);
+			});
+		const bool bExecuted = TestTrue(FString::Printf(TEXT("P51 %s 실행"), *Label), Battle.Runtime->ExecuteSkill(Request, OutResult));
+		Battle.Runtime->OnGajiBloomHit.Remove(BloomHandle);
+		const int32 AppliedCount = Algo::CountIf(OutResult.DirectResults, [](const FSkillDirectTargetResult& Direct)
+		{
+			return Direct.bGajiBloomApplied;
+		});
+		TestEqual(FString::Printf(TEXT("P53 %s 꽃 알림 수 = 보정 타격 수"), *Label), BloomHits.Num(), AppliedCount);
+		for (const TTuple<FGuid, FName, EGajiBloomKind>& Hit : BloomHits)
+		{
+			TestTrue(FString::Printf(TEXT("P53 %s 꽃 알림 대상·주 부위·종류"), *Label), Hit.Get<0>() == Battle.TargetId
+				&& Hit.Get<1>() == PartId && Hit.Get<2>() == OutResult.GajiBloom);
+		}
+		return bExecuted;
 	};
 	const auto GetState = [](const FP51Battle& Battle)
 	{
@@ -3614,6 +3639,42 @@ bool FGajiBloomExecutionTest::RunTest(const FString& Parameters)
 				TestEqual(TEXT("P51 TC08 분산 적용 13"), Result.SecondaryResults[0].AppliedDamage, 13);
 			}
 		}
+	}
+
+	// TC-53-04: 스택 2에서 비필중 3타로 발동, 3타 중 2타 명중 → 꽃 알림 2회, 발동 집계 1, 스택 0.
+	{
+		USkillDefinition* Blunt3Roll = MakeSkill(TEXT("P53Blunt3Roll"), EAttackType::Blunt, false, 3, ESkillTargetMode::Single);
+		bool bFound = false;
+		for (int32 Seed = 1; Seed < 200 && !bFound; ++Seed)
+		{
+			const FP51Battle Battle = StartBattle(TEXT("TC53-04"), Focus, Target, Seed);
+			FSkillExecutionResult Result;
+			if (!Battle.Runtime || !Execute(Battle, BluntHit, RootId, Result, TEXT("TC53-04 준비1"))
+				|| !Execute(Battle, BluntHit, RootId, Result, TEXT("TC53-04 준비2")))
+			{
+				break;
+			}
+			int32 BloomHitCount = 0;
+			const FDelegateHandle Counter = Battle.Runtime->OnGajiBloomHit.AddLambda([&BloomHitCount](FGuid, FName, EGajiBloomKind)
+			{
+				++BloomHitCount;
+			});
+			const bool bExecuted = Execute(Battle, Blunt3Roll, RootId, Result, FString::Printf(TEXT("TC53-04 Seed %d 발동"), Seed));
+			Battle.Runtime->OnGajiBloomHit.Remove(Counter);
+			if (!bExecuted) break;
+			const int32 HitCount = Algo::CountIf(Result.DirectResults, [](const FSkillDirectTargetResult& Direct)
+			{
+				return Direct.Outcome == ESkillTargetOutcome::Hit;
+			});
+			if (Result.DirectResults.Num() != 3 || HitCount != 2) continue;
+			bFound = true;
+			const FGajiCombatState State = GetState(Battle);
+			TestEqual(TEXT("P53 TC04 3타 중 2타 명중 → 꽃 알림 2"), BloomHitCount, 2);
+			TestEqual(TEXT("P53 TC04 발동 행동 표시 (누적)"), Result.GajiBloom, EGajiBloomKind::FocusAccumulation);
+			TestEqual(TEXT("P53 TC04 발동 집계 1"), State.FocusBloomActivations, 1);
+			TestEqual(TEXT("P53 TC04 발동 뒤 스택 0"), State.FocusStack, 0);
+		}
+		TestTrue(TEXT("P53 TC04 3타 중 2타 명중 Seed 찾기"), bFound);
 	}
 
 	// TC-09: 이미 손상된 부위 발동. 직접 20 → 분산 15 → ×2 = 30 → 받는 HP 20 상한. 누적 증폭 없음.

@@ -31,6 +31,7 @@
 - ProjectTAL.P50.SpeedHitChance — `Source/Project_TAL/Battle/Runtime/BattleRuntime.cpp`
 - ProjectTAL.P51.GajiActionRules — `Source/Project_TAL/Battle/Runtime/BattleRuntime.cpp`
 - ProjectTAL.P51.GajiBloomExecution — `Source/Project_TAL/Battle/Runtime/BattleRuntime.cpp`
+- ProjectTAL.P53.GajiBloomCue — `Source/Project_TAL/Battle/View/BattlePresentation.cpp`
 - ProjectTAL.P55.PartSelectionNavigation — `Source/Project_TAL/Battle/Targeting/BattleTargetingController.cpp`
 - ProjectTAL.P55.PartSelectionData — `Source/Project_TAL/Battle/AI/JangsanContentTest.cpp`
 - ProjectTAL.P55.PartRenderOrder — `Source/Project_TAL/Battle/View/BattleUnitViewActor.cpp`
