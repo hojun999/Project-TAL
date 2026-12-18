@@ -34,6 +34,7 @@ P는 우선순위(Priority)다. 숫자가 작을수록 핵심이다.
 - ProjectTAL.P55.PartRenderOrder
 - ProjectTAL.P56.TargetingFlow
 - ProjectTAL.P56.PointerPartTrace
+- ProjectTAL.P81.UnitNavigation
 - ProjectTAL.P83.BattleAnnounce.Lifetime
 - ProjectTAL.P85.HUDLayout
 - ProjectTAL.P85.ManualCameraShots

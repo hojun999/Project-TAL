@@ -34,6 +34,17 @@ enum class EPartMoveDirection : uint8 { Up, Down, Left, Right };
 PROJECT_TAL_API FName ResolvePartMove(const TArray<FPartSelectionLayer>& Layers, FName CurrentPartId,
 	EPartMoveDirection Direction, TFunctionRef<bool(FName)> IsSelectable, TFunctionRef<bool(FName, double&)> GetAnchorX);
 
+struct FBattleEnemyLinks;
+
+// 상태 없는 적 선택 방향 탐색(Encounter.EnemyLinks). FromSlot에서 Direction 연결을 따라가 선택 가능한 첫 적 슬롯을 돌려준다.
+// 선택 불가(사망) 슬롯은 같은 방향으로 계속 건너뛰고, 최대 Links.Num()번만 따라간다.
+// 연결 없음·범위 밖·기준 슬롯으로 되돌아옴이면 INDEX_NONE(동작 없음)이다.
+PROJECT_TAL_API int32 ResolveEnemyLink(const TArray<FBattleEnemyLinks>& Links, int32 FromSlot,
+	EPartMoveDirection Direction, TFunctionRef<bool(int32)> IsSelectable);
+
+// 0..Count-1 중 선택 가능한 가장 작은 슬롯 번호. 없으면 INDEX_NONE.
+PROJECT_TAL_API int32 FindFirstSelectableSlot(int32 Count, TFunctionRef<bool(int32)> IsSelectable);
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnBattleSelectionChanged, FBattleTargetSelection, Selection);
 
 UCLASS(BlueprintType)

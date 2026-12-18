@@ -39,6 +39,27 @@ bool UBattleEncounterDefinition::ValidateDefinition(FString& Error) const
 			return false;
 		}
 	}
+	if (!EnemyLinks.IsEmpty() && EnemyLinks.Num() != EnemyVisuals.Num())
+	{
+		Error = FString::Printf(TEXT("Encounter.EnemyLinks(%d)와 EnemyVisuals(%d) 수가 다릅니다."),
+			EnemyLinks.Num(), EnemyVisuals.Num());
+		return false;
+	}
+	for (int32 Index = 0; Index < EnemyLinks.Num(); ++Index)
+	{
+		const FBattleEnemyLinks& Links = EnemyLinks[Index];
+		const TPair<const TCHAR*, int32> Entries[] = {{TEXT("Up"), Links.Up}, {TEXT("Down"), Links.Down},
+			{TEXT("Left"), Links.Left}, {TEXT("Right"), Links.Right}};
+		for (const TPair<const TCHAR*, int32>& Entry : Entries)
+		{
+			if (Entry.Value != INDEX_NONE && (Entry.Value < 0 || Entry.Value >= EnemyVisuals.Num() || Entry.Value == Index))
+			{
+				Error = FString::Printf(TEXT("Encounter.EnemyLinks[%d].%s=%d: -1이거나 자기 자신이 아닌 적 슬롯 번호여야 합니다."),
+					Index, Entry.Key, Entry.Value);
+				return false;
+			}
+		}
+	}
 	for (int32 Index = 0; Index < EnemyVisuals.Num(); ++Index)
 	{
 		if (!EnemyVisuals[Index] || !EnemyVisuals[Index]->ValidateDefinition(Error))
