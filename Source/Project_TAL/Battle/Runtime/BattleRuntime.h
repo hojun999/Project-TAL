@@ -179,6 +179,8 @@ private:
 	void ApplyStatusEffects(const FGuid& UnitInstanceId, const TArray<FStatusEffectApplyResult>& Effects);
 	void ApplyBleedingAtActivationStart(const FGuid& UnitInstanceId);
 	void ExpireStatusEffects(const FGuid& UnitInstanceId);
+	// 집중 대상이 사망했거나 집중 부위가 절단된 유닛의 집중 상태를 비운다. 대상을 못 찾으면 건너뛴다.
+	void ClearLostGajiFocus();
 
 	void Reset();
 	FGuid CreateAllyRuntime(UUnitDefinition* Definition, const FStageUnitState& StageState,

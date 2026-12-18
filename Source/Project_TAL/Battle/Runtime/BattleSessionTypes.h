@@ -41,6 +41,9 @@ struct PROJECT_TAL_API FBattleParticipantInput
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Battle Participant")
 	FStageUnitState StageState;
 
+	// 기본값(모두 0)은 가지 효과 없음. 집중·전환을 동시에 켜면 StartBattle이 거절한다.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Battle Participant")
+	FGajiCombatEffects GajiEffects;
 };
 
 USTRUCT(BlueprintType)

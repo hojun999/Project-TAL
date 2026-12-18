@@ -54,7 +54,7 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 ```
 
 - 스테이지 사이에 남는 것: 부위 HP·상태·누적치, 보유 행동력.
-- 남지 않는 것: 방어, 차례, 상태이상(골절·출혈), 보호, 모방 기록.
+- 남지 않는 것: 방어, 차례, 상태이상(골절·출혈), 보호, 모방 기록, 가지 스택·집중 대상·직전 표적·발동 횟수.
 
 ### 차례 진행
 
@@ -77,10 +77,11 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 ```
 검증 (행동 가능, 사용 부위, 대상 부위, 무기 클래스)
 → 몸 상태 보정 계산 (사용 부위의 최악 상태 + 골절)
-→ BuildSkillExecutionPlan(): 임시 Runtime 복사본으로 전체 결과를 미리 계산
+→ BuildSkillExecutionPlan(): 가지 행동 계획 고정(PlanGajiAction) 후 임시 Runtime 복사본으로 전체 결과를 미리 계산
 → 실제 적용 (타격 번호 순서: A1 → B1 → A2 → B2)
    각 타격: 명중 판정 → 직접 피해 → 부위 상태 전이·절단 → 상태이상
             → 연결(Connected) 피해 → 무력화·손상 분산 피해
+→ 가지 행동 종료 규칙(FinishGajiAction) → 집중 대상 소멸 정리
 → AP 정산 1회 → 승패 확인
 → FSkillExecutionResult 반환
 ```
@@ -94,7 +95,7 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 | 시스템 | 주요 타입·파일 | 핵심 |
 | --- | --- | --- |
 | 부위 | `FPartDefinition`, `FPartRuntime`, `FPartStateResolver` | 정수 HP, 상태(정상→무력화→손상→절단, 되돌아가지 않음), 타격·참격 누적치. 절단은 종속 부위 목록만 처리(재귀 없음). WASD 선택 계층 `UUnitDefinition::PartSelectionLayers`(행 = 계층, 행 안은 좌→우)는 가로 공격용 `HorizontalLayer`와 별개 |
-| 명중 | `BattleRuntime.cpp` 내부 | 회피값 = 회피 + 대상 기본 속도×0.5 + 부위 보정. 적중률 = 명중 합(+`ConditionalAccuracyBonus`) − 회피값 → 5~95% → 소수 둘째 자리 이하 버림(소수 첫째 자리까지 남김). 필중 100%. 직접 타격마다 `RandRange(1,1000)` 1회, Roll ≤ 적중률×10이면 적중 |
+| 명중 | `BattleRuntime.cpp` 내부 | 회피값 = 회피 + 대상 기본 속도×0.5 + 부위 보정. 적중률 = 명중 합(+`ConditionalAccuracyBonus` + 가지 열매) − 회피값 → 5~95% → 소수 둘째 자리 이하 버림(소수 첫째 자리까지 남김). 필중 100%. 직접 타격마다 `RandRange(1,1000)` 1회, Roll ≤ 적중률×10이면 적중. `ConditionalAccuracyBonus`는 요청이 넘기는 모든 타격 보정, 가지 열매는 Runtime이 주 부위 직접 타격에만 내부 계산 |
 | 피해 | `FBattleDamageCalculator` | 직접 피해는 방어·타입 배율·Guard 적용 후 최소 1. 2차 피해(연결·분산)는 방어·최소값·누적·상태이상 미적용 |
 | 상태이상 | `FFractureRuntime`, `FBleedRuntime` | 타격→골절, 참격+`bCanBleed`→출혈. 차례 종료마다 횟수 감소 |
 | 행동력 | `UUnitDefinition`, `FBattleUnitRuntime` | 기본 공격 AP+2, 차례당 1회. 방어·대기·직접 종료 |
@@ -102,6 +103,7 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 | 모방 | `UBattleRuntime::RecordedPlayerAttacks` | 아군 공격 성공 시 실제 실행값을 기록. 모방은 피해×0.8 |
 | 장비 | `UEquipmentDefinition`, `UPartyEquipmentState` | 장비 정의와 파티 소유·장착 상태. 전투와 별개 객체 |
 | 가지 | `UGajiSubsystem`, `FGajiNodeDefinition` | 노드 7개(뿌리 + 집중·전환 잎·열매·꽃) C++ 상수 표. 습득 목록 `LearnedNodeIds`만 가진다. `TryLearn`·`ResetAll`로만 바뀌고 거절 사유 `EGajiFailure`를 돌려준다(검증 순서 UnknownNode → NotLearnable → InBattle → AlreadyLearned → PathLocked → PrerequisiteMissing). 다른 경로 노드를 가지면 잠긴다. 전투 중 여부는 등록된 Runtime의 `Phase == InProgress`. 효과는 값만 들고 적용하지 않는다 |
+| 가지 전투 판정 | `FGajiCombatEffects`, `FGajiCombatState`, `BattleRuntime.cpp` 내부 | 효과는 `FBattleParticipantInput.GajiEffects`(정수, 0 = 꺼짐, 배율은 백분율)로 받아 유닛에 복사한다. 음수·배율 1~99·꽃+발동 횟수 0·집중과 전환 동시 켜짐이면 `StartBattle` 거절. 주 부위 = 요청의 `TargetPartId`. 행동 시작에 `PlanGajiAction`이 발동·전환 여부와 명중 보정·누적/분산 배율을 고정하고, 행동 종료에 `FinishGajiAction`이 스택·열매 조건·직전 표적·발동 횟수를 갱신한다. 꽃 누적 배율은 타격(Blunt) 행동에만, 분산 배율은 나눈 몫마다 적용 → 버림 → 받는 HP 상한. 결과 표시: 행동당 `FSkillExecutionResult.GajiBloom`, 타격마다 `bGajiBloomApplied`. 집중 대상 사망·집중 부위 절단 시 `ClearLostGajiFocus`가 집중 상태만 비운다 |
 | 장비 Snapshot | `FEquipmentSnapshotBuilder`, `FEquipmentSnapshot` | 전투 진입 시 한 번 복사. 전투 중 인벤토리 재조회 없음 |
 | 무기 운용 | `FWeaponOperationResolver` | 팔 상태로 Normal → Minimum → Alternative 판정. 양팔 절단은 Unavailable |
 | 배치 | `FBattleSlotId`, `ABattleSlotAnchor`, Slot/UnitLayout | Runtime은 논리 슬롯만 가진다. 월드 위치는 레벨 Anchor와 Layout DataAsset이 가진다(월드 위치 = UnitLayout 상대 Transform × SlotPosition). 뒤에서 보는 시점의 마주 보는 가로 두 줄(앞줄 아군, 뒷줄 적). 유닛은 전투 중 움직이지 않는다. 좌표 수치는 Layout 자산이 기준 |

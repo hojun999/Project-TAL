@@ -140,6 +140,64 @@ struct PROJECT_TAL_API FEquipmentSnapshot
 	TMap<FName, float> ArmorDefenseModifiers;
 };
 
+// 목중 가지 열매·꽃 효과 입력. 모든 칸 0 = 꺼짐. 값은 습득 노드 표에서 정수로 바꿔 채운다(배율은 백분율).
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FGajiCombatEffects
+{
+	GENERATED_BODY()
+
+	// 집중 열매: 같은 집중 표적에 명중한 뒤 주 부위 직접 타격 명중 보정
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Gaji")
+	int32 FocusAccuracyBonus = 0;
+
+	// 집중 꽃: 발동 행동의 누적 또는 분산 배율(%). 0 = 꺼짐
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Gaji")
+	int32 FocusBloomPercent = 0;
+
+	// 집중 꽃: 같은 표적에 몇 번째 명중 행동에서 발동하는지
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Gaji")
+	int32 FocusBloomTriggerCount = 0;
+
+	// 전환 열매: 전환 행동의 주 부위 직접 타격 명중 보정
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Gaji")
+	int32 SwitchAccuracyBonus = 0;
+
+	// 전환 꽃: 전환 행동의 타격 파괴 누적 배율(%). 0 = 꺼짐
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Gaji")
+	int32 SwitchBloomPercent = 0;
+};
+
+// 유닛별 가지 판정 상태. 전투 시작 때 항상 초기값이고 스테이지 사이에 넘기지 않는다.
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FGajiCombatState
+{
+	GENERATED_BODY()
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gaji")
+	FGuid FocusUnitId;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gaji")
+	FName FocusPartId = NAME_None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gaji")
+	int32 FocusStack = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gaji")
+	bool bFocusFruitReady = false;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gaji")
+	FGuid LastUnitId;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gaji")
+	FName LastPartId = NAME_None;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gaji")
+	int32 FocusBloomActivations = 0;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gaji")
+	int32 SwitchBloomActivations = 0;
+};
+
 USTRUCT(BlueprintType)
 struct PROJECT_TAL_API FBattleUnitRuntime
 {
@@ -177,6 +235,12 @@ struct PROJECT_TAL_API FBattleUnitRuntime
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Equipment")
 	FEquipmentSnapshot EquipmentSnapshot;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gaji")
+	FGajiCombatEffects GajiEffects;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Gaji")
+	FGajiCombatState GajiState;
 
 	const FPartRuntime* FindPart(FName PartId) const;
 	bool IsDead() const;
