@@ -27,6 +27,7 @@
 | `Battle/Targeting` | 대상 선택 `UBattleTargetingController` |
 | `Battle/UI` | 전투 HUD `UBattleHUDWidget`, 표시 값 변환 `UBattleHUDLibrary` |
 | `Equipment` | 장비 정의 `UEquipmentDefinition`, 파티 인벤토리·장착 상태 `UPartyEquipmentState` |
+| `Gaji` | 목중 가지 노드 표와 습득 상태 `UGajiSubsystem`(GameInstance 서브시스템, 저장 없음) |
 | `Variant_*`, `Project_TAL*` | 언리얼 템플릿 코드. TAL 전투와 무관 |
 
 ## 2. 가장 중요한 원칙
@@ -100,6 +101,7 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 | 적 AI | `FAIActionDefinition`, `RunEnemyActivation()` | Weight로 행동 선택 → 모방이면 기록 중 균등 선택 → 대상·부위 선택. 후보 없으면 대기. 별도 AI 객체 없음 |
 | 모방 | `UBattleRuntime::RecordedPlayerAttacks` | 아군 공격 성공 시 실제 실행값을 기록. 모방은 피해×0.8 |
 | 장비 | `UEquipmentDefinition`, `UPartyEquipmentState` | 장비 정의와 파티 소유·장착 상태. 전투와 별개 객체 |
+| 가지 | `UGajiSubsystem`, `FGajiNodeDefinition` | 노드 7개(뿌리 + 집중·전환 잎·열매·꽃) C++ 상수 표. 습득 목록 `LearnedNodeIds`만 가진다. `TryLearn`·`ResetAll`로만 바뀌고 거절 사유 `EGajiFailure`를 돌려준다(검증 순서 UnknownNode → NotLearnable → InBattle → AlreadyLearned → PathLocked → PrerequisiteMissing). 다른 경로 노드를 가지면 잠긴다. 전투 중 여부는 등록된 Runtime의 `Phase == InProgress`. 효과는 값만 들고 적용하지 않는다 |
 | 장비 Snapshot | `FEquipmentSnapshotBuilder`, `FEquipmentSnapshot` | 전투 진입 시 한 번 복사. 전투 중 인벤토리 재조회 없음 |
 | 무기 운용 | `FWeaponOperationResolver` | 팔 상태로 Normal → Minimum → Alternative 판정. 양팔 절단은 Unavailable |
 | 배치 | `FBattleSlotId`, `ABattleSlotAnchor`, Slot/UnitLayout | Runtime은 논리 슬롯만 가진다. 월드 위치는 레벨 Anchor와 Layout DataAsset이 가진다(월드 위치 = UnitLayout 상대 Transform × SlotPosition). 뒤에서 보는 시점의 마주 보는 가로 두 줄(앞줄 아군, 뒷줄 적). 유닛은 전투 중 움직이지 않는다. 좌표 수치는 Layout 자산이 기준 |
@@ -124,7 +126,8 @@ FBattleParticipantInput[] (아군은 PartyEquipmentState + CharacterId 포함)
 ## 6. 현재 전투 실행 방식 (임시)
 
 - 정식 스테이지 진입 시스템은 아직 없다. **`BP_EquipmentStateDebug`가 전투를 조립하고 실행한다.**
-  - 장비 상태 생성 → 참가자 입력 → Runtime 생성 → View 생성 → 선택·카메라·HUD 연결 → 차례 진행
+  - 장비 상태 생성 → 참가자 입력 → Runtime 생성 → Runtime `StartBattle` 직후 `UGajiSubsystem::SetActiveBattle(Runtime)` 등록(성공 여부와 관계없이) → View 생성 → 선택·카메라·HUD 연결 → 차례 진행
+  - 가지 서브시스템은 등록된 Runtime의 실제 `Phase`만 본다.
   - Stage1·Stage2 맵에 이 BP가 배치되어 있다. 두 인스턴스 모두 원근 FOV 50을 쓴다. 아군은 목중·박무사 2명 고정이다.
 - 이 BP는 임시 조립 지점이다. 새 기능을 이 BP에 계속 붙일지는 업무의 `## 설계`에서 정한다.
 
