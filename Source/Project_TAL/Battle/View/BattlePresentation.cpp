@@ -49,22 +49,16 @@ namespace
 
 UBattlePresentation::UBattlePresentation()
 {
-	// 기존 자산 재사용(임시값): 템플릿 점프대 이펙트의 색만 바꾸고, 엔진 시험음을 피치로 나눈다.
+	// 기존 자산 재사용(임시값): 템플릿 점프대 이펙트의 색만 바꾼다.
+	// 효과음은 비워 둔다(2026-12-18 사용자 결정, 사운드는 별도 업무).
 	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> BloomEffect(
 		TEXT("/Game/LevelPrototyping/Interactable/JumpPad/Assets/NS_JumpPad.NS_JumpPad"));
-	static ConstructorHelpers::FObjectFinder<USoundBase> BloomSound(TEXT("/Engine/EngineSounds/1kSineTonePing.1kSineTonePing"));
-	for (FGajiBloomCue* Cue : {&FocusBloomCue, &SwitchBloomCue})
-	{
-		Cue->Effect = BloomEffect.Object;
-		Cue->Sound = BloomSound.Object;
-		Cue->Volume = 0.4f;
-	}
+	FocusBloomCue.Effect = BloomEffect.Object;
+	SwitchBloomCue.Effect = BloomEffect.Object;
 	FocusBloomCue.EffectColor = FLinearColor(1.0f, 0.25f, 0.05f, 2.0f);
 	FocusBloomCue.EffectScale = 0.4f;
-	FocusBloomCue.Pitch = 0.7f;
 	SwitchBloomCue.EffectColor = FLinearColor(0.1f, 0.85f, 0.65f, 2.0f);
 	SwitchBloomCue.EffectScale = 0.3f;
-	SwitchBloomCue.Pitch = 1.4f;
 }
 
 bool UBattlePresentation::Initialize(UObject* WorldContextObject, UBattleRuntime* InRuntime,
@@ -1404,12 +1398,11 @@ bool FBattleGajiBloomCueTest::RunTest(const FString& Parameters)
 
 	UBattlePresentation* Presentation = NewObject<UBattlePresentation>();
 	TestNotNull(TEXT("집중 기본 이펙트 로드"), Presentation->FocusBloomCue.Effect.Get());
-	TestNotNull(TEXT("집중 기본 효과음 로드"), Presentation->FocusBloomCue.Sound.Get());
 	TestNotNull(TEXT("전환 기본 이펙트 로드"), Presentation->SwitchBloomCue.Effect.Get());
-	TestNotNull(TEXT("전환 기본 효과음 로드"), Presentation->SwitchBloomCue.Sound.Get());
+	TestNull(TEXT("집중 효과음 없음(사용자 결정)"), Presentation->FocusBloomCue.Sound.Get());
+	TestNull(TEXT("전환 효과음 없음(사용자 결정)"), Presentation->SwitchBloomCue.Sound.Get());
 	TestFalse(TEXT("집중·전환 이펙트 색 다름"),
 		Presentation->FocusBloomCue.EffectColor.Equals(Presentation->SwitchBloomCue.EffectColor));
-	TestNotEqual(TEXT("집중·전환 효과음 피치 다름"), Presentation->FocusBloomCue.Pitch, Presentation->SwitchBloomCue.Pitch);
 
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
 	FWorldContext& WorldContext = GEngine->CreateNewWorldContext(EWorldType::Game);
