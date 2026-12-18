@@ -210,6 +210,26 @@ private:
 	bool FindPointerPart(struct FBattleTargetSelection& Selection, const FGuid& OnlyUnitId = FGuid()) const;
 	FString BuildPartInfo() const;
 	FString BuildTargetInfo() const;
+	// 부위 선택 단계에서 선택 행동이 전체 공격이면 Runtime과 같은 규칙의 범위 부위, 아니면 빈 목록.
+	TArray<FName> BuildRangePartIds() const;
+	// 대상 지정 중(적 선택·부위 선택)이고 지금 차례 유닛이 공격 유닛일 때만 그 유닛의 부위 효과 배지.
+	TArray<FBattleHUDPartEffect> GetVisiblePartEffects() const;
+	// 부위 위 효과 배지 1개의 화면 사각형(이 위젯의 로컬 좌표). Tick에서 갱신하고 Paint·툴팁이 읽는다.
+	struct FPartEffectBadge
+	{
+		FBattleHUDPartEffect Effect;
+		FSlateRect Rect;
+	};
+	TArray<FPartEffectBadge> PartEffectBadges;
+	int32 HoveredBadgeIndex = INDEX_NONE;
+	// 배지 부위 상단을 투영해 PartEffectBadges·HoveredBadgeIndex를 다시 만든다. CursorLocal이 없으면 호버 없음.
+	void UpdatePartEffectBadges(const FGeometry& Geometry, TOptional<FVector2D> CursorLocal);
+	// 투영이 끝난 부위 상단 목록으로 배지 사각형과 호버를 정한다. 위 75% 영역 밖은 건너뛴다(투영 없이 테스트 가능).
+	void ArrangePartEffectBadges(const TArray<TPair<FBattleHUDPartEffect, FVector2D>>& PartTops, const FVector2D& Size,
+		TOptional<FVector2D> CursorLocal);
+	static FSlateRect GetBadgeRect(const FVector2D& PartTop, int32 Index);
+	int32 FindBadgeAt(const FVector2D& LocalPosition) const;
+	TSharedPtr<SBorder> PartEffectToolTip;
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FBattleHUDSelectionTest;
 	friend class FBattleTargetingFlowTest;
@@ -219,5 +239,7 @@ private:
 	friend class FBattleUnitNavigationTest;
 	friend class FBattlePartDiagramTest;
 	friend class FBattleBloomToolTipTest;
+	friend class FBattleTargetRangeTest;
+	friend class FBattlePartEffectStackTest;
 #endif
 };

@@ -54,6 +54,8 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Battle Presentation")
 	void HighlightSelection(const FBattleTargetSelection& Selection);
+	// 주 부위 강조 + 같은 유닛의 범위 부위 강조(전체 공격). 범위가 비면 HighlightSelection과 같다.
+	void HighlightTargetRange(const FBattleTargetSelection& Selection, const TArray<FName>& RangePartIds);
 
 	// 아군 차례 시작 뒤 호출한다. 카메라는 움직이지 않는다. 머리 위 표식을 그 아군으로 옮기고,
 	// 행동 재생이 남아 있지 않으면 포커스를 풀고 HUD 입력을 연다(남아 있으면 재생이 끝날 때 연다).
@@ -123,6 +125,7 @@ private:
 	FGuid FocusedUnitId;
 	FGuid TurnAllyId;
 	FBattleTargetSelection HighlightedSelection;
+	TArray<FName> HighlightedRangeParts;
 	// 행동 재생(공격자 Action + 같은 행동의 피격 Hit) 대기 목록. 비면 포커스를 풀고 HUD 입력을 연다.
 	TArray<TPair<TWeakObjectPtr<ABattleUnitViewActor>, FDelegateHandle>> PendingPlaybacks;
 	bool bActionPlaying = false;

@@ -6,6 +6,7 @@
 #include "BattleHUDLibrary.generated.h"
 
 class UBattleRuntime;
+struct FBattleUnitRuntime;
 
 UCLASS()
 class PROJECT_TAL_API UBattleHUDLibrary : public UBlueprintFunctionLibrary
@@ -34,4 +35,6 @@ public:
 	static FLinearColor GetConditionColor(EBattleHUDPartCondition Condition);
 	// 6부위 도식 툴팁 내용: 부위명, "HP 현재/최대", 바 비율(0~1).
 	static void BuildPartToolTip(const FBattleHUDPart& Part, FText& OutName, FText& OutHP, float& OutFraction);
+	// 행동하는 유닛의 부위 효과 배지. 집중 꽃이 있고 스택이 1 이상일 때만 집중 표적 부위 1개.
+	static TArray<FBattleHUDPartEffect> BuildPartEffects(const FBattleUnitRuntime& Actor);
 };

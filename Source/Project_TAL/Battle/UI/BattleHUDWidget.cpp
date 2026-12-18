@@ -15,6 +15,7 @@
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SWrapBox.h"
 #include "Widgets/SOverlay.h"
+#include "Widgets/SCanvas.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Layout/SSpacer.h"
 #include "Widgets/Text/STextBlock.h"
@@ -33,6 +34,7 @@
 #include "Layout/WidgetPath.h"
 #include "HAL/IConsoleManager.h"
 #include "UObject/UObjectIterator.h"
+#include "Algo/Count.h"
 
 namespace
 {
@@ -173,6 +175,21 @@ TSharedRef<SWidget> UBattleHUDWidget::BuildLayout(const TSharedRef<SWidget>& Deb
 				]
 			]
 		];
+	// 집중 꽃 스택 툴팁: 호버한 배지 오른쪽 8px. 글꼴·바탕·여백은 임시값.
+	const auto ReadHoveredBadge = [WeakThis]() -> const FPartEffectBadge*
+	{
+		const UBattleHUDWidget* Widget = WeakThis.Get();
+		return Widget && Widget->PartEffectBadges.IsValidIndex(Widget->HoveredBadgeIndex)
+			? &Widget->PartEffectBadges[Widget->HoveredBadgeIndex] : nullptr;
+	};
+	SAssignNew(PartEffectToolTip, SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+		.BorderBackgroundColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.8f)).Padding(8.0f)
+		.Visibility_Lambda([ReadHoveredBadge]() { return ReadHoveredBadge() ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+		[
+			SNew(STextBlock).Font(LineFont)
+			.Text_Lambda([ReadHoveredBadge]() { const FPartEffectBadge* Badge = ReadHoveredBadge(); return Badge ? Badge->Effect.ToolTip : FText::GetEmpty(); })
+		];
+	const TWeakPtr<SBorder> WeakBadgeToolTip = PartEffectToolTip;
 	RefreshDisplay();
 	const float BarHeight = GetBottomBarHeightFraction();
 	// 위 칸은 항상 빈 자리로 둔다. 접으면(Collapsed) 하단 막대가 화면 전체를 차지한다.
@@ -238,7 +255,26 @@ TSharedRef<SWidget> UBattleHUDWidget::BuildLayout(const TSharedRef<SWidget>& Deb
 				DebugSummary
 			]
 		]
-		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(0.0f, 24.0f)[PartInfoText.ToSharedRef()];
+		+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(0.0f, 24.0f)[PartInfoText.ToSharedRef()]
+		// 맨 위 층: 스택 배지 툴팁. 클릭을 막지 않는다.
+		+ SOverlay::Slot()
+		[
+			SNew(SCanvas).Visibility(EVisibility::HitTestInvisible)
+			+ SCanvas::Slot()
+			.Position_Lambda([ReadHoveredBadge]()
+			{
+				const FPartEffectBadge* Badge = ReadHoveredBadge();
+				return Badge ? FVector2D(Badge->Rect.Right + 8.0, Badge->Rect.Top) : FVector2D::ZeroVector;
+			})
+			.Size_Lambda([WeakBadgeToolTip]()
+			{
+				const TSharedPtr<SBorder> ToolTip = WeakBadgeToolTip.Pin();
+				return ToolTip ? ToolTip->GetDesiredSize() : FVector2D::ZeroVector;
+			})
+			[
+				PartEffectToolTip.ToSharedRef()
+			]
+		];
 }
 
 void UBattleHUDWidget::ReleaseSlateResources(bool bReleaseChildren)
@@ -255,6 +291,7 @@ void UBattleHUDWidget::ReleaseSlateResources(bool bReleaseChildren)
 	BodyDiagram.Reset();
 	LeftDirectionButton.Reset();
 	RightDirectionButton.Reset();
+	PartEffectToolTip.Reset();
 }
 
 void UBattleHUDWidget::ShowAnnounce(FText Message, float Seconds)
@@ -528,6 +565,8 @@ void UBattleHUDWidget::ShutdownWorldInput()
 	bSkillMenu = false;
 	CandidateEnemyId.Invalidate();
 	DiagramUnitId.Invalidate();
+	PartEffectBadges.Reset();
+	HoveredBadgeIndex = INDEX_NONE;
 }
 
 void UBattleHUDWidget::NativeDestruct()
@@ -576,6 +615,25 @@ int32 UBattleHUDWidget::NativePaint(const FPaintArgs& Args, const FGeometry& All
 	for (const FGuid& ArrowUnit : GetMarkerArrowUnitIds())
 	{
 		DrawMarkerArrow(AllottedGeometry, OutDrawElements, TopLayer, InWidgetStyle, ArrowUnit);
+	}
+	// 집중 꽃 스택 배지: Tick에서 정한 사각형에 바탕 상자 + 스택 숫자. 크기·색·글꼴은 임시값.
+	if (!PartEffectBadges.IsEmpty() && FSlateApplication::IsInitialized())
+	{
+		const FSlateFontInfo BadgeFont = FCoreStyle::GetDefaultFontStyle("Bold", 18);
+		const auto BadgeMeasure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+		const float Alpha = InWidgetStyle.GetColorAndOpacityTint().A;
+		for (const FPartEffectBadge& Badge : PartEffectBadges)
+		{
+			const FVector2D BoxSize = Badge.Rect.GetSize();
+			FSlateDrawElement::MakeBox(OutDrawElements, TopLayer + 1,
+				AllottedGeometry.ToPaintGeometry(BoxSize, FSlateLayoutTransform(FVector2D(Badge.Rect.GetTopLeft()))),
+				FCoreStyle::Get().GetBrush("WhiteBrush"), ESlateDrawEffect::None, FLinearColor(0.0f, 0.0f, 0.0f, 0.6f * Alpha));
+			const FString Number = FString::FromInt(Badge.Effect.Stack);
+			const FVector2D TextSize = BadgeMeasure->Measure(Number, BadgeFont);
+			FSlateDrawElement::MakeText(OutDrawElements, TopLayer + 2,
+				AllottedGeometry.ToPaintGeometry(TextSize, FSlateLayoutTransform(FVector2D(Badge.Rect.GetCenter()) - TextSize * 0.5)),
+				Number, BadgeFont, ESlateDrawEffect::None, FLinearColor(1.0f, 1.0f, 1.0f, Alpha));
+		}
 	}
 	if (DamageNumbers.IsEmpty() || !FSlateApplication::IsInitialized()) return TopLayer + 2;
 	const auto FontMeasure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
@@ -647,12 +705,100 @@ void UBattleHUDWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime
 	}
 	RefreshCandidate();
 	RefreshDiagram();
-	// 마우스 호버에는 반응하지 않고, 부위 선택 단계의 현재 선택만 강조한다.
+	// 마우스 호버에는 반응하지 않고, 부위 선택 단계의 현재 선택만 강조한다. 전체 공격이면 범위도 함께(깜빡임은 재질이 한다).
 	if (InputPresentation && InputTargeting)
 	{
-		InputPresentation->HighlightSelection(TargetingStage == ETargetingStage::PartSelect
-			? InputTargeting->GetSelection() : FBattleTargetSelection());
+		InputPresentation->HighlightTargetRange(TargetingStage == ETargetingStage::PartSelect
+			? InputTargeting->GetSelection() : FBattleTargetSelection(), BuildRangePartIds());
 	}
+	TOptional<FVector2D> CursorLocal;
+	if (FSlateApplication::IsInitialized() && CanUseWorldInput())
+	{
+		CursorLocal = MyGeometry.AbsoluteToLocal(FSlateApplication::Get().GetCursorPos());
+	}
+	UpdatePartEffectBadges(MyGeometry, CursorLocal);
+}
+
+TArray<FName> UBattleHUDWidget::BuildRangePartIds() const
+{
+	TArray<FName> PartIds;
+	if (TargetingStage != ETargetingStage::PartSelect || !InputTargeting || !InputRuntime) return PartIds;
+	const FBattleHUDAction* Action = DisplayedFrame.Actions.FindByPredicate([this](const FBattleHUDAction& Item)
+	{
+		return Item.SkillId == SelectedAttackId && (Item.Type == EBattleActionType::BasicAttack || Item.Type == EBattleActionType::Skill);
+	});
+	const FBattleTargetSelection Selection = InputTargeting->GetSelection();
+	const FBattleUnitRuntime* Target = InputRuntime->FindUnitRuntime(Selection.UnitInstanceId);
+	if (Action && Action->TargetMode == ESkillTargetMode::All && Target)
+	{
+		UBattleRuntime::CollectTargetPartIds(*Target, Selection.PartId, ESkillTargetMode::All, PartIds);
+	}
+	return PartIds;
+}
+
+TArray<FBattleHUDPartEffect> UBattleHUDWidget::GetVisiblePartEffects() const
+{
+	if (TargetingStage == ETargetingStage::ActionMenu || !InputRuntime
+		|| InputRuntime->GetBattlePhase() != EBattlePhase::InProgress) return {};
+	FBattleRoundState Round;
+	FGuid Current;
+	InputRuntime->GetCurrentRoundView(Round, Current);
+	const FBattleUnitRuntime* Actor = Round.bActivationInProgress && Current == SelectedAttackActor
+		? InputRuntime->FindUnitRuntime(Current) : nullptr;
+	return Actor ? UBattleHUDLibrary::BuildPartEffects(*Actor) : TArray<FBattleHUDPartEffect>();
+}
+
+void UBattleHUDWidget::UpdatePartEffectBadges(const FGeometry& Geometry, const TOptional<FVector2D> CursorLocal)
+{
+	TArray<TPair<FBattleHUDPartEffect, FVector2D>> PartTops;
+	APlayerController* Player = GetOwningPlayer();
+	for (const FBattleHUDPartEffect& Effect : GetVisiblePartEffects())
+	{
+		const ABattleUnitViewActor* View = InputPresentation ? InputPresentation->GetUnitView(Effect.UnitInstanceId) : nullptr;
+		FVector Location;
+		FVector2D Top;
+		// 피해 숫자·화살표와 같은 투영. 투영 실패·View 없음이면 건너뛴다.
+		if (!Player || !View || !View->GetGameplayPartDamageLocation(Effect.PartId, Location)
+			|| !UWidgetLayoutLibrary::ProjectWorldLocationToWidgetPosition(Player, Location, Top, true)) continue;
+		PartTops.Emplace(Effect, Top);
+	}
+	ArrangePartEffectBadges(PartTops, Geometry.GetLocalSize(), CursorLocal);
+}
+
+void UBattleHUDWidget::ArrangePartEffectBadges(const TArray<TPair<FBattleHUDPartEffect, FVector2D>>& PartTops,
+	const FVector2D& Size, const TOptional<FVector2D> CursorLocal)
+{
+	PartEffectBadges.Reset();
+	const double WorldBottom = Size.Y * (1.0 - GetBottomBarHeightFraction());
+	for (const TPair<FBattleHUDPartEffect, FVector2D>& Entry : PartTops)
+	{
+		const FVector2D& Top = Entry.Value;
+		// 화면 밖이거나 하단 HUD 막대 영역이면 그리지 않는다.
+		if (Top.X < 0.0 || Top.Y < 0.0 || Top.X > Size.X || Top.Y > WorldBottom) continue;
+		const int32 SamePart = Algo::CountIf(PartEffectBadges, [&Entry](const FPartEffectBadge& Badge)
+		{
+			return Badge.Effect.UnitInstanceId == Entry.Key.UnitInstanceId && Badge.Effect.PartId == Entry.Key.PartId;
+		});
+		PartEffectBadges.Add({Entry.Key, GetBadgeRect(Top, SamePart)});
+	}
+	HoveredBadgeIndex = CursorLocal ? FindBadgeAt(*CursorLocal) : INDEX_NONE;
+}
+
+FSlateRect UBattleHUDWidget::GetBadgeRect(const FVector2D& PartTop, const int32 Index)
+{
+	// 임시값: 28×28, 부위 상단 위 6px, 같은 부위 다음 배지는 오른쪽 4px 간격.
+	constexpr double BadgeSize = 28.0;
+	const double Left = PartTop.X - BadgeSize * 0.5 + Index * (BadgeSize + 4.0);
+	const double Bottom = PartTop.Y - 6.0;
+	return FSlateRect(FVector2D(Left, Bottom - BadgeSize), FVector2D(Left + BadgeSize, Bottom));
+}
+
+int32 UBattleHUDWidget::FindBadgeAt(const FVector2D& LocalPosition) const
+{
+	return PartEffectBadges.IndexOfByPredicate([&LocalPosition](const FPartEffectBadge& Badge)
+	{
+		return Badge.Rect.ContainsPoint(LocalPosition);
+	});
 }
 
 void UBattleHUDWidget::RefreshDiagram()
@@ -2538,6 +2684,270 @@ bool FBattleBloomToolTipTest::RunTest(const FString& Parameters)
 		{
 			TestTrue(FString::Printf(TEXT("%s: 효과 0 유닛은 문구 없음"), Case.Label), Action.BloomText.IsEmpty());
 		}
+	}
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattleTargetRangeTest, "ProjectTAL.P52.TargetRange",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FBattleTargetRangeTest::RunTest(const FString& Parameters)
+{
+	using EStage = UBattleHUDWidget::ETargetingStage;
+	UUnitDefinition* EnemyDefinition = MakeP57Ally(TEXT("P52 적"), 0.0f);
+	EnemyDefinition->EquipmentSlotPartIds.Reset();
+	UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>();
+	FBattleParticipantInput AllyInput = MakeP57AllyInput(MakeP57Ally(TEXT("P52 아군"), 100.0f), Party);
+	FBattleParticipantInput EnemyInput;
+	EnemyInput.Definition = EnemyDefinition;
+	UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+	FGuid ActorId;
+	int32 Round = 0;
+	if (!TestTrue(TEXT("P52 전투 시작"), Runtime->StartBattle({AllyInput}, {EnemyInput}, 52)
+		&& Runtime->BeginCurrentActivation(ActorId, Round) && ActorId == Runtime->GetAllies()[0].UnitInstanceId)) return false;
+	const FGuid EnemyId = Runtime->GetEnemies()[0].UnitInstanceId;
+	const FName Torso = P57PartIds[1];
+	const FName LeftLeg = P57PartIds[4];
+	TestTrue(TEXT("P52 왼다리 절단"), Runtime->SetPartState(EnemyId, LeftLeg, EPartState::Severed));
+	TArray<FName> Expected;
+	for (const FName PartId : P57PartIds)
+	{
+		if (PartId != LeftLeg) Expected.Add(PartId);
+	}
+	Expected.Sort(FNameLexicalLess());
+
+	// TC-52-01 Runtime 범위 규칙
+	const FBattleUnitRuntime& Enemy = *Runtime->FindUnitRuntime(EnemyId);
+	TArray<FName> PartIds;
+	UBattleRuntime::CollectTargetPartIds(Enemy, Torso, ESkillTargetMode::All, PartIds);
+	TestTrue(TEXT("P52 전체 = 절단 제외 전부(이름순)"), PartIds == Expected);
+	UBattleRuntime::CollectTargetPartIds(Enemy, Torso, ESkillTargetMode::Single, PartIds);
+	TestTrue(TEXT("P52 단일 = 주 부위"), PartIds == TArray<FName>{Torso});
+	UBattleRuntime::CollectTargetPartIds(Enemy, TEXT("p52_none"), ESkillTargetMode::All, PartIds);
+	TestTrue(TEXT("P52 없는 부위(전체) = 빈 목록"), PartIds.IsEmpty());
+	UBattleRuntime::CollectTargetPartIds(Enemy, TEXT("p52_none"), ESkillTargetMode::Horizontal, PartIds);
+	TestTrue(TEXT("P52 없는 부위(가로) = 빈 목록"), PartIds.IsEmpty());
+	UBattleRuntime::CollectTargetPartIds(Enemy, LeftLeg, ESkillTargetMode::All, PartIds);
+	TestTrue(TEXT("P52 절단된 주 부위 = 빈 목록"), PartIds.IsEmpty());
+
+	// BuildHUDFrame이 스킬의 대상 방식을 넘긴다.
+	USkillDefinition* AllSkill = NewObject<USkillDefinition>();
+	AllSkill->SkillId = TEXT("p52_all");
+	AllSkill->ActionType = EBattleActionType::Skill;
+	AllSkill->TargetMode = ESkillTargetMode::All;
+	USkillDefinition* SingleSkill = NewObject<USkillDefinition>();
+	SingleSkill->SkillId = TEXT("p52_single");
+	SingleSkill->ActionType = EBattleActionType::Skill;
+	const FBattleHUDFrame Frame = UBattleHUDLibrary::BuildHUDFrame(Runtime, ActorId, EnemyId, Torso, {AllSkill, SingleSkill}, nullptr);
+	if (!TestTrue(TEXT("P52 행동 4개 이상"), Frame.Actions.Num() >= 4)) return false;
+	TestTrue(TEXT("P52 행동 대상 방식 = 스킬 정의"), Frame.Actions[0].TargetMode == ESkillTargetMode::All
+		&& Frame.Actions[1].TargetMode == ESkillTargetMode::Single && Frame.Actions[2].TargetMode == ESkillTargetMode::Single);
+
+	// HUD 범위 목록: 부위 선택 + 전체 행동일 때만.
+	UBattleTargetingController* Targeting = NewObject<UBattleTargetingController>();
+	Targeting->Initialize(Runtime);
+	UBattleHUDWidget* HUD = NewObject<UBattleHUDWidget>();
+	HUD->InputRuntime = Runtime;
+	HUD->InputTargeting = Targeting;
+	HUD->SetHUDFrame(Frame);
+	TestTrue(TEXT("P52 몸통 선택"), Targeting->SelectPart(EnemyId, Torso) == EBattleTargetSelectionFailure::None);
+	HUD->SelectedAttackId = AllSkill->SkillId;
+	HUD->TargetingStage = EStage::PartSelect;
+	const TArray<FName> Range = HUD->BuildRangePartIds();
+	TestTrue(TEXT("P52 HUD 부위 선택 + 전체 = 범위 전부"), Range == Expected);
+	TestTrue(TEXT("P52 HUD 범위에 주 부위 포함"), Range.Contains(Targeting->GetSelection().PartId));
+	HUD->TargetingStage = EStage::EnemySelect;
+	TestTrue(TEXT("P52 HUD 적 선택 단계 = 빈 목록"), HUD->BuildRangePartIds().IsEmpty());
+	HUD->TargetingStage = EStage::PartSelect;
+	HUD->SelectedAttackId = SingleSkill->SkillId;
+	TestTrue(TEXT("P52 HUD 단일 행동 = 빈 목록"), HUD->BuildRangePartIds().IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBattlePartEffectStackTest, "ProjectTAL.P52.PartEffectStack",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FBattlePartEffectStackTest::RunTest(const FString& Parameters)
+{
+	using EStage = UBattleHUDWidget::ETargetingStage;
+	// P51과 같은 구성: 적 공격자(무기 조건 없음, 항상 명중)가 아군 대상의 Root를 친다.
+	const FName RootId(TEXT("Root"));
+	const FName HandId(TEXT("Hand"));
+	const auto MakePart = [](const FName PartId)
+	{
+		FPartDefinition Part;
+		Part.PartId = PartId;
+		Part.DisplayName = FText::FromName(PartId);
+		Part.MaxHP = 10000;
+		Part.AttackTypes.FindChecked(EAttackType::Blunt).bCanDestroy = true;
+		Part.AttackTypes.FindChecked(EAttackType::Blunt).DestructionResistance = 72;
+		return Part;
+	};
+	UUnitDefinition* Attacker = NewObject<UUnitDefinition>();
+	Attacker->MaxTotalHP = 100000;
+	Attacker->Speed = 100.0f;
+	Attacker->Accuracy = 82.0f;
+	Attacker->bUsesActionPoints = true;
+	Attacker->MaxActionPoints = 50;
+	Attacker->InitialActionPoints = 50;
+	Attacker->Parts.Add(MakePart(HandId));
+	Attacker->InitialTargetPartId = HandId;
+	Attacker->Guard.PartId = HandId;
+	Attacker->Guard.BaseDamageReduction = 0.5f;
+	UUnitDefinition* Target = NewObject<UUnitDefinition>();
+	Target->MaxTotalHP = 100000;
+	Target->Speed = 11.0f;
+	Target->Defense = 10.0f;
+	Target->bUsesActionPoints = true;
+	Target->MaxActionPoints = 10;
+	Target->InitialActionPoints = 10;
+	Target->Parts.Add(MakePart(RootId));
+	Target->InitialTargetPartId = RootId;
+	USkillDefinition* Hit = NewObject<USkillDefinition>();
+	Hit->SkillId = TEXT("P52Hit");
+	Hit->DisplayName = FText::FromString(TEXT("P52Hit"));
+	Hit->AttackType = EAttackType::Blunt;
+	Hit->BaseDamage = 20.0f;
+	Hit->ActionPointCost = 1;
+	Hit->bAlwaysHits = true;
+	Hit->UsageParts.PartIds.Add(HandId);
+
+	struct FP52Battle
+	{
+		UBattleRuntime* Runtime = nullptr;
+		FGuid AttackerId;
+		TArray<FGuid> TargetIds;
+		int32 Round = 0;
+	};
+	const auto StartBattle = [&](const FGajiCombatEffects& Effects, const int32 TargetCount)
+	{
+		FP52Battle Battle;
+		UBattleRuntime* Runtime = NewObject<UBattleRuntime>();
+		UPartyEquipmentState* Party = NewObject<UPartyEquipmentState>(Runtime);
+		TArray<FBattleParticipantInput> Targets;
+		for (int32 Index = 0; Index < TargetCount; ++Index)
+		{
+			FBattleParticipantInput& Input = Targets.AddDefaulted_GetRef();
+			Input.Definition = Target;
+			Input.PartyEquipmentState = Party;
+			Input.CharacterId = FGuid::NewGuid();
+			Party->RegisterCharacter(Input.CharacterId, Target);
+		}
+		FBattleParticipantInput AttackerInput;
+		AttackerInput.Definition = Attacker;
+		AttackerInput.GajiEffects = Effects;
+		FGuid ActiveId;
+		if (!TestTrue(TEXT("P52 전투 시작"), Runtime->StartBattle(Targets, {AttackerInput}, 52)
+			&& Runtime->BeginCurrentActivation(ActiveId, Battle.Round) && ActiveId == Runtime->GetEnemies()[0].UnitInstanceId)) return Battle;
+		Battle.Runtime = Runtime;
+		Battle.AttackerId = ActiveId;
+		for (const FBattleUnitRuntime& Unit : Runtime->GetAllies()) Battle.TargetIds.Add(Unit.UnitInstanceId);
+		return Battle;
+	};
+	const auto Execute = [&](const FP52Battle& Battle, const FGuid& TargetId, const TCHAR* Label)
+	{
+		FSkillExecutionRequest Request;
+		Request.Skill = Hit;
+		Request.UnitInstanceId = Battle.AttackerId;
+		Request.ExpectedRoundNumber = Battle.Round;
+		Request.TargetUnitInstanceId = TargetId;
+		Request.TargetPartId = RootId;
+		FSkillExecutionResult Result;
+		const bool bExecuted = Battle.Runtime->ExecuteSkill(Request, Result);
+		return TestTrue(FString::Printf(TEXT("P52 %s 실행(실패 %d/%d)"), Label, int32(Result.Failure), int32(Result.CommitResult.Failure)), bExecuted);
+	};
+	const auto Effects = [](const FP52Battle& Battle)
+	{
+		return UBattleHUDLibrary::BuildPartEffects(*Battle.Runtime->FindUnitRuntime(Battle.AttackerId));
+	};
+
+	FGajiCombatEffects Focus;
+	Focus.FocusBloomPercent = 200;
+	Focus.FocusBloomTriggerCount = 3;
+	const FGajiNodeDefinition* FocusNode = UGajiSubsystem::FindNodeDefinition(TEXT("MJ_FOCUS_FLOWER"));
+	const FP52Battle Battle = StartBattle(Focus, 2);
+	if (!Battle.Runtime || !TestNotNull(TEXT("P52 집중 꽃 노드"), FocusNode)) return false;
+	const FGuid TargetId = Battle.TargetIds[0];
+	TestTrue(TEXT("P52 TC02 스택 0이면 배지 없음"), Effects(Battle).IsEmpty());
+
+	UBattleHUDWidget* HUD = NewObject<UBattleHUDWidget>();
+	HUD->InputRuntime = Battle.Runtime;
+	HUD->SelectedAttackActor = Battle.AttackerId;
+	HUD->TargetingStage = EStage::PartSelect;
+
+	// TC-52-02·06: 스택 1, 적 2마리 같은 부위 ID여도 집중 대상 1개뿐.
+	Execute(Battle, TargetId, TEXT("1번째"));
+	TArray<FBattleHUDPartEffect> Result = Effects(Battle);
+	if (TestEqual(TEXT("P52 TC06 배지 1개"), Result.Num(), 1))
+	{
+		TestTrue(TEXT("P52 TC02 스택 1·집중 대상 부위"), Result[0].Stack == 1 && Result[0].UnitInstanceId == TargetId
+			&& Result[0].PartId == RootId);
+	}
+	TestEqual(TEXT("P52 TC08 부위 선택 중 보임"), HUD->GetVisiblePartEffects().Num(), 1);
+	HUD->TargetingStage = EStage::EnemySelect;
+	TestEqual(TEXT("P52 TC08 적 선택 중 보임"), HUD->GetVisiblePartEffects().Num(), 1);
+	HUD->TargetingStage = EStage::ActionMenu;
+	TestTrue(TEXT("P52 TC08 행동 메뉴에서는 없음"), HUD->GetVisiblePartEffects().IsEmpty());
+	HUD->TargetingStage = EStage::PartSelect;
+	HUD->SelectedAttackActor = TargetId;
+	TestTrue(TEXT("P52 TC08 지금 차례가 공격 유닛이 아니면 없음"), HUD->GetVisiblePartEffects().IsEmpty());
+	HUD->SelectedAttackActor = Battle.AttackerId;
+
+	// TC-52-03·05: 스택 2 숫자와 툴팁(현재 상태만, 예측 숫자 없음).
+	Execute(Battle, TargetId, TEXT("2번째"));
+	Result = HUD->GetVisiblePartEffects();
+	if (TestEqual(TEXT("P52 TC03 배지 1개"), Result.Num(), 1))
+	{
+		TestEqual(TEXT("P52 TC03 스택 2"), Result[0].Stack, 2);
+		const FString ToolTip = Result[0].ToolTip.ToString();
+		TestTrue(TEXT("P52 TC05 툴팁 집중 2/3·남은 1번·효과"), ToolTip.Contains(TEXT("집중 2/3"))
+			&& ToolTip.Contains(TEXT("1번 더")) && ToolTip.Contains(TEXT("효과:")));
+		TestEqual(TEXT("P52 TC05 툴팁 = 고정 문구 + 현재 스택만"), ToolTip, FString::Printf(
+			TEXT("집중 2/3\n같은 부위에 1번 더 직접 명중하면 발동\n효과: %s"), *FocusNode->EffectText.ToString()));
+
+		// 배지 사각형과 호버(투영은 PIE에서만 되므로 투영 결과를 직접 넣는다).
+		const FVector2D Size(1000.0, 1000.0);
+		const FVector2D PartTop(400.0, 300.0);
+		HUD->ArrangePartEffectBadges({{Result[0], PartTop}}, Size, FVector2D(400.0, 280.0));
+		TestTrue(TEXT("P52 TC05 배지 안 좌표 → 호버 0"), HUD->PartEffectBadges.Num() == 1 && HUD->HoveredBadgeIndex == 0);
+		TestTrue(TEXT("P52 배지는 부위 상단 위 6px·28px"), HUD->PartEffectBadges.Num() == 1
+			&& FMath::IsNearlyEqual(HUD->PartEffectBadges[0].Rect.Bottom, 294.0f)
+			&& FMath::IsNearlyEqual(HUD->PartEffectBadges[0].Rect.GetSize().X, 28.0f));
+		HUD->ArrangePartEffectBadges({{Result[0], PartTop}}, Size, FVector2D(600.0, 600.0));
+		TestEqual(TEXT("P52 TC05 배지 밖 좌표 → 호버 없음"), HUD->HoveredBadgeIndex, int32(INDEX_NONE));
+		HUD->ArrangePartEffectBadges({{Result[0], FVector2D(400.0, 800.0)}}, Size, FVector2D(400.0, 780.0));
+		TestTrue(TEXT("P52 하단 HUD 영역 부위는 배지 없음"), HUD->PartEffectBadges.IsEmpty() && HUD->HoveredBadgeIndex == INDEX_NONE);
+		HUD->ArrangePartEffectBadges({{Result[0], FVector2D(-10.0, 300.0)}}, Size, {});
+		TestTrue(TEXT("P52 화면 밖 부위는 배지 없음"), HUD->PartEffectBadges.IsEmpty());
+
+		// TC-52-07: 대상 지정 취소 뒤 갱신하면 배지·호버가 비워진다.
+		HUD->ArrangePartEffectBadges({{Result[0], PartTop}}, Size, FVector2D(400.0, 280.0));
+		HUD->bAutoTargeted = true;
+		HUD->CancelTargeting();
+		HUD->UpdatePartEffectBadges(FGeometry(), FVector2D(400.0, 280.0));
+		TestTrue(TEXT("P52 TC07 취소 뒤 배지 없음"), HUD->TargetingStage == EStage::ActionMenu
+			&& HUD->PartEffectBadges.IsEmpty() && HUD->HoveredBadgeIndex == INDEX_NONE);
+		HUD->TargetingStage = EStage::PartSelect;
+	}
+
+	// TC-52-04·07: 스택 2에서 발동 → 다음 대상 지정 때 배지 없음.
+	Execute(Battle, TargetId, TEXT("3번째 발동"));
+	TestTrue(TEXT("P52 TC04 발동 뒤 배지 없음"), HUD->GetVisiblePartEffects().IsEmpty());
+	HUD->ArrangePartEffectBadges({{FBattleHUDPartEffect(), FVector2D(400.0, 300.0)}}, FVector2D(1000.0, 1000.0), FVector2D(400.0, 280.0));
+	HUD->UpdatePartEffectBadges(FGeometry(), FVector2D(400.0, 280.0));
+	TestTrue(TEXT("P52 TC07 스택 0 뒤 갱신하면 배지 없음"), HUD->PartEffectBadges.IsEmpty() && HUD->HoveredBadgeIndex == INDEX_NONE);
+	HUD->ArrangePartEffectBadges({{FBattleHUDPartEffect(), FVector2D(400.0, 300.0)}}, FVector2D(1000.0, 1000.0), FVector2D(400.0, 280.0));
+	HUD->ShutdownWorldInput();
+	TestTrue(TEXT("P52 TC07 입력 종료 뒤 배지 없음"), HUD->PartEffectBadges.IsEmpty() && HUD->HoveredBadgeIndex == INDEX_NONE);
+
+	// TC-52-02: 전환 경로만 습득하면 배지 없음.
+	FGajiCombatEffects Switch;
+	Switch.SwitchBloomPercent = 140;
+	const FP52Battle SwitchBattle = StartBattle(Switch, 1);
+	if (SwitchBattle.Runtime && Execute(SwitchBattle, SwitchBattle.TargetIds[0], TEXT("전환")))
+	{
+		TestTrue(TEXT("P52 TC02 전환 꽃만 = 배지 없음"), Effects(SwitchBattle).IsEmpty());
 	}
 	return true;
 }

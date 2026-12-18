@@ -534,20 +534,27 @@ bool UBattlePresentation::TraceEnemyPart(const FVector& Start, const FVector& En
 
 void UBattlePresentation::HighlightSelection(const FBattleTargetSelection& Selection)
 {
+	HighlightTargetRange(Selection, {});
+}
+
+void UBattlePresentation::HighlightTargetRange(const FBattleTargetSelection& Selection, const TArray<FName>& RangePartIds)
+{
 	if (HighlightedSelection.UnitInstanceId == Selection.UnitInstanceId
-		&& HighlightedSelection.PartId == Selection.PartId) return;
+		&& HighlightedSelection.PartId == Selection.PartId && HighlightedRangeParts == RangePartIds) return;
 	if (ABattleUnitViewActor* Previous = GetUnitView(HighlightedSelection.UnitInstanceId))
 	{
 		Previous->SetSelectedGameplayPart(NAME_None);
 	}
 	HighlightedSelection = FBattleTargetSelection();
+	HighlightedRangeParts.Reset();
 	const FBattleUnitRuntime* Unit = Runtime ? Runtime->FindUnitRuntime(Selection.UnitInstanceId) : nullptr;
 	const FPartRuntime* Part = Unit ? Unit->FindPart(Selection.PartId) : nullptr;
 	ABattleUnitViewActor* View = GetUnitView(Selection.UnitInstanceId);
 	if (!bReady || bBattleEnded || bShuttingDown || !IsValid(View) || !Unit || Unit->IsDead()
 		|| !Part || Part->State == EPartState::Severed) return;
-	View->SetSelectedGameplayPart(Selection.PartId);
+	View->SetHighlightedGameplayParts(Selection.PartId, RangePartIds);
 	HighlightedSelection = Selection;
+	HighlightedRangeParts = RangePartIds;
 }
 
 void UBattlePresentation::HandleActionPrepared(const FGuid UnitInstanceId, const FGuid TargetUnitInstanceId,
@@ -771,7 +778,11 @@ void UBattlePresentation::HandleViewDestroyed(AActor* DestroyedActor)
 	}
 	ABattleUnitViewActor* View = Cast<ABattleUnitViewActor>(DestroyedActor);
 	const FGuid UnitInstanceId = View ? View->GetUnitInstanceId() : FGuid();
-	if (HighlightedSelection.UnitInstanceId == UnitInstanceId) HighlightedSelection = FBattleTargetSelection();
+	if (HighlightedSelection.UnitInstanceId == UnitInstanceId)
+	{
+		HighlightedSelection = FBattleTargetSelection();
+		HighlightedRangeParts.Reset();
+	}
 	if (FocusedUnitId == UnitInstanceId) ReleaseFocus();
 	if (View) RemovePendingView(View);
 	const TWeakObjectPtr<ABattleUnitViewActor>* Registered = Registry.Find(UnitInstanceId);

@@ -34,6 +34,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Unit View")
 	void SetSelectedGameplayPart(FName GameplayPartId);
 
+	// 주 부위는 범위에 있으면 MainRangePartMaterial, 없으면 SelectedPartMaterial. 범위의 나머지는 RangePartMaterial.
+	void SetHighlightedGameplayParts(FName MainPartId, const TArray<FName>& RangePartIds);
+
 	UFUNCTION(BlueprintCallable, Category = "Unit View")
 	bool PlayAction();
 
@@ -111,6 +114,7 @@ private:
 	bool bEndingPlay = false;
 	bool bUseBackView = false;
 	bool bTurnMarker = false;
+	bool bWarnedMissingRangeMaterial = false;
 
 	void ClearView();
 	void ApplyPartTransforms();
@@ -127,6 +131,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FUnitViewTest;
 	friend class FPartRenderOrderTest;
+	friend class FRangeHighlightMaterialTest;
 	friend class FBattlePresentationTest;
 #endif
 };

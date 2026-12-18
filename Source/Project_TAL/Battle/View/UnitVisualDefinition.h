@@ -42,6 +42,14 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Visual Parts")
 	TObjectPtr<UMaterialInterface> SelectedPartMaterial;
 
+	// 전체 공격 범위의 부위(주 부위 제외). 비어 있으면 범위 강조를 하지 않는다.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Visual Parts")
+	TObjectPtr<UMaterialInterface> RangePartMaterial;
+
+	// 전체 공격 범위 안의 주 부위(고정 테두리 + 범위 깜빡임).
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Visual Parts")
+	TObjectPtr<UMaterialInterface> MainRangePartMaterial;
+
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Visual Parts")
 	FLinearColor DisabledTint = FLinearColor::White;
 

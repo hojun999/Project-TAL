@@ -86,12 +86,25 @@ struct PROJECT_TAL_API FBattleHUDAction
 	// 툴팁 첫 줄. 스킬은 USkillDefinition::Description, 방어·대기·차례 종료는 고정 문구.
 	UPROPERTY(BlueprintReadOnly) FText Description;
 	UPROPERTY(BlueprintReadOnly) int32 APCost = 0;
+	// 스킬 정의의 대상 방식. 방어·대기·차례 종료는 기본값 Single.
+	UPROPERTY(BlueprintReadOnly) ESkillTargetMode TargetMode = ESkillTargetMode::Single;
 	UPROPERTY(BlueprintReadOnly) bool bAvailable = false;
 	UPROPERTY(BlueprintReadOnly) ESkillExecutionFailure SkillFailure = ESkillExecutionFailure::None;
 	UPROPERTY(BlueprintReadOnly) EBattleActionFailure ActionFailure = EBattleActionFailure::None;
 	UPROPERTY(BlueprintReadOnly) FText Reason;
 	// 행동하는 유닛의 꽃 고정 문구(이름·효과·조건). 꽃이 없거나 공격·스킬이 아니면 빈 값.
 	UPROPERTY(BlueprintReadOnly) FText BloomText;
+};
+
+// 부위 위 효과 배지 1개(지금은 집중 꽃 스택만). ToolTip은 현재 상태 문구이며 결과 예측을 넣지 않는다.
+USTRUCT(BlueprintType)
+struct PROJECT_TAL_API FBattleHUDPartEffect
+{
+	GENERATED_BODY()
+	UPROPERTY(BlueprintReadOnly) FGuid UnitInstanceId;
+	UPROPERTY(BlueprintReadOnly) FName PartId = NAME_None;
+	UPROPERTY(BlueprintReadOnly) int32 Stack = 0;
+	UPROPERTY(BlueprintReadOnly) FText ToolTip;
 };
 
 USTRUCT(BlueprintType)

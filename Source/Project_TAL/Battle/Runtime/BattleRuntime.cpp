@@ -382,23 +382,8 @@ namespace
 		{
 			return ESkillExecutionFailure::TargetPartUnavailable;
 		}
-		for (const FPartDefinition& DefinitionPart : Target->Definition->Parts)
-		{
-			const FPartRuntime* Part = Target->FindPart(DefinitionPart.PartId);
-			if (!Part || Part->State == EPartState::Severed)
-			{
-				continue;
-			}
-			const ESkillTargetMode Mode = OutContext.TargetMode;
-			if (Mode == ESkillTargetMode::All
-				|| (Mode == ESkillTargetMode::Horizontal && DefinitionPart.HorizontalLayer == TargetPartDefinition->HorizontalLayer)
-				|| ((Mode == ESkillTargetMode::Single || Mode == ESkillTargetMode::Connected)
-					&& Part->PartId == Request.TargetPartId))
-			{
-				OutContext.TargetPartIds.Add(Part->PartId);
-			}
-		}
-		OutContext.TargetPartIds.Sort(FNameLexicalLess());
+		UBattleRuntime::CollectTargetPartIds(*Target, Request.TargetPartId, OutContext.TargetMode,
+			OutContext.TargetPartIds);
 		const bool bHasUnprotectedTarget = OutContext.TargetPartIds.ContainsByPredicate([Target](FName PartId)
 		{
 			return !Target->FindPart(PartId)->bProtected;
@@ -406,6 +391,35 @@ namespace
 		return bHasUnprotectedTarget ? ESkillExecutionFailure::None : ESkillExecutionFailure::Protected;
 	}
 }
+void UBattleRuntime::CollectTargetPartIds(const FBattleUnitRuntime& Target, const FName TargetPartId,
+	const ESkillTargetMode Mode, TArray<FName>& OutPartIds)
+{
+	OutPartIds.Reset();
+	const FPartRuntime* TargetPart = Target.FindPart(TargetPartId);
+	const FPartDefinition* TargetPartDefinition = Target.Definition
+		? Target.Definition->FindPartDefinition(TargetPartId) : nullptr;
+	if (!TargetPart || !TargetPartDefinition || TargetPart->State == EPartState::Severed)
+	{
+		return;
+	}
+	for (const FPartDefinition& DefinitionPart : Target.Definition->Parts)
+	{
+		const FPartRuntime* Part = Target.FindPart(DefinitionPart.PartId);
+		if (!Part || Part->State == EPartState::Severed)
+		{
+			continue;
+		}
+		if (Mode == ESkillTargetMode::All
+			|| (Mode == ESkillTargetMode::Horizontal && DefinitionPart.HorizontalLayer == TargetPartDefinition->HorizontalLayer)
+			|| ((Mode == ESkillTargetMode::Single || Mode == ESkillTargetMode::Connected)
+				&& Part->PartId == TargetPartId))
+		{
+			OutPartIds.Add(Part->PartId);
+		}
+	}
+	OutPartIds.Sort(FNameLexicalLess());
+}
+
 namespace
 {
 	void ApplyActionPointDelta(FBattleUnitRuntime& Unit, const int32 Delta)

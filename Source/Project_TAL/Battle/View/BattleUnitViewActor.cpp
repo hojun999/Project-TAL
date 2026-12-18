@@ -298,12 +298,36 @@ bool ABattleUnitViewActor::PlayDeath()
 
 void ABattleUnitViewActor::SetSelectedGameplayPart(const FName GameplayPartId)
 {
+	SetHighlightedGameplayParts(GameplayPartId, {});
+}
+
+void ABattleUnitViewActor::SetHighlightedGameplayParts(const FName MainPartId, const TArray<FName>& RangePartIds)
+{
 	if (!Definition) return;
+	if (!RangePartIds.IsEmpty() && !bWarnedMissingRangeMaterial
+		&& (!Definition->RangePartMaterial || !Definition->MainRangePartMaterial))
+	{
+		bWarnedMissingRangeMaterial = true;
+		UE_LOG(LogTemp, Warning, TEXT("%s 범위 강조 재질(RangePartMaterial·MainRangePartMaterial)이 비어 있습니다."),
+			*GetNameSafe(Definition));
+	}
+	const bool bMainInRange = RangePartIds.Contains(MainPartId);
 	for (const FVisualPartDefinition& Part : Definition->Parts)
 	{
 		FVisualPartRuntime& Runtime = RuntimeParts.FindChecked(Part.VisualPartId);
-		Runtime.Component->SetMaterial(0, !bDeathAccepted && !Runtime.bHidden
-			&& Part.GameplayPartId == GameplayPartId ? Definition->SelectedPartMaterial.Get() : nullptr);
+		UMaterialInterface* Material = nullptr;
+		if (!bDeathAccepted && !Runtime.bHidden)
+		{
+			if (Part.GameplayPartId == MainPartId)
+			{
+				Material = bMainInRange ? Definition->MainRangePartMaterial.Get() : Definition->SelectedPartMaterial.Get();
+			}
+			else if (RangePartIds.Contains(Part.GameplayPartId))
+			{
+				Material = Definition->RangePartMaterial.Get();
+			}
+		}
+		Runtime.Component->SetMaterial(0, Material);
 	}
 }
 
@@ -547,6 +571,7 @@ void ABattleUnitViewActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "Engine/World.h"
+#include "Materials/Material.h"
 #include <limits>
 
 namespace
@@ -995,4 +1020,53 @@ bool FPartRenderOrderTest::RunTest(const FString& Parameters)
 	World->DestroyWorld(false);
 	return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRangeHighlightMaterialTest, "ProjectTAL.P52.RangeHighlightMaterial",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRangeHighlightMaterialTest::RunTest(const FString& Parameters)
+{
+	UUnitVisualDefinition* Definition = MakeTestDefinition();
+	UMaterialInterface* Selected = NewObject<UMaterial>();
+	UMaterialInterface* Range = NewObject<UMaterial>();
+	UMaterialInterface* MainRange = NewObject<UMaterial>();
+	TestTrue(TEXT("P52 세 재질이 서로 다름"), Selected != Range && Range != MainRange && Selected != MainRange);
+	Definition->SelectedPartMaterial = Selected;
+	Definition->RangePartMaterial = Range;
+	Definition->MainRangePartMaterial = MainRange;
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+	World->InitializeActorsForPlay(FURL());
+	ABattleUnitViewActor* View = World->SpawnActor<ABattleUnitViewActor>();
+	if (TestTrue(TEXT("P52 유닛 초기화"), View && View->InitializeView(FGuid::NewGuid(), Definition, FTransform::Identity)))
+	{
+		const auto Material = [View](const TCHAR* VisualPartId) -> UMaterialInterface*
+		{
+			const UPaperFlipbookComponent* Component = View->RuntimeParts.FindChecked(VisualPartId).Component;
+			return Component->OverrideMaterials.IsValidIndex(0) ? Component->OverrideMaterials[0].Get() : nullptr;
+		};
+		// root 부위는 시각 파츠 root·hand 두 개, child 부위는 child 하나.
+		View->SetHighlightedGameplayParts(TEXT("root"), {TEXT("child"), TEXT("root")});
+		TestTrue(TEXT("P52 범위 안 주 부위 = MainRange"), Material(TEXT("root")) == MainRange && Material(TEXT("hand")) == MainRange);
+		TestTrue(TEXT("P52 범위의 나머지 = Range"), Material(TEXT("child")) == Range);
+		View->SetHighlightedGameplayParts(TEXT("root"), {TEXT("root")});
+		TestTrue(TEXT("P52 범위 밖 = 없음"), Material(TEXT("child")) == nullptr);
+		View->SetHighlightedGameplayParts(TEXT("root"), {});
+		TestTrue(TEXT("P52 범위 없이 주 부위만 = Selected"), Material(TEXT("root")) == Selected && Material(TEXT("child")) == nullptr);
+		View->SetHighlightedGameplayParts(NAME_None, {});
+		TestTrue(TEXT("P52 선택 없음 = 모두 없음"), !Material(TEXT("root")) && !Material(TEXT("hand")) && !Material(TEXT("child")));
+	}
+	World->DestroyWorld(false);
+
+	const UUnitVisualDefinition* Saved = LoadObject<UUnitVisualDefinition>(nullptr,
+		TEXT("/Game/TAL/Debug/UnitView/Definitions/DA_P19_JangsanVisual.DA_P19_JangsanVisual"));
+	if (TestNotNull(TEXT("P52 저장된 장산범 시각 정의"), Saved))
+	{
+		TestNotNull(TEXT("P52 저장 범위 재질"), Saved->RangePartMaterial.Get());
+		TestNotNull(TEXT("P52 저장 주 부위 범위 재질"), Saved->MainRangePartMaterial.Get());
+		TestTrue(TEXT("P52 저장 재질 3개가 서로 다름"), Saved->RangePartMaterial != Saved->SelectedPartMaterial
+			&& Saved->MainRangePartMaterial != Saved->SelectedPartMaterial
+			&& Saved->RangePartMaterial != Saved->MainRangePartMaterial);
+	}
+	return true;
+}
+
 #endif

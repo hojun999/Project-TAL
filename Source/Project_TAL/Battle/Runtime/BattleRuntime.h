@@ -123,6 +123,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Battle Runtime")
 	bool BuildStageUnitState(const FGuid& UnitInstanceId, FStageUnitState& OutStageState) const;
 
+	// 스킬 실행과 HUD 범위 표시가 함께 쓰는 공격 범위 규칙. 주 부위가 없거나 절단이면 빈 목록, 결과는 이름순.
+	static void CollectTargetPartIds(const FBattleUnitRuntime& Target, FName TargetPartId, ESkillTargetMode Mode,
+		TArray<FName>& OutPartIds);
+
 	const FBattleUnitRuntime* FindUnitRuntime(const FGuid& UnitInstanceId) const;
 	const TArray<FBattleUnitRuntime>& GetAllies() const { return Allies; }
 	const TArray<FBattleUnitRuntime>& GetEnemies() const { return Enemies; }

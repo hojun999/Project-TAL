@@ -6,6 +6,16 @@
 
 namespace
 {
+	// 꽃 노드는 효과 종류로 찾는다(노드 ID 문자열에 기대지 않는다).
+	TOptional<FGajiNodeDefinition> FindFlowerNode(const EGajiEffectType EffectType)
+	{
+		for (const FGajiNodeDefinition& Node : UGajiSubsystem::GetNodeDefinitions())
+		{
+			if (Node.Tier == EGajiTier::Flower && Node.EffectType == EffectType) return Node;
+		}
+		return {};
+	}
+
 	bool HasGreaterRatio(const FBattleHUDDestruction& A, const FBattleHUDDestruction& B)
 	{
 		const bool AInfinite = A.Threshold == 0 && A.Accumulation > 0;
@@ -129,14 +139,15 @@ FBattleHUDFrame UBattleHUDLibrary::BuildHUDFrame(const UBattleRuntime* Runtime, 
 	FString BloomText;
 	if (const FBattleUnitRuntime* Actor = Runtime->FindUnitRuntime(ActingUnitId))
 	{
-		for (const FGajiNodeDefinition& Node : UGajiSubsystem::GetNodeDefinitions())
+		for (const EGajiEffectType EffectType : {EGajiEffectType::FocusBloom, EGajiEffectType::SwitchBloom})
 		{
-			if (Node.Tier != EGajiTier::Flower) continue;
-			if (!(Node.EffectType == EGajiEffectType::FocusBloom && Actor->GajiEffects.FocusBloomPercent > 0)
-				&& !(Node.EffectType == EGajiEffectType::SwitchBloom && Actor->GajiEffects.SwitchBloomPercent > 0)) continue;
+			const int32 Percent = EffectType == EGajiEffectType::FocusBloom
+				? Actor->GajiEffects.FocusBloomPercent : Actor->GajiEffects.SwitchBloomPercent;
+			const TOptional<FGajiNodeDefinition> Node = FindFlowerNode(EffectType);
+			if (Percent <= 0 || !Node) continue;
 			if (!BloomText.IsEmpty()) BloomText += TEXT("\n");
-			BloomText += FString::Printf(TEXT("%s\n효과: %s\n조건: %s"), *Node.DisplayName.ToString(),
-				*Node.EffectText.ToString(), *Node.ConditionText.ToString());
+			BloomText += FString::Printf(TEXT("%s\n효과: %s\n조건: %s"), *Node->DisplayName.ToString(),
+				*Node->EffectText.ToString(), *Node->ConditionText.ToString());
 		}
 	}
 	for (USkillDefinition* Skill : CandidateSkills)
@@ -155,6 +166,8 @@ FBattleHUDFrame UBattleHUDLibrary::BuildHUDFrame(const UBattleRuntime* Runtime, 
 			Action.Name = Skill->DisplayName;
 			Action.Description = Skill->Description;
 			Action.APCost = Skill->ActionPointCost;
+			// 무기 없는 기본 공격은 Runtime이 Single로 강제한다(지금 기본 공격 자산은 모두 Single이라 표시 차이 없음).
+			Action.TargetMode = Skill->TargetMode;
 			if (Action.Type == EBattleActionType::BasicAttack || Action.Type == EBattleActionType::Skill)
 			{
 				Action.BloomText = FText::FromString(BloomText);
@@ -264,4 +277,25 @@ void UBattleHUDLibrary::BuildPartToolTip(const FBattleHUDPart& Part, FText& OutN
 	OutName = Part.Name.IsEmpty() ? FText::FromName(Part.PartId) : Part.Name;
 	OutHP = FText::FromString(FString::Printf(TEXT("HP %d/%d"), Part.HP, Part.MaxHP));
 	OutFraction = Part.MaxHP > 0 ? FMath::Clamp(float(Part.HP) / Part.MaxHP, 0.0f, 1.0f) : 0.0f;
+}
+
+TArray<FBattleHUDPartEffect> UBattleHUDLibrary::BuildPartEffects(const FBattleUnitRuntime& Actor)
+{
+	TArray<FBattleHUDPartEffect> Effects;
+	const FGajiCombatState& State = Actor.GajiState;
+	if (Actor.GajiEffects.FocusBloomPercent <= 0 || State.FocusStack < 1 || !State.FocusUnitId.IsValid())
+	{
+		return Effects;
+	}
+	const int32 TriggerCount = Actor.GajiEffects.FocusBloomTriggerCount;
+	const TOptional<FGajiNodeDefinition> Node = FindFlowerNode(EGajiEffectType::FocusBloom);
+	FBattleHUDPartEffect& Effect = Effects.AddDefaulted_GetRef();
+	Effect.UnitInstanceId = State.FocusUnitId;
+	Effect.PartId = State.FocusPartId;
+	Effect.Stack = State.FocusStack;
+	// 현재 상태를 읽은 뺄셈만 쓴다(명중·피해 예측 없음).
+	Effect.ToolTip = FText::FromString(FString::Printf(TEXT("집중 %d/%d\n같은 부위에 %d번 더 직접 명중하면 발동\n효과: %s"),
+		State.FocusStack, TriggerCount, FMath::Max(TriggerCount - State.FocusStack, 0),
+		Node ? *Node->EffectText.ToString() : TEXT("")));
+	return Effects;
 }
