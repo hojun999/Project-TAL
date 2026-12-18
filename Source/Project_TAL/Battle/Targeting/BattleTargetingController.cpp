@@ -1,6 +1,7 @@
 #include "BattleTargetingController.h"
 #include "Battle/Runtime/BattleRuntime.h"
 #include "Battle/Runtime/UnitDefinition.h"
+#include "Battle/Encounter/BattleEncounterDefinition.h"
 
 FName ResolvePartMove(const TArray<FPartSelectionLayer>& Layers, const FName CurrentPartId,
 	const EPartMoveDirection Direction, TFunctionRef<bool(FName)> IsSelectable, TFunctionRef<bool(FName, double&)> GetAnchorX)
@@ -48,6 +49,34 @@ FName ResolvePartMove(const TArray<FPartSelectionLayer>& Layers, const FName Cur
 		if (!Best.IsNone()) return Best;
 	}
 	return CurrentPartId;
+}
+
+int32 ResolveEnemyLink(const TArray<FBattleEnemyLinks>& Links, const int32 FromSlot,
+	const EPartMoveDirection Direction, TFunctionRef<bool(int32)> IsSelectable)
+{
+	if (!Links.IsValidIndex(FromSlot)) return INDEX_NONE;
+	int32 Current = FromSlot;
+	// 적 수만큼만 따라가므로 고리 연결에서도 끝난다.
+	for (int32 Step = 0; Step < Links.Num(); ++Step)
+	{
+		const FBattleEnemyLinks& Entry = Links[Current];
+		const int32 Next = Direction == EPartMoveDirection::Up ? Entry.Up
+			: Direction == EPartMoveDirection::Down ? Entry.Down
+			: Direction == EPartMoveDirection::Left ? Entry.Left : Entry.Right;
+		if (!Links.IsValidIndex(Next) || Next == FromSlot) return INDEX_NONE;
+		if (IsSelectable(Next)) return Next;
+		Current = Next;
+	}
+	return INDEX_NONE;
+}
+
+int32 FindFirstSelectableSlot(const int32 Count, TFunctionRef<bool(int32)> IsSelectable)
+{
+	for (int32 Slot = 0; Slot < Count; ++Slot)
+	{
+		if (IsSelectable(Slot)) return Slot;
+	}
+	return INDEX_NONE;
 }
 
 void UBattleTargetingController::Initialize(UBattleRuntime* InRuntime)

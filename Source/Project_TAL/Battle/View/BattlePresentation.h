@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Battle/Camera/BattleCameraPreset.h"
+#include "Battle/Encounter/BattleEncounterDefinition.h"
 #include "Battle/Runtime/BattleRuntimeTypes.h"
 #include "Battle/Runtime/BattleSessionTypes.h"
 #include "Battle/Targeting/BattleTargetingController.h"
@@ -67,6 +68,17 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Battle Presentation")
 	FGuid GetFocusedUnitId() const { return FocusedUnitId; }
 
+	// 전투 카메라가 구도 사이를 보간 이동 중인가(ABattleCameraActor::IsMoving).
+	bool IsCameraMoving() const;
+	// From 적의 슬롯에서 Encounter.EnemyLinks 방향 연결을 따라 살아 있는 적을 찾는다. 없으면 무효 GUID.
+	FGuid ResolveEnemyByDirection(const FGuid& From, EPartMoveDirection Direction) const;
+	// 살아 있는 적 중 슬롯 번호가 가장 작은 적. 없으면 무효 GUID.
+	FGuid FindFirstLivingEnemy() const;
+	// 현재 차례 표시 대상 유닛(BeginTurnView가 SetTurnMarker(true)를 건 View). 없으면 무효 GUID.
+	FGuid GetTurnMarkerUnitId() const;
+	// 유닛 스프라이트 위 끝·가운데 월드 위치(ABattleUnitViewActor::GetSpriteTopLocation).
+	bool GetUnitTopLocation(const FGuid& UnitInstanceId, FVector& OutLocation) const;
+
 	// OnlyUnitId가 유효하면 그 적만 검사한다(다른 적에 가려져도 선택 적의 부위를 고를 수 있게).
 	bool TraceEnemyPart(const FVector& Start, const FVector& End, FBattleTargetSelection& OutSelection,
 		const FGuid& OnlyUnitId = FGuid()) const;
@@ -105,6 +117,10 @@ private:
 	TArray<FBattleCameraState> FocusCameras;
 	FBattleCameraState OverallCamera;
 	bool bCameraStatesValid = false;
+	// Encounter에서 받아온 적 슬롯 번호별 방향 연결 캐시(비면 방향 연결 없음).
+	TArray<FBattleEnemyLinks> EnemyLinks;
+	// 적 슬롯 번호 → 그 슬롯 적의 Runtime(사망 포함). 없는 번호는 nullptr.
+	TArray<const FBattleUnitRuntime*> GetEnemiesBySlot() const;
 	void ClearPendingPlaybacks();
 	void TrackPlayback(ABattleUnitViewActor* View);
 	void RemovePendingView(const ABattleUnitViewActor* View);
@@ -127,5 +143,6 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FBattlePresentationTest;
 	friend class FBattleTargetingFlowTest;
+	friend class FBattleUnitNavigationTest;
 #endif
 };
